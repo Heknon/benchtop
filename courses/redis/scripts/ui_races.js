@@ -64,7 +64,7 @@ async function settled(page, ms = 120000) {
 }
 
 async function replaceCode(page, code) {
-  await page.locator(".cm-line").first().click();
+  await page.locator(".cm-line").first().click({ position: { x: 4, y: 4 } });
   await page.keyboard.press("Control+a");
   await page.keyboard.insertText(code);
 }
@@ -91,7 +91,7 @@ async function replaceCode(page, code) {
   await setDraft(page, LESSON, solution);
   await page.goto(`${base}/learn/${LESSON}`, { waitUntil: "networkidle" });
   let s = await sampler(page);
-  await page.locator(".cm-line").first().click();
+  await page.locator(".cm-line").first().click({ position: { x: 4, y: 4 } });
   await page.keyboard.press("Control+Enter");
   await page.waitForTimeout(600);
   await replaceCode(page, starter);
@@ -146,7 +146,7 @@ async function replaceCode(page, code) {
 
   // 5. type, reload inside the debounce
   const marker = `# draft-marker-${Date.now()}`;
-  await page.locator(".cm-line").first().click();
+  await page.locator(".cm-line").first().click({ position: { x: 4, y: 4 } });
   await page.keyboard.press("Control+Home");
   await page.keyboard.insertText(marker + "\n");
   await page.waitForTimeout(200);

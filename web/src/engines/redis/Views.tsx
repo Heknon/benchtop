@@ -140,8 +140,8 @@ function SyncSummary({ sync }: { sync: Record<string, any> }) {
     ["counters", sync.counters ? "merged (each site's increments are added)" : "last writer wins"],
     ["shipped", `${stats.shipped ?? 0} writes`],
     ["applied", `${stats.applied ?? 0} writes`],
-    ["merged", `${stats.merged ?? 0} counter updates`],
-    ["conflicts", `${stats.conflicts ?? 0} concurrent writes, one side dropped`],
+    ["merged", `${stats.merged ?? 0} counter updates added together`],
+    ["conflicts", `${stats.conflicts ?? 0} (writes to the same key on both sites within one delay; the older one is dropped)`],
     ["backlog", `${sync.backlog ?? 0} writes waiting`],
   ];
   return (

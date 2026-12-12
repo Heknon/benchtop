@@ -30,7 +30,7 @@ async function runWith(page, lesson, code) {
     localStorage.setItem(`bt-draft-pending:${id}`, "1");
   }, [lesson, code]);
   await page.goto(`${base}/learn/${lesson}`, { waitUntil: "networkidle" });
-  await page.locator(".cm-line").first().click();
+  await page.locator(".cm-line").first().click({ position: { x: 4, y: 4 } });
   await page.keyboard.press("Control+Enter");
   await page.waitForSelector(".run-status.ok, .run-status.err", { timeout: 180000 }).catch(() => {});
   await page.waitForTimeout(1500);

@@ -45,7 +45,7 @@ export default function ScenarioConsole({ lesson }: { lesson: Lesson }) {
       <div className="terminal" ref={term} onClick={() => input.current?.focus({ preventScroll: true })}>
         {history.length === 0 && (
           <div className="term-sys">
-            A redis-cli on gigtix's primary. Commands that read are allowed; anything that writes or could stall the server is refused. Prefix a command with <span className="mono">@replica</span> or <span className="mono">@sentinel</span> to ask another server. Type <span className="mono">help</span> for the list.
+            Commands go to gigtix's primary; prefix one with <span className="mono">@replica</span> or <span className="mono">@sentinel</span> to ask another server. Type <span className="mono">help</span> for the list.
             {examples.length > 0 && <div className="term-examples">Try: {examples.map((x) => <button key={x} className="chip-btn" onClick={(e) => { e.stopPropagation(); setLine(x); input.current?.focus(); }}><span className="mono">{x}</span></button>)}</div>}
           </div>
         )}
