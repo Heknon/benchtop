@@ -1,0 +1,7 @@
+{
+  "_mistake": "no key/value converters: the worker's default JsonConverter wraps each line instead of copying it verbatim",
+  "connector.class": "org.apache.kafka.connect.file.FileStreamSourceConnector",
+  "tasks.max": "1",
+  "file": "legacy-orders.txt",
+  "topic": "legacy-orders"
+}

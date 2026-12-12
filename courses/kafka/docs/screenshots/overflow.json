@@ -1,0 +1,102 @@
+[
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/kafka-basics/first-records",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/code-1440-light.png",
+    "overflow": 0
+  }
+]

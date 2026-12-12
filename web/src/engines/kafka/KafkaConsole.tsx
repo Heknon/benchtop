@@ -57,7 +57,7 @@ export default function ScenarioConsole({ lesson }: { lesson: Lesson }) {
         ))}
         <div className="term-input">
           <span className="term-prompt">$</span>
-          <input ref={input} value={line} onChange={(e) => setLine(e.target.value)} onKeyDown={onKey} disabled={busy} spellCheck={false} autoComplete="off" aria-label="Command" placeholder="kafka-consumer-groups.sh --describe --group payments" />
+          <input ref={input} value={line} onChange={(e) => setLine(e.target.value)} onKeyDown={onKey} disabled={busy} spellCheck={false} autoComplete="off" aria-label="Command" placeholder={lesson.console?.examples?.[0] ?? "help"} />
         </div>
       </div>
     </div>

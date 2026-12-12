@@ -131,6 +131,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
 .brand-mark { width: 24px; height: 24px; border-radius: 7px; display: grid; place-items: center; background: var(--surface-3); border: 1px solid var(--border-strong); }
 .brand-mark svg { width: 16px; height: 16px; }
 .crumbs { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text-3); font-size: 13px; }
+.crumbs .row > a, .crumbs .row > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 22ch; }
 .crumbs a:hover { color: var(--text); }
 .crumbs .current { color: var(--text); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumbs svg { width: 14px; height: 14px; opacity: 0.6; flex: none; }
@@ -142,6 +143,7 @@ input[type="range"] { accent-color: var(--accent); width: 100%; }
   border: 1px solid var(--border); border-radius: 999px; background: var(--surface); cursor: pointer; color: var(--text-2); font-size: 12.5px;
 }
 .stack-pill:hover { border-color: var(--border-strong); color: var(--text); }
+.stack-pill, .search-btn { white-space: nowrap; flex: none; }
 .stack-pill .dots { display: inline-flex; gap: 4px; }
 .stack-pill .dot { width: 6px; height: 6px; box-shadow: none; }
 

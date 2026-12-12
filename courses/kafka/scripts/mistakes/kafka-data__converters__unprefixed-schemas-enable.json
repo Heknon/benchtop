@@ -1,0 +1,10 @@
+{
+  "_mistake": "`schemas.enable` without the `value.converter.` prefix: the JsonConverter still expects an envelope",
+  "connector.class": "org.apache.kafka.connect.file.FileStreamSinkConnector",
+  "tasks.max": "1",
+  "topics": "shipments",
+  "file": "warehouse.txt",
+  "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "schemas.enable": "false"
+}

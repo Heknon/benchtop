@@ -124,7 +124,7 @@ export default function CodeWorkbench({ lesson, onChecks }: { lesson: Lesson; on
       <div className="panel-bar">
         <div className="tabs" role="tablist">
           {tabs.map((t) => (
-            <button key={t.id} role="tab" aria-selected={tab === t.id} className="tab" style={{ ["--tab-color" as string]: t.color }} onClick={() => pick(t.id)}>
+            <button key={t.id} role="tab" aria-selected={tab === t.id} aria-label={t.label} title={t.label} className="tab" style={{ ["--tab-color" as string]: t.color }} onClick={() => pick(t.id)}>
               {t.icon}<span className="tab-label">{t.label}</span>
               {t.count !== undefined && <span className={`count ${t.count ? "live" : ""}`}>{t.count}</span>}
             </button>
