@@ -58,8 +58,11 @@ your `dict` into those bytes decides who can read them: a Python-only format suc
 up, and then every record on the topic is noise to it.
 
 ```text
- order dict --serializer--> bytes --broker--> bytes --deserializer--> object
-   (Python)                (topic)                       (any language)
+ order --serializer--> bytes --> topic --> bytes
+ (dict)                                       |
+                                       deserializer
+                                              |
+                                  object (any language)
 ```
 
 The **serializer** is the producer's half of that contract and the **deserializer**

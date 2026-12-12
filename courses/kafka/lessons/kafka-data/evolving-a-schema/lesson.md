@@ -11,7 +11,9 @@ sources:
 kafka:
   registry: true
   topics:
-    - {name: orders, partitions: 3}
+    - name: orders
+      partitions: 3
+      seed: {file: _orders.jsonl, format: registry, schema: order_v1.avsc}
   groups: [billing]
 runtime:
   timeout: 45
@@ -74,7 +76,7 @@ from the schema it was written with into the reader's schema, field by field by 
 ```text
  written with v1           read with v2
  order_id    "o-3001"  ->  order_id    "o-3001"
- tenant      "acme"    ->  tenant      "acme"
+ tenant      "globex"  ->  tenant      "globex"
  amount      1999      ->  amount      1999
  placed_at   ...       ->  placed_at   ...
  (nothing)             ->  currency    ?    <- where from?

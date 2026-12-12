@@ -13,7 +13,7 @@ kafka:
   topics:
     - name: shipments
       partitions: 1
-      seed: {count: 12, key: "o-{9001 + i}", value: '{{"order_id": "o-{9001 + i}", "carrier": "dhl", "weight_g": {500 + 37 * i}}}'}
+      seed: {file: _shipments.jsonl}
 runtime:
   timeout: 30
 hints:

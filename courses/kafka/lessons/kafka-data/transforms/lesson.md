@@ -73,7 +73,9 @@ after a source connector produces it and before the converter serializes it (for
 sink, after the converter and before the connector writes).
 
 ```text
- file line --> source task --> SMT 1 --> SMT 2 --> ... --> converter --> topic
+ file line --> source task --> SMT 1 --> SMT 2 --> ...
+                                                     |
+                               topic <-- converter <-+
 ```
 
 They are configured as a chain. `transforms` names the steps in order, and each step

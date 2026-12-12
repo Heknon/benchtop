@@ -77,8 +77,11 @@ records. The worker stores the source's position (here, the byte offset in the f
 in a Kafka topic, so a restart resumes where it stopped.
 
 ```text
- legacy-orders.txt --> [ worker: legacy-import, task 0 ] --> legacy-orders
-                          source offsets in _connect-offsets
+ legacy-orders.txt
+        |
+ [ worker: legacy-import, task 0 ] --> legacy-orders
+        |
+ source offsets in _connect-offsets
 ```
 
 You do not deploy code to configure one. A connector is a JSON document sent to the

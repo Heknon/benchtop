@@ -55,8 +55,10 @@ including every retry. When it runs out, the record is dropped from the queue
 and its delivery report carries `_MSG_TIMED_OUT`.
 
 ```text
-produce()  send  timeout  retry  timeout  retry ...  | gives up
-   |-------------------- delivery.timeout.ms --------|--> report: _MSG_TIMED_OUT
+produce() send timeout retry timeout retry ... | gives up
+   |------------- delivery.timeout.ms ---------|
+                                               v
+                                  report: _MSG_TIMED_OUT
 ```
 
 `request.timeout.ms` is the wait for one request; `delivery.timeout.ms` the

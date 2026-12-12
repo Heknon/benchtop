@@ -50,8 +50,8 @@ and consumers decompress it; neither needs to be told the codec, which is
 written in the batch header.
 
 ```text
-producer: [r1 r2 r3 ... r40] --zstd--> one small batch --> broker disk
-consumer: fetches the batch, decompresses, hands out r1 ... r40
+producer: [r1 ... r40] --zstd--> one small batch --> disk
+consumer: fetches the batch, decompresses, gets r1 ... r40
 ```
 
 Bigger batches compress better, so compression and `linger.ms` work together.

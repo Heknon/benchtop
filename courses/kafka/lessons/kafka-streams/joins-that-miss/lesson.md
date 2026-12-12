@@ -13,7 +13,8 @@ kafka:
   topics:
     - name: customers
       partitions: 3
-      seed: {count: 10, key: "c-{i}", value: {customer_id: "c-{i}", tier: "{['gold', 'silver', 'bronze'][i % 3]}"}}
+      # written by the Java customer service: partitioned by murmur2 of the key
+      seed: {count: 10, key: "c-{i}", partition: "{[2, 2, 1, 1, 1, 1, 0, 0, 2, 1][i]}", value: {customer_id: "c-{i}", tier: "{['gold', 'silver', 'bronze'][i % 3]}"}}
     - name: orders
       partitions: 3
       seed: {count: 30, key: "o-{i}", value: {order_id: "o-{i}", customer_id: "c-{i % 10}", amount_cents: "{1000 + 50 * i}"}}
@@ -97,9 +98,12 @@ products, not one that grows with traffic.
 - Assuming a join matches on a field because both sides carry it. Only keys count.
 - Re-keying the table instead of the stream. A `KTable` keyed by something not unique
   per row loses rows.
-- Two topics with the same key but different partition counts or partitioners, for
-  example one written by Python's librdkafka default and one by the Java client. The
-  join then misses some keys silently; this course's capstone has that incident.
+- Two topics with the same key but different partitioners. `customers` here is
+  written by a Java service, which partitions by murmur2 of the key, the same hash
+  Streams uses for the repartition topic. Had it been written with librdkafka's
+  default partitioner (Python, C, Go), customer and order would land on different
+  partition numbers and the join would miss most keys without an error. This course's
+  capstone has that incident.
 
 ## Try it
 

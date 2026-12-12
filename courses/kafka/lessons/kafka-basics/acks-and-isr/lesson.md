@@ -31,7 +31,6 @@ checks:
     topic: payments
     config: {min.insync.replicas: "2"}
     set_on_topic: true
-    hint: A value inherited from the broker's default can change under you; set it on the topic.
     pass: "`payments` has `min.insync.replicas=2`, set on the topic itself."
   - id: written
     type: records
