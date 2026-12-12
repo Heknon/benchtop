@@ -1,0 +1,80 @@
+{{- /* OpenShift Routes: the site, and optionally the bundled backend UIs and rmq1's management UI. */}}
+{{- define "benchtop.routeTls" -}}
+{{- $t := . }}
+{{- if $t.termination }}
+tls:
+  termination: {{ $t.termination }}
+  {{- with $t.insecureEdgeTerminationPolicy }}
+  insecureEdgeTerminationPolicy: {{ . }}
+  {{- end }}
+  {{- with $t.certificate }}
+  certificate: |
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- with $t.key }}
+  key: |
+    {{- . | nindent 4 }}
+  {{- end }}
+  {{- with $t.caCertificate }}
+  caCertificate: |
+    {{- . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- $routes := list }}
+{{- if .Values.route.enabled }}
+{{- $routes = append $routes (dict "component" "api" "host" .Values.route.host "port" "http" "annotations" .Values.route.annotations "tls" .Values.route.tls) }}
+{{- end }}
+{{- $br := .Values.backendRoutes }}
+{{- if $br.enabled }}
+{{- $edge := dict "termination" "edge" "insecureEdgeTerminationPolicy" "Redirect" }}
+{{- $ui := dict "grafana" (include "benchtop.grafanaBundled" .) "jaeger" (include "benchtop.bundled" (dict "ctx" $ "id" "jaeger")) "victorialogs" (include "benchtop.bundled" (dict "ctx" $ "id" "victorialogs")) "kibana" (include "benchtop.bundled" (dict "ctx" $ "id" "elastic")) }}
+{{- range $name := $br.expose }}
+{{- if index $ui $name }}
+{{- $routes = append $routes (dict "component" $name "host" (index ($br.hosts | default dict) $name | default "") "port" (ternary "ui" "http" (eq $name "jaeger")) "annotations" dict "tls" $edge) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $routes }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" .component "annotations" .annotations) | nindent 2 }}
+spec:
+  {{- with .host }}
+  host: {{ . | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: {{ include "benchtop.componentName" (dict "ctx" $ "component" .component) }}
+    weight: 100
+  port:
+    targetPort: {{ .port }}
+  {{- with include "benchtop.routeTls" .tls }}
+  {{- . | nindent 2 }}
+  {{- end }}
+  wildcardPolicy: None
+{{- end }}
+{{- $mr := .Values.rabbitmq.management.route }}
+{{- if and (include "benchtop.rabbitOn" .) $mr.enabled }}
+---
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "rabbitmq-management") | nindent 2 }}
+spec:
+  {{- with $mr.host }}
+  host: {{ . | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: rmq1
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None
+{{- end }}

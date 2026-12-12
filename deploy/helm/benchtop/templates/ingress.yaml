@@ -1,0 +1,43 @@
+{{- if .Values.ingress.enabled }}
+{{- $ing := .Values.ingress }}
+{{- $rules := list (dict "host" $ing.hosts.site "component" "api" "port" .Values.api.service.port) }}
+{{- if and $ing.hosts.grafana (include "benchtop.grafanaBundled" .) }}
+{{- $rules = append $rules (dict "host" $ing.hosts.grafana "component" "grafana" "port" 3000) }}
+{{- end }}
+{{- if and $ing.hosts.jaeger (include "benchtop.bundled" (dict "ctx" $ "id" "jaeger")) }}
+{{- $rules = append $rules (dict "host" $ing.hosts.jaeger "component" "jaeger" "port" 16686) }}
+{{- end }}
+{{- if and $ing.hosts.victorialogs (include "benchtop.bundled" (dict "ctx" $ "id" "victorialogs")) }}
+{{- $rules = append $rules (dict "host" $ing.hosts.victorialogs "component" "victorialogs" "port" 9428) }}
+{{- end }}
+{{- if and $ing.hosts.kibana (include "benchtop.bundled" (dict "ctx" $ "id" "elastic")) }}
+{{- $rules = append $rules (dict "host" $ing.hosts.kibana "component" "kibana" "port" 5601) }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "ingress" "name" (include "benchtop.fullname" .) "annotations" $ing.annotations) | nindent 2 }}
+spec:
+  {{- with $ing.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with $ing.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range $rules }}
+    - {{- with .host }}
+      host: {{ . | quote }}
+      {{- end }}
+      http:
+        paths:
+          - path: /
+            pathType: {{ $ing.pathType }}
+            backend:
+              service:
+                name: {{ include "benchtop.componentName" (dict "ctx" $ "component" .component) }}
+                port:
+                  number: {{ .port }}
+    {{- end }}
+{{- end }}

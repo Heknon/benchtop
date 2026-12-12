@@ -1,0 +1,1141 @@
+# Default values for the Benchtop chart.
+#
+# Benchtop is one site for every course. This chart deploys the site (UI + API),
+# the code runner, and the lab infrastructure of each live course:
+#
+#   observability ... OpenTelemetry Collector, the Signal Shop scenario, backends
+#   rabbitmq ........ a three-node RabbitMQ cluster, the controller that operates
+#                     it (and starts per-learner sandbox clusters), the order pipeline
+#
+# Planned courses (outline only) need nothing. The defaults target OpenShift:
+# no fixed UIDs (the restricted SCC assigns them), a Route with edge TLS, and
+# NetworkPolicies around the runner and the RabbitMQ nodes.
+#
+# One release per namespace: the RabbitMQ node Services are named rmq1..rmq3 so
+# the Erlang node names (rabbit@rmq1, ...) the lessons use resolve.
+#
+# Comments starting with "# --" are picked up by helm-docs.
+
+global:
+  # -- Registry prefix for every image in the chart (Benchtop, RabbitMQ, collector, backends).
+  # Overrides each image's own `registry`. Useful with a pull-through mirror.
+  imageRegistry: ""
+  # -- Pull secrets added to every pod, e.g. `[{name: regcred}]`.
+  imagePullSecrets: []
+
+# -- Override the chart name used in resource names.
+nameOverride: ""
+# -- Override the full resource name prefix (defaults to `<release>-<chart>`).
+fullnameOverride: ""
+# -- Labels added to every resource the chart creates.
+commonLabels: {}
+# -- Annotations added to every resource the chart creates.
+commonAnnotations: {}
+
+# The Benchtop image. One image serves every role: the API (`api`), the runner
+# (`runner`), the RabbitMQ controller (`controller`) and the scenario services.
+image:
+  # -- Image registry. Ignored when `global.imageRegistry` is set.
+  registry: ghcr.io
+  # -- Image repository.
+  repository: heknon/benchtop
+  # -- Image tag. Defaults to the chart's `appVersion`.
+  tag: ""
+  # -- Image digest (`sha256:...`). When set it is used instead of the tag.
+  digest: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+  # -- Where the course content lives inside the image (`BENCHTOP_COURSES_DIR`).
+  coursesDir: /app/courses
+
+# -- Pull secrets for the pods of this release (merged with `global.imagePullSecrets`).
+imagePullSecrets: []
+
+serviceAccount:
+  # -- Create a ServiceAccount shared by the chart's pods (except the controller, which has its own).
+  create: true
+  # -- ServiceAccount name. Defaults to the full name when `create` is true, `default` otherwise.
+  name: ""
+  # -- Annotations for the ServiceAccount.
+  annotations: {}
+  # -- Mount the ServiceAccount token. Only the controller talks to the Kubernetes API
+  # (with its own ServiceAccount), so this is off. The runner never mounts a token.
+  automount: false
+
+# -- Pod security context for the pods that run the Benchtop image. No UID or fsGroup:
+# OpenShift's restricted SCC assigns them. On plain Kubernetes you may add e.g.
+# `runAsUser: 10001` and `fsGroup: 10001` (the image's `bt` user is 10001, group 0).
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+# -- Container security context for the containers that run the Benchtop image.
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: [ALL]
+
+# ---------------------------------------------------------------------------
+# Site
+# ---------------------------------------------------------------------------
+site:
+  # -- Site title shown in the UI and browser tab (`BENCHTOP_TITLE`).
+  title: Benchtop
+  # -- Value of `deployment.environment.name` stamped on learner runs (`BENCHTOP_ENVIRONMENT`).
+  environment: lab
+  # -- Log level (`BENCHTOP_LOG_LEVEL`).
+  logLevel: INFO
+
+# ---------------------------------------------------------------------------
+# Courses
+# ---------------------------------------------------------------------------
+courses:
+  # -- Courses to serve (`BENCHTOP_COURSES`), by id. Empty serves every course in the
+  # image, minus live courses switched off below.
+  enabled: []
+  # -- Planned (outline-only) courses in the image. Only used to build `BENCHTOP_COURSES`
+  # when `enabled` is empty and a live course is switched off.
+  planned: [terraform, kubernetes, s3, redis]
+
+  observability:
+    # -- Serve the OpenTelemetry & Observability course and deploy its lab (Collector, Signal Shop, backends).
+    enabled: true
+    # -- Backends this course uses (`BENCHTOP_OBSERVABILITY_BACKENDS`); each is deployed
+    # (or pointed at, in `external` mode) under `backends.<id>`.
+    # One of: victoriametrics, jaeger, victorialogs, elastic.
+    backends: [victoriametrics, jaeger, victorialogs]
+    # -- Lesson packs to load (`BENCHTOP_OBSERVABILITY_PACKS`). Empty loads every pack.
+    packs: []
+    # The Signal Shop: auto-instrumented demo services.
+    scenario:
+      # -- Deploy the Signal Shop scenario.
+      enabled: true
+      # -- One Deployment and Service per entry. `name` is the shop service id; each entry
+      # may also set `replicaCount`, `resources` and `extraEnv`.
+      services:
+        - name: storefront
+        - name: checkout
+        - name: inventory
+        - name: payments
+        - name: loadgen
+      loadgen:
+        # -- Requests per second the load generator sends to the storefront (`SHOP_LOADGEN_RPS`).
+        rps: 2
+      otel:
+        # -- `OTEL_RESOURCE_ATTRIBUTES` for every shop service.
+        resourceAttributes: deployment.environment.name=lab,service.version=1.4.2
+        # -- Metric export interval in milliseconds (`OTEL_METRIC_EXPORT_INTERVAL`).
+        metricExportInterval: 5000
+        # -- Auto-instrumentations to skip (`OTEL_PYTHON_DISABLED_INSTRUMENTATIONS`).
+        disabledInstrumentations: fastapi
+      # -- Default replicas per shop service.
+      replicaCount: 1
+      # -- Default resources per shop service.
+      resources:
+        requests:
+          cpu: 25m
+          memory: 96Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+      # -- Extra environment variables for every shop service (list of EnvVar objects).
+      extraEnv: []
+      # -- Annotations for the shop pods.
+      podAnnotations: {}
+      # -- Labels for the shop pods.
+      podLabels: {}
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+  rabbitmq:
+    # -- Serve the RabbitMQ course and deploy its lab (three-node cluster, controller, order pipeline).
+    enabled: true
+    # -- Backends this course uses (`BENCHTOP_RABBITMQ_BACKENDS`). VictoriaMetrics scrapes the nodes.
+    backends: [victoriametrics]
+    # -- Lesson packs to load (`BENCHTOP_RABBITMQ_PACKS`). Empty loads every pack.
+    packs: []
+    # -- Most sandbox clusters (per-learner, for the operations lessons) alive at once
+    # (`BENCHTOP_RABBITMQ_MAX_SANDBOXES`). Each sandbox node is one pod of `controller.sandbox.memory`.
+    maxSandboxes: 6
+    # -- Seconds after which an idle sandbox is removed (`BENCHTOP_RABBITMQ_SANDBOX_IDLE`).
+    sandboxIdle: 1200
+    # -- Browser URL of the RabbitMQ management UI, linked from lessons
+    # (`BENCHTOP_RABBITMQ_PUBLIC_MGMT_URL`). Defaults to the management Route when
+    # `rabbitmq.management.route.enabled`, else `http://localhost:15672` (`oc port-forward svc/rmq1 15672`).
+    publicManagementUrl: ""
+    # The order pipeline: a publisher, three consumers and a batch job in vhost `pipeline`.
+    pipeline:
+      # -- Deploy the order pipeline.
+      enabled: true
+      # -- One Deployment and Service per entry; `name` is the pipeline role.
+      services:
+        - name: orders
+        - name: billing
+        - name: shipping
+        - name: email
+        - name: reporting
+      # -- Orders published per second (`PIPELINE_RATE`).
+      rate: 40
+      # -- Default resources per pipeline service.
+      resources:
+        requests:
+          cpu: 25m
+          memory: 96Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+      # -- Extra environment variables for every pipeline service.
+      extraEnv: []
+      # -- Annotations for the pipeline pods.
+      podAnnotations: {}
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+# ---------------------------------------------------------------------------
+# API: UI and API, the only component meant to be exposed
+# ---------------------------------------------------------------------------
+api:
+  # -- Replicas. Live run state, the telemetry inspector and the game-day board are
+  # kept in memory, so keep this at 1.
+  replicaCount: 1
+  runs:
+    # -- Allow learners to run code (`BENCHTOP_RUNS_ENABLED`). Set false for a read-only site.
+    enabled: true
+    # -- Default timeout for a learner run, in seconds (`BENCHTOP_RUN_TIMEOUT`).
+    # Capped by `runner.maxTimeout`.
+    timeout: 30
+  auth:
+    # -- `auto`: LDAP when `ldap.url` is set, otherwise local accounts. `accounts`: local
+    # accounts. `ldap`: directory sign-in (needs `ldap.url` and `ldap.userBase`).
+    # `open`: no sign-in, everyone shares one built-in account (personal labs only).
+    mode: auto
+    # -- `open`: anyone who can reach the site may create a local account. `closed`: admins
+    # create accounts on the People page. The first account is always an admin.
+    signup: closed
+    # -- Mark the session cookie `Secure`. Leave on: the Route terminates TLS.
+    cookieSecure: true
+    # -- Days a sign-in lasts (`BENCHTOP_SESSION_DAYS`).
+    sessionDays: 30
+    admin:
+      # -- Create (or promote) this local admin account at start-up.
+      username: ""
+      # -- Its password. Prefer `existingSecret`.
+      password: ""
+      # -- Secret holding the admin password.
+      existingSecret: ""
+      # -- Key in `existingSecret`.
+      existingSecretKey: password
+    # -- Who may change a course's shared scenario (faults, traffic): `everyone` or `admins`.
+    scenarioControl: everyone
+    # -- Seconds after which faults injected by a lesson are cleared automatically.
+    faultTtl: 900
+  # LDAP / Active Directory sign-in. Used when `auth.mode` is `ldap`, or `auto` with `url` set.
+  ldap:
+    # -- Server URL, `ldap://host:389` or `ldaps://host:636` (`BENCHTOP_LDAP_URL`).
+    url: ""
+    # -- Upgrade an `ldap://` connection with StartTLS.
+    startTls: false
+    # -- Verify the server certificate (ldaps / StartTLS).
+    tlsVerify: true
+    caBundle:
+      # -- ConfigMap or Secret holding your CA bundle, mounted for `BENCHTOP_LDAP_CA_FILE`.
+      name: ""
+      # -- `configMap` or `secret`.
+      kind: configMap
+      # -- Key holding the PEM bundle.
+      key: ca.crt
+    # -- Service account DN used to find the user. Empty searches anonymously.
+    bindDn: ""
+    # -- Its password. Prefer `existingSecret`.
+    bindPassword: ""
+    # -- Secret holding the bind password.
+    existingSecret: ""
+    # -- Key in `existingSecret`.
+    existingSecretKey: bind-password
+    # -- Where users live, e.g. `ou=people,dc=example,dc=com`.
+    userBase: ""
+    # -- User search filter; `{username}` is the escaped login. AD: `(sAMAccountName={username})`.
+    userFilter: "(uid={username})"
+    # -- Attribute holding the username.
+    usernameAttr: uid
+    # -- Attribute holding the display name.
+    displayNameAttr: cn
+    # -- Attribute holding the email address.
+    emailAttr: mail
+    # -- Where groups live. Empty reads the user's `memberOf`.
+    groupBase: ""
+    # -- Group search filter; `{dn}` and `{username}` are filled in.
+    groupFilter: "(|(member={dn})(uniqueMember={dn})(memberUid={username}))"
+    # -- DN (or name) of the group whose members are Benchtop admins, synced at every sign-in.
+    adminGroup: ""
+    # -- When set, only members of this group may sign in.
+    requiredGroup: ""
+    # -- Seconds before a directory call times out.
+    timeout: 8
+    # -- Text on the sign-in form, e.g. "Sign in with your ACME account".
+    label: Sign in with your directory account
+    # -- Local accounts (e.g. the bootstrap admin) can still sign in when LDAP is on.
+    allowLocal: true
+    # -- Let a directory user take over a local account with the same username (migration).
+    linkLocal: false
+  service:
+    # -- Service type.
+    type: ClusterIP
+    # -- Service port.
+    port: 8000
+    # -- Service annotations.
+    annotations: {}
+  # -- Resource requests and limits.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 384Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  # -- Extra environment variables (list of EnvVar objects).
+  extraEnv: []
+  # -- Extra volumes for the API pod.
+  extraVolumes: []
+  # -- Extra volume mounts for the API container.
+  extraVolumeMounts: []
+  # -- Annotations for the API pods.
+  podAnnotations: {}
+  # -- Labels for the API pods.
+  podLabels: {}
+  # -- Node selector.
+  nodeSelector: {}
+  # -- Tolerations.
+  tolerations: []
+  # -- Affinity rules.
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Exposure: an OpenShift Route (default) or an Ingress
+# ---------------------------------------------------------------------------
+route:
+  # -- Create an OpenShift Route for the site.
+  enabled: true
+  # -- Host. Empty lets the router pick `<name>-<namespace>.<apps domain>`.
+  host: ""
+  # -- Route annotations. The default timeout keeps streamed run output and live
+  # telemetry (SSE) open.
+  annotations:
+    haproxy.router.openshift.io/timeout: 10m
+  tls:
+    # -- `edge`, `reencrypt` or `passthrough`. Empty serves plain HTTP (then set `api.auth.cookieSecure=false`).
+    termination: edge
+    # -- What to do with plain HTTP: `Redirect`, `Allow` or `None`.
+    insecureEdgeTerminationPolicy: Redirect
+    # -- Custom certificate (PEM). Empty uses the router's default certificate.
+    certificate: ""
+    # -- Its private key (PEM).
+    key: ""
+    # -- CA certificate (PEM).
+    caCertificate: ""
+
+# ---------------------------------------------------------------------------
+# Runner: executes untrusted learner code. ClusterIP only, never exposed.
+# ---------------------------------------------------------------------------
+runner:
+  # -- Number of runner replicas. Each handles `concurrency` runs at a time.
+  replicaCount: 1
+  # -- Hard cap on a single run, in seconds (`BENCHTOP_RUN_TIMEOUT` on the runner).
+  maxTimeout: 60
+  # -- Runs executed in parallel per replica (`BENCHTOP_RUNNER_CONCURRENCY`).
+  concurrency: 4
+  service:
+    # -- Service port.
+    port: 8001
+    # -- Service annotations.
+    annotations: {}
+  # -- Resource requests and limits. Keep limits: this pod runs arbitrary code.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1500m
+      memory: 1Gi
+  # -- Size limit of the writable `/tmp` emptyDir where runs get their scratch directory.
+  tmpSizeLimit: 256Mi
+  # -- Pod security context. Tighten further if you like; do not loosen.
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Container security context.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    runAsNonRoot: true
+    privileged: false
+    capabilities:
+      drop: [ALL]
+    seccompProfile:
+      type: RuntimeDefault
+  networkPolicy:
+    # -- Limit the runner to: ingress from the API only; egress to the Collector (4317/4318),
+    # the API (8000, Collector tap and RabbitMQ ledger), the scenario services (8080),
+    # RabbitMQ AMQP (5672, shared nodes and sandboxes) and DNS. Needs a CNI that enforces
+    # NetworkPolicy (OpenShift SDN and OVN-Kubernetes do).
+    enabled: true
+    # -- Extra egress rules (NetworkPolicyEgressRule objects), e.g. to let lessons reach a backend.
+    extraEgress: []
+  # -- Extra environment variables (list of EnvVar objects).
+  extraEnv: []
+  # -- Annotations for the runner pods.
+  podAnnotations: {}
+  # -- Labels for the runner pods.
+  podLabels: {}
+  # -- Node selector. Consider a dedicated, tainted node pool for untrusted code.
+  nodeSelector: {}
+  # -- Tolerations.
+  tolerations: []
+  # -- Affinity rules.
+  affinity: {}
+  # -- RuntimeClass for the runner (e.g. `kata` with OpenShift sandboxed containers) for stronger isolation.
+  runtimeClassName: ""
+
+# -- Peers allowed for DNS in the chart's egress NetworkPolicies. Empty allows DNS to any
+# destination. Ports 53 and 5353 are both allowed (OpenShift's DNS pods listen on 5353).
+dnsTo: []
+
+# ---------------------------------------------------------------------------
+# RabbitMQ: the shared three-node cluster of the RabbitMQ course
+# ---------------------------------------------------------------------------
+rabbitmq:
+  image:
+    # -- Image registry. Ignored when `global.imageRegistry` is set.
+    registry: docker.io
+    # -- Image repository.
+    repository: library/rabbitmq
+    # -- Image tag. The course is written for 3.13 (classic mirrored queues).
+    tag: 3.13-management
+    # -- Image digest.
+    digest: ""
+    # -- Image pull policy.
+    pullPolicy: IfNotPresent
+  # -- Registry prefix for the images the controller starts (sandbox nodes, upgrades,
+  # PerfTest), e.g. `mirror.example.com/dockerhub` (`BENCHTOP_RABBITMQ_IMAGE_PREFIX`).
+  # Defaults to `global.imageRegistry` when that is set.
+  imagePrefix: ""
+  # -- PerfTest image for the sizing lessons (`BENCHTOP_RABBITMQ_PERFTEST_IMAGE`).
+  perfTestImage: pivotalrabbitmq/perf-test:latest
+  erlangCookie:
+    # -- Shared Erlang cookie of the nodes and the CLI tools. Generated (and kept across upgrades) when empty.
+    value: ""
+    # -- Existing Secret holding the cookie.
+    existingSecret: ""
+    # -- Key in `existingSecret`.
+    existingSecretKey: cookie
+  management:
+    # -- Management API user the API and the pipeline use. The lab's config allows
+    # `guest` from anywhere (`loopback_users = none`); the nodes are not exposed outside the namespace.
+    username: guest
+    # -- Its password.
+    password: guest
+    route:
+      # -- Expose rmq1's management UI with a Route. It is the lab cluster learners break on purpose;
+      # anyone with the URL gets the `guest` login, so leave off unless the cluster is private.
+      enabled: false
+      # -- Host. Empty lets the router pick one.
+      host: ""
+  # -- Extra lines appended to `rabbitmq.conf`.
+  extraConfig: ""
+  # -- Memory limit per node. `total_memory_available_override_value` is set to match,
+  # so the watermark lessons see a VM-sized node (`1Gi` → `1GB`).
+  memory: 1Gi
+  # -- Resource requests per node (the limit is `memory`).
+  resources:
+    requests:
+      cpu: 200m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+  persistence:
+    # -- Store each node's data on a PersistentVolumeClaim. When false, an emptyDir is used.
+    enabled: true
+    # -- StorageClass. `""` uses the cluster default; `"-"` disables dynamic provisioning.
+    storageClass: ""
+    # -- Access modes.
+    accessModes: [ReadWriteOnce]
+    # -- Volume size per node.
+    size: 4Gi
+  # -- Pod security context. No UID: RabbitMQ runs as the UID OpenShift assigns.
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Container security context.
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop: [ALL]
+  # -- Annotations for the node pods.
+  podAnnotations: {}
+  # -- Node selector.
+  nodeSelector: {}
+  # -- Tolerations.
+  tolerations: []
+  # -- Affinity rules.
+  affinity: {}
+  networkPolicy:
+    # -- Fence the nodes: ingress only from this release's pods, and a deny-all policy for any
+    # node or sandbox pod the controller labels `benchtop.dev/net=isolated` (the "disconnect"
+    # fault). Without this the network-partition lessons cannot work.
+    enabled: true
+
+# ---------------------------------------------------------------------------
+# Controller: operates the RabbitMQ nodes and starts sandbox clusters
+# ---------------------------------------------------------------------------
+controller:
+  # -- Kubernetes cluster DNS domain (`BENCHTOP_K8S_CLUSTER_DOMAIN`).
+  clusterDomain: cluster.local
+  serviceAccount:
+    # -- Create the controller's ServiceAccount, Role and RoleBinding (namespace-scoped).
+    create: true
+    # -- ServiceAccount name. Defaults to `<fullname>-controller`.
+    name: ""
+    # -- Annotations for the ServiceAccount.
+    annotations: {}
+  sandbox:
+    # -- `pvc` gives every sandbox node a PersistentVolumeClaim (data survives an upgrade
+    # lesson); `emptydir` is lighter (`BENCHTOP_K8S_SANDBOX_STORAGE`).
+    storage: pvc
+    # -- StorageClass for sandbox PVCs. Empty uses the cluster default.
+    storageClass: ""
+    # -- Size of each sandbox PVC.
+    size: 1Gi
+    # -- Memory limit of each sandbox node pod.
+    memory: 768Mi
+    # -- UID for sandbox and PerfTest pods. Leave empty on OpenShift.
+    runAsUser: ""
+    # -- fsGroup for sandbox pods. Leave empty on OpenShift.
+    fsGroup: ""
+  service:
+    # -- Service port.
+    port: 8002
+  # -- Resource requests and limits.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+  # -- Extra environment variables (list of EnvVar objects).
+  extraEnv: []
+  # -- Annotations for the controller pods.
+  podAnnotations: {}
+  # -- Node selector.
+  nodeSelector: {}
+  # -- Tolerations.
+  tolerations: []
+  # -- Affinity rules.
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# OpenTelemetry Collector (observability course): every signal flows through it
+# ---------------------------------------------------------------------------
+collector:
+  image:
+    # -- Image registry. Ignored when `global.imageRegistry` is set.
+    registry: docker.io
+    # -- Image repository.
+    repository: otel/opentelemetry-collector-contrib
+    # -- Image tag.
+    tag: 0.115.1
+    # -- Image digest. When set it is used instead of the tag.
+    digest: ""
+    # -- Image pull policy.
+    pullPolicy: IfNotPresent
+  # -- Number of Collector replicas.
+  replicaCount: 1
+  service:
+    # -- Service type.
+    type: ClusterIP
+    # -- Service annotations.
+    annotations: {}
+  # -- Extra Collector config, merged on top of the shipped files as one more `--config`.
+  # Use it to add exporters/pipelines or tweak the shipped ones (e.g. TLS for an external backend).
+  # @default -- `{}`
+  extraConfig: {}
+  #  exporters:
+  #    otlp/elastic:
+  #      tls:
+  #        insecure: false
+  # -- Extra environment variables (list of EnvVar objects). Handy for `${env:...}` in `extraConfig`.
+  extraEnv: []
+  # -- Resource requests and limits. `memory_limiter` uses 80% of the memory limit.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # -- Pod security context.
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Container security context.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  # -- Annotations for the Collector pods.
+  podAnnotations: {}
+  # -- Labels for the Collector pods.
+  podLabels: {}
+  # -- Node selector.
+  nodeSelector: {}
+  # -- Tolerations.
+  tolerations: []
+  # -- Affinity rules.
+  affinity: {}
+
+# Postgres stores accounts, progress, editor drafts and run history.
+postgres:
+  # -- Use Postgres. When false Benchtop keeps accounts and progress in memory (lost on restart).
+  enabled: true
+  # -- `bundled` runs a single Postgres pod; `external` uses `external.*`.
+  mode: bundled
+  image:
+    # -- Image registry.
+    registry: docker.io
+    # -- Image repository.
+    repository: postgres
+    # -- Image tag.
+    tag: 17-alpine
+    # -- Image digest.
+    digest: ""
+    # -- Image pull policy.
+    pullPolicy: IfNotPresent
+  auth:
+    # -- Database user.
+    username: benchtop
+    # -- Database name.
+    database: benchtop
+    # -- Password. Generated (and kept across upgrades) when empty.
+    password: ""
+    # -- Existing Secret with the password.
+    existingSecret: ""
+    # -- Key in `existingSecret`.
+    existingSecretKey: password
+  external:
+    # -- Connection URL, e.g. `postgresql://user:pass@host:5432/benchtop`. Prefer `existingSecret`.
+    url: ""
+    # -- Existing Secret holding the connection URL.
+    existingSecret: ""
+    # -- Key in `existingSecret`.
+    existingSecretKey: url
+  persistence:
+    # -- Store data on a PersistentVolumeClaim. When false, an emptyDir is used.
+    enabled: true
+    # -- StorageClass. `""` uses the cluster default; `"-"` disables dynamic provisioning.
+    storageClass: ""
+    # -- Access modes.
+    accessModes: [ReadWriteOnce]
+    # -- Volume size.
+    size: 2Gi
+  # -- Resource requests and limits.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  # -- Pod security context.
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  # -- Container security context.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: [ALL]
+  # -- Node selector.
+  nodeSelector: {}
+  # -- Tolerations.
+  tolerations: []
+  # -- Affinity.
+  affinity: {}
+
+# ---------------------------------------------------------------------------
+# Backends. A backend is deployed when a course lists it in
+# `courses.<id>.backends`. Each one is either `bundled` (deployed by this chart,
+# sized for a lab) or `external` (you point Benchtop and the Collector at your own).
+# The courses share one VictoriaMetrics and one Grafana.
+# ---------------------------------------------------------------------------
+backends:
+  # VictoriaMetrics (metrics) + Grafana (Explore, dashboards, alerting).
+  victoriametrics:
+    # -- `bundled` deploys VictoriaMetrics (and Grafana); `external` uses `external.*` URLs.
+    mode: bundled
+    image:
+      # -- Image registry.
+      registry: docker.io
+      # -- Image repository.
+      repository: victoriametrics/victoria-metrics
+      # -- Image tag.
+      tag: v1.106.1
+      # -- Image digest.
+      digest: ""
+      # -- Image pull policy.
+      pullPolicy: IfNotPresent
+    # -- How long VictoriaMetrics keeps data (`-retentionPeriod`).
+    retentionPeriod: 7d
+    # -- Extra command-line flags, e.g. `["-memory.allowedPercent=40"]`.
+    extraArgs: []
+    # -- Browser URL of VictoriaMetrics (VMUI links). Defaults to `http://localhost:8428`
+    # (reach it with `oc port-forward`); VictoriaMetrics is never exposed by the chart.
+    publicUrl: ""
+    persistence:
+      # -- Store data on a PersistentVolumeClaim. When false, an emptyDir is used.
+      enabled: true
+      # -- StorageClass. `""` uses the cluster default; `"-"` disables dynamic provisioning.
+      storageClass: ""
+      # -- Access modes.
+      accessModes: [ReadWriteOnce]
+      # -- Volume size.
+      size: 10Gi
+    # -- Resource requests and limits.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    # -- Pod security context.
+    podSecurityContext:
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
+    # -- Container security context.
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    # -- Node selector.
+    nodeSelector: {}
+    # -- Tolerations.
+    tolerations: []
+    # -- Affinity rules.
+    affinity: {}
+
+    grafana:
+      # -- Deploy Grafana with a provisioned VictoriaMetrics datasource (bundled mode only).
+      enabled: true
+      image:
+        # -- Image registry.
+        registry: docker.io
+        # -- Image repository.
+        repository: grafana/grafana
+        # -- Image tag.
+        tag: 11.4.0
+        # -- Image digest.
+        digest: ""
+        # -- Image pull policy.
+        pullPolicy: IfNotPresent
+      # -- Anonymous users are Grafana admins and the login form is hidden, as in the compose stack.
+      # Convenient for a personal lab; turn off for anything shared.
+      anonymousAdmin: true
+      # -- Extra `GF_*` settings as a map, e.g. `{GF_SERVER_ROOT_URL: https://grafana.example.com}`.
+      env: {}
+      # -- Browser URL of Grafana. Defaults to the `ingress.hosts.grafana` host, else `http://localhost:3000`.
+      publicUrl: ""
+      # -- Resource requests and limits.
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      # -- Pod security context.
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # -- Container security context.
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop: [ALL]
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+    external:
+      # -- In-cluster URL of your VictoriaMetrics (or any Prometheus-API store), for queries.
+      url: ""
+      # -- OTLP metrics ingest URL. Defaults to `<url>/opentelemetry/v1/metrics`.
+      otlpUrl: ""
+      # -- Browser URL of VictoriaMetrics. Defaults to `url`.
+      publicUrl: ""
+      # -- In-cluster URL of your Grafana (also used in bundled mode when `grafana.enabled` is false).
+      grafanaUrl: ""
+      # -- Browser URL of your Grafana. Defaults to `grafanaUrl`.
+      grafanaPublicUrl: ""
+      # -- UID of the Grafana datasource that points at VictoriaMetrics.
+      grafanaDatasourceUid: victoriametrics
+      grafanaToken:
+        # -- Existing Secret holding a Grafana service-account token (`GRAFANA_TOKEN`).
+        existingSecret: ""
+        # -- Key in that Secret.
+        key: token
+
+  # Jaeger (traces). Lightweight, in-memory storage when bundled.
+  jaeger:
+    # -- `bundled` deploys Jaeger all-in-one with in-memory storage; `external` uses `external.*`.
+    mode: bundled
+    image:
+      # -- Image registry.
+      registry: docker.io
+      # -- Image repository.
+      repository: jaegertracing/jaeger
+      # -- Image tag.
+      tag: 2.1.0
+      # -- Image digest.
+      digest: ""
+      # -- Image pull policy.
+      pullPolicy: IfNotPresent
+    # -- Browser URL of the Jaeger UI. Defaults to the `ingress.hosts.jaeger` host, else `http://localhost:16686`.
+    publicUrl: ""
+    # -- Resource requests and limits. Traces are kept in memory, so the limit caps retention.
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    # -- Pod security context.
+    podSecurityContext:
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
+    # -- Container security context.
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    # -- Node selector.
+    nodeSelector: {}
+    # -- Tolerations.
+    tolerations: []
+    # -- Affinity rules.
+    affinity: {}
+    external:
+      # -- In-cluster URL of the Jaeger query service (e.g. `http://jaeger-query.tracing:16686`).
+      url: ""
+      # -- Browser URL of the Jaeger UI. Defaults to `url`.
+      publicUrl: ""
+      # -- OTLP/gRPC endpoint the Collector exports traces to, as `host:port`.
+      otlpEndpoint: ""
+
+  # VictoriaLogs (logs), queried with LogsQL. Added as a data source to the bundled Grafana.
+  victorialogs:
+    # -- `bundled` deploys VictoriaLogs; `external` uses `external.*` URLs.
+    mode: bundled
+    image:
+      # -- Image registry.
+      registry: docker.io
+      # -- Image repository.
+      repository: victoriametrics/victoria-logs
+      # -- Image tag.
+      tag: v1.53.0
+      # -- Image digest.
+      digest: ""
+      # -- Image pull policy.
+      pullPolicy: IfNotPresent
+    # -- How long VictoriaLogs keeps logs (`-retentionPeriod`, at least `1d`).
+    retentionPeriod: 7d
+    # -- Extra command-line flags, e.g. `["-retention.maxDiskUsagePercent=80"]`.
+    extraArgs: []
+    # -- Browser URL of VictoriaLogs (VMUI links). Defaults to the `ingress.hosts.victorialogs` host,
+    # else `http://localhost:9428` (reach it with `kubectl port-forward`).
+    publicUrl: ""
+    # -- Grafana plugin installed in the bundled Grafana (`GF_PLUGINS_PREINSTALL`) for the
+    # VictoriaLogs data source. Needs access to grafana.com; `""` skips it (e.g. a Grafana image
+    # that already has the plugin).
+    grafanaPlugin: victoriametrics-logs-datasource
+    persistence:
+      # -- Store data on a PersistentVolumeClaim. When false, an emptyDir is used.
+      enabled: true
+      # -- StorageClass. `""` uses the cluster default; `"-"` disables dynamic provisioning.
+      storageClass: ""
+      # -- Access modes.
+      accessModes: [ReadWriteOnce]
+      # -- Volume size.
+      size: 10Gi
+    # -- Resource requests and limits.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+    # -- Pod security context.
+    podSecurityContext:
+      runAsNonRoot: true
+      seccompProfile:
+        type: RuntimeDefault
+    # -- Container security context.
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    # -- Node selector.
+    nodeSelector: {}
+    # -- Tolerations.
+    tolerations: []
+    # -- Affinity rules.
+    affinity: {}
+    external:
+      # -- In-cluster URL of your VictoriaLogs, for queries (e.g. `http://victorialogs.logging:9428`).
+      url: ""
+      # -- OTLP logs ingest URL. Defaults to `<url>/insert/opentelemetry/v1/logs`.
+      otlpUrl: ""
+      # -- Browser URL of VictoriaLogs (VMUI). Defaults to `url`.
+      publicUrl: ""
+
+  # Elastic Observability (Elasticsearch, Kibana, APM Server): traces, metrics and logs.
+  # Not listed in any course's backends by default: the bundled stack wants roughly 3 GiB of memory.
+  # Add `elastic` to `courses.observability.backends` to deploy it.
+  elastic:
+    # -- `bundled` deploys a single-node stack; `external` uses `external.*`.
+    # WARNING: the bundled stack runs with security DISABLED (no TLS, no auth).
+    # It is for a personal lab only. Never expose it outside the cluster.
+    mode: bundled
+    # -- Elastic stack version, used as the tag for all three images unless they set their own.
+    version: 8.17.4
+
+    elasticsearch:
+      image:
+        # -- Image registry.
+        registry: docker.elastic.co
+        # -- Image repository.
+        repository: elasticsearch/elasticsearch
+        # -- Image tag. Defaults to `backends.elastic.version`.
+        tag: ""
+        # -- Image digest.
+        digest: ""
+        # -- Image pull policy.
+        pullPolicy: IfNotPresent
+      # -- JVM heap (`ES_JAVA_OPTS`). Keep it at about half of the memory limit.
+      heap: -Xms1g -Xmx1g
+      # -- Extra environment variables (list of EnvVar objects); dotted names set Elasticsearch settings.
+      extraEnv: []
+      persistence:
+        # -- Store data on a PersistentVolumeClaim. When false, an emptyDir is used.
+        enabled: true
+        # -- StorageClass. `""` uses the cluster default; `"-"` disables dynamic provisioning.
+        storageClass: ""
+        # -- Access modes.
+        accessModes: [ReadWriteOnce]
+        # -- Volume size.
+        size: 20Gi
+      # -- Resource requests and limits.
+      resources:
+        requests:
+          cpu: 500m
+          memory: 2Gi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+      # -- Pod security context.
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # -- Container security context.
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop: [ALL]
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+    kibana:
+      image:
+        # -- Image registry.
+        registry: docker.elastic.co
+        # -- Image repository.
+        repository: kibana/kibana
+        # -- Image tag. Defaults to `backends.elastic.version`.
+        tag: ""
+        # -- Image digest.
+        digest: ""
+        # -- Image pull policy.
+        pullPolicy: IfNotPresent
+      # -- Browser URL of Kibana (`SERVER_PUBLICBASEURL`, `KIBANA_PUBLIC_URL`).
+      # Defaults to the `ingress.hosts.kibana` host, else `http://localhost:5601`.
+      publicUrl: ""
+      # -- Saved-objects encryption key (32+ characters). Generated once and kept across upgrades when empty.
+      encryptionKey: ""
+      # -- Existing Secret with the key under `encryptionKey`; overrides `encryptionKey`.
+      existingSecret: ""
+      # -- Resource requests and limits.
+      resources:
+        requests:
+          cpu: 200m
+          memory: 768Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      # -- Pod security context.
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # -- Container security context.
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop: [ALL]
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+    apmServer:
+      image:
+        # -- Image registry.
+        registry: docker.elastic.co
+        # -- Image repository.
+        repository: apm/apm-server
+        # -- Image tag. Defaults to `backends.elastic.version`.
+        tag: ""
+        # -- Image digest.
+        digest: ""
+        # -- Image pull policy.
+        pullPolicy: IfNotPresent
+      # -- Resource requests and limits.
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: "1"
+          memory: 512Mi
+      # -- Pod security context.
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # -- Container security context.
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop: [ALL]
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+    external:
+      # -- URL of your Elasticsearch, e.g. `https://my-deployment.es.example.com:443`.
+      elasticsearchUrl: ""
+      # -- In-cluster URL of your Kibana.
+      kibanaUrl: ""
+      # -- Browser URL of your Kibana. Defaults to `kibanaUrl`.
+      kibanaPublicUrl: ""
+      # -- URL of your APM Server (or Elastic managed OTLP intake).
+      apmServerUrl: ""
+      # -- OTLP/gRPC endpoint the Collector exports to, as `host:port`. Defaults to the host:port of `apmServerUrl`.
+      # The shipped exporter uses plaintext gRPC; set TLS through `collector.extraConfig` for a TLS endpoint.
+      apmOtlpEndpoint: ""
+      apiKey:
+        # -- Existing Secret with an Elasticsearch API key the lab uses for queries (`ELASTICSEARCH_API_KEY`).
+        existingSecret: ""
+        # -- Key in that Secret.
+        key: api-key
+      apmAuthHeader:
+        # -- Existing Secret with the full `Authorization` header value the Collector sends to APM,
+        # e.g. `ApiKey <base64>` or `Bearer <secret-token>` (`ELASTIC_APM_AUTH_HEADER`).
+        existingSecret: ""
+        # -- Key in that Secret.
+        key: authorization
+
+# ---------------------------------------------------------------------------
+# Ingress: for plain Kubernetes. On OpenShift use `route` instead.
+# ---------------------------------------------------------------------------
+ingress:
+  # -- Create an Ingress (one host per UI).
+  enabled: false
+  # -- IngressClass name (e.g. `nginx`, `traefik`, `openshift-default`).
+  className: ""
+  # -- Ingress annotations. Benchtop streams run output and live telemetry (SSE/NDJSON):
+  # disable proxy buffering, e.g. `nginx.ingress.kubernetes.io/proxy-buffering: "off"`.
+  annotations: {}
+  # -- Path type for every rule.
+  pathType: Prefix
+  hosts:
+    # -- Host of the Benchtop UI. Empty creates a rule that matches any host.
+    site: benchtop.local
+    # -- Host of Grafana (bundled VictoriaMetrics backend). Empty leaves Grafana off.
+    grafana: ""
+    # -- Host of the Jaeger UI (bundled Jaeger). Empty leaves Jaeger off.
+    jaeger: ""
+    # -- Host of VMUI (bundled VictoriaLogs). Empty leaves VictoriaLogs off.
+    # VictoriaLogs has no authentication and also serves its ingest API: only expose it on a trusted network.
+    victorialogs: ""
+    # -- Host of Kibana (bundled Elastic). Empty leaves Kibana off.
+    # The bundled Elastic stack has no authentication: only expose it on a trusted network.
+    kibana: ""
+  # -- TLS blocks, e.g. `[{secretName: benchtop-tls, hosts: [benchtop.example.com]}]`.
+  # Public URLs switch to https for hosts listed here.
+  tls: []
+
+# Routes for the backend UIs (OpenShift). Empty host lets the router pick one.
+# The bundled UIs have no authentication of their own (Grafana runs as anonymous
+# viewer unless `grafana.anonymousAdmin`), so only expose them on a trusted network.
+backendRoutes:
+  # -- Create Routes for the bundled backend UIs (Grafana, Jaeger, VictoriaLogs, Kibana) that are enabled.
+  enabled: true
+  # -- Hosts per UI; empty lets the router pick `<name>-<namespace>.<apps domain>`.
+  hosts:
+    grafana: ""
+    jaeger: ""
+    victorialogs: ""
+    kibana: ""
+  # -- Which UIs get a Route.
+  expose: [grafana, jaeger]

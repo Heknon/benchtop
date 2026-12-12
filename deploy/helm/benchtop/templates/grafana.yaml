@@ -1,0 +1,192 @@
+{{- if include "benchtop.grafanaBundled" . }}
+{{- $g := .Values.backends.victoriametrics.grafana }}
+{{- $name := include "benchtop.componentName" (dict "ctx" $ "component" "grafana") }}
+{{- $dashboards := .Files.Glob "files/grafana/dashboards/*.json" }}
+{{- $vl := .Values.backends.victorialogs }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "grafana" "name" (printf "%s-provisioning" $name)) | nindent 2 }}
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: VictoriaMetrics
+        uid: victoriametrics
+        type: prometheus          # VictoriaMetrics speaks the Prometheus HTTP API
+        access: proxy
+        url: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "victoriametrics" "port" 8428) }}
+        isDefault: true
+        jsonData:
+          prometheusType: Prometheus
+          timeInterval: 5s
+      {{- if $vl.enabled }}
+      # Needs the victoriametrics-logs-datasource plugin (see GF_PLUGINS_PREINSTALL).
+      - name: VictoriaLogs
+        uid: victorialogs
+        type: victoriametrics-logs-datasource
+        access: proxy
+        url: {{ include "benchtop.victorialogsUrl" . }}
+        jsonData:
+          maxLines: 1000
+      {{- end }}
+  {{- if $dashboards }}
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: signal-lab
+        folder: Signal Lab
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options:
+          path: /var/lib/grafana/dashboards/signal-lab
+  {{- end }}
+{{- if $dashboards }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "grafana" "name" (printf "%s-dashboards" $name)) | nindent 2 }}
+data:
+  {{- range $path, $_ := $dashboards }}
+  {{ base $path }}: |
+    {{- $.Files.Get $path | nindent 4 }}
+  {{- end }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "grafana") | nindent 2 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "grafana") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "grafana") | nindent 8 }}
+      annotations:
+        checksum/provisioning: {{ printf "%s%s%s" (toYaml $dashboards) (include "benchtop.svcUrl" (dict "ctx" $ "component" "victoriametrics" "port" 8428)) (ternary (include "benchtop.victorialogsUrl" .) "" $vl.enabled) | sha256sum }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" . }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" . }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automount }}
+      enableServiceLinks: false
+      {{- with $g.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: grafana
+          image: {{ include "benchtop.image" (dict "image" $g.image "global" .Values.global "defaultTag" "latest") | quote }}
+          imagePullPolicy: {{ $g.image.pullPolicy }}
+          env:
+            {{- if $g.anonymousAdmin }}
+            # Anonymous admin, no login form: fine for a personal lab, not for a shared one.
+            - name: GF_AUTH_ANONYMOUS_ENABLED
+              value: "true"
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Admin
+            - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            {{- end }}
+            - name: GF_SECURITY_ALLOW_EMBEDDING
+              value: "true"
+            - name: GF_USERS_DEFAULT_THEME
+              value: dark
+            - name: GF_NEWS_NEWS_FEED_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_REPORTING_ENABLED
+              value: "false"
+            - name: GF_ANALYTICS_CHECK_FOR_UPDATES
+              value: "false"
+            - name: GF_SERVER_ROOT_URL
+              value: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" $g.publicUrl "host" "grafana" "port" 3000) | quote }}
+            {{- if and $vl.enabled $vl.grafanaPlugin }}
+            # Downloaded from grafana.com in the background at startup; Grafana
+            # starts either way. Bake it into the image for offline clusters.
+            - name: GF_PLUGINS_PREINSTALL
+              value: {{ $vl.grafanaPlugin | quote }}
+            {{- end }}
+            {{- range $k, $v := $g.env }}
+            - name: {{ $k }}
+              value: {{ $v | toString | quote }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 3
+          {{- with $g.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $g.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: storage
+              mountPath: /var/lib/grafana
+            - name: datasources
+              mountPath: /etc/grafana/provisioning/datasources
+              readOnly: true
+            {{- if $dashboards }}
+            - name: dashboard-providers
+              mountPath: /etc/grafana/provisioning/dashboards
+              readOnly: true
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards/signal-lab
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: storage
+          emptyDir: {}
+        - name: datasources
+          configMap:
+            name: {{ $name }}-provisioning
+            items:
+              - key: datasources.yaml
+                path: datasources.yaml
+        {{- if $dashboards }}
+        - name: dashboard-providers
+          configMap:
+            name: {{ $name }}-provisioning
+            items:
+              - key: dashboards.yaml
+                path: dashboards.yaml
+        - name: dashboards
+          configMap:
+            name: {{ $name }}-dashboards
+        {{- end }}
+      {{- with include "benchtop.scheduling" $g }}{{- . | trim | nindent 6 }}{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "grafana") | nindent 2 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "grafana") | nindent 4 }}
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+{{- end }}

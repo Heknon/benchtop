@@ -1,0 +1,113 @@
+{{- /* The RabbitMQ course's order pipeline: one Deployment + Service per role. */}}
+{{- $p := .Values.courses.rabbitmq.pipeline }}
+{{- if and (include "benchtop.rabbitOn" .) $p.enabled }}
+{{- $rmq := include "benchtop.componentName" (dict "ctx" $ "component" "rabbitmq") }}
+{{- range $svc := $p.services }}
+{{- $name := $svc.name }}
+{{- $selector := dict "benchtop.dev/pipeline-service" $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "pipeline" "name" (include "benchtop.componentName" (dict "ctx" $ "component" $name)) "extraLabels" $selector) | nindent 2 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "pipeline") | nindent 6 }}
+      {{- toYaml $selector | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "pipeline") | nindent 8 }}
+        {{- toYaml $selector | nindent 8 }}
+      {{- with $p.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "benchtop.image" (dict "image" $.Values.image "global" $.Values.global "defaultTag" $.Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["python", {{ printf "%s/rabbitmq/scenarios/pipeline/app.py" $.Values.image.coursesDir | quote }}]
+          args: [{{ $name | quote }}]
+          env:
+            - name: PORT
+              value: "8080"
+            - name: AMQP_NODES
+              value: rmq1:5672,rmq2:5672,rmq3:5672
+            - name: PIPELINE_MGMT_URL
+              value: http://rmq1:15672/api
+            - name: PIPELINE_VHOST
+              value: pipeline
+            - name: PIPELINE_USER
+              value: {{ $.Values.rabbitmq.management.username | quote }}
+            - name: PIPELINE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $rmq }}
+                  key: management-password
+            - name: PIPELINE_RATE
+              value: {{ $p.rate | toString | quote }}
+            {{- with $p.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- with $svc.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          {{- with ($svc.resources | default $p.resources) }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+      {{- with include "benchtop.scheduling" $p }}{{- . | trim | nindent 6 }}{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "pipeline" "name" (include "benchtop.componentName" (dict "ctx" $ "component" $name)) "extraLabels" $selector) | nindent 2 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "pipeline") | nindent 4 }}
+    {{- toYaml $selector | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+{{- end }}
+{{- end }}
