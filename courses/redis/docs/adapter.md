@@ -9,7 +9,7 @@ scenario inject. Engine: `server/benchtop/engines/redis/`. Sandboxes come from t
 | Lesson kind | Learner submits | Language / format | Entry point | Merged with |
 |---|---|---|---|---|
 | code | a program | Python 3.13, redis-py 8.2 | `main.py` | the lesson's support files (for example `eventdb.py`, the slow "database") shipped next to it |
-| experiment | a program, run while the lab injects the lesson's faults | Python 3.13, redis-py 8.2 | `main.py` | support files, as for code |
+| code with faults | a program, run while the lab injects the lesson's faults (`redis.events`); these lessons are kind `code`, because the platform's `experiment` kind is a quiz-graded drill on the shared scenario | Python 3.13, redis-py 8.2 | `main.py` | support files, as for code |
 | config | Redis directives | `redis.conf` syntax, one directive per line, from an allowlist (`maxmemory-policy`, `maxmemory-samples`, `appendonly`, `appendfsync`, `save`, `min-replicas-to-write`, `min-replicas-max-lag`, `notify-keyspace-events`, `lazyfree-lazy-user-del`, `busy-reply-threshold`, `cluster-require-full-coverage`, `cluster-allow-reads-when-down`) | `redis.conf` | the lab's base configuration; the lesson's own program (`workload.py`) is what runs |
 | quiz | answers | none: graded from the answer key | none | none |
 | incident | answers, plus evidence: a read-only Redis command against gigtix or a MetricsQL query | text | none | none |
@@ -18,7 +18,7 @@ scenario inject. Engine: `server/benchtop/engines/redis/`. Sandboxes come from t
 
 | Kind | Command | Environment | Sandbox and limits | Timeout |
 |---|---|---|---|---|
-| code, experiment | `python main.py` through the platform runner (`server/benchtop/runner.py`), locally or in the runner service | `REDIS_URL` (the primary's tap, password included), `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`; by topology `REDIS_REPLICA_URL`, `SENTINELS` (`host:port,...`) and `SENTINEL_MASTER=lab`, `REDIS_CLUSTER_URL` and `REDIS_CLUSTER_NODES`, `SITE_A_URL` and `SITE_B_URL`; the lesson's `runtime.env`; `BENCHTOP_RUN_ID` | the runner's throwaway directory and limits (`runtime.memory_mb`, default 512); the program reaches only its own sandbox's tap ports | `runtime.timeout`, default 30 s |
+| code | `python main.py` through the platform runner (`server/benchtop/runner.py`), locally or in the runner service | `REDIS_URL` (the primary's tap, password included), `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`; by topology `REDIS_REPLICA_URL`, `SENTINELS` (`host:port,...`) and `SENTINEL_MASTER=lab`, `REDIS_CLUSTER_URL` and `REDIS_CLUSTER_NODES`, `SITE_A_URL` and `SITE_B_URL`; the lesson's `runtime.env`; `BENCHTOP_RUN_ID` | the runner's throwaway directory and limits (`runtime.memory_mb`, default 512); the program reaches only its own sandbox's tap ports | `runtime.timeout`, default 30 s |
 | config | the learner's directives are checked against the allowlist and written into the sandbox's configuration before the servers start; then `python workload.py` runs as above | as above | as above | as above |
 | quiz, incident | none | none | none | none |
 
@@ -56,9 +56,9 @@ what happens after healing: demotion, sync-agent convergence), then run every ch
 
 | Type | Parameters | Passes when | Failure message example |
 |---|---|---|---|
-| keys | `pattern`, `count`, `type`, `ttl: {min, max}`, `no_ttl: false`, `encoding`, `absent`, `node` | the keys matching the pattern meet every condition | "4 of 20 `cache:*` keys have no TTL (TTL −1): cache:event:3, cache:event:7, ..." |
+| keys | `pattern`, `count`, `key_type`, `ttl: {min, max}`, `no_ttl: false`, `encoding`, `absent`, `node` | the keys matching the pattern meet every condition | "4 of 20 `cache:*` keys have no TTL (TTL −1): cache:event:3, cache:event:7, ..." |
 | value | `key`, `equals`, `range`, `contains`, `field` (hash field), `json_path`, `members` (set/zset, ordered or not), `node` | the stored value matches | "tickets:sold is 1312; 2000 tickets were sold" |
-| commands | `cmd`, `args` (prefix list or regex), `client` (connection name), `node`, `count`, `err` (regex or `none`), `held` | the tap's records match | "your program sent KEYS 3 times; use SCAN" |
+| commands | `cmd`, `args` (prefix list or regex), `client` (connection name), `node` (a name or `~regex`), `count`, `err` (regex or `none`), `held` | the tap's records match | "your program sent KEYS 3 times; use SCAN" |
 | round_trips | `max`, `min`, `client` | the program's commands arrived in a number of round trips within range | "200 commands in 200 round trips; pipeline them" |
 | connections | `max`, `min`, `client` | connections the program opened are within range | "50 requests opened 50 connections; share one client" |
 | info | `node`, `section`, `field`, `equals`, `range` | an INFO field matches | "evicted_keys is 0: nothing was evicted" |
@@ -97,10 +97,10 @@ what happens after healing: demotion, sync-agent convergence), then run every ch
 | Fault | Parameters | Injected by | Removed by | Time limit | Evidence |
 |---|---|---|---|---|---|
 | `eviction-allkeys` | none | gigtix chaos `{"eviction_allkeys": true}`: CONFIG SET `maxmemory-policy allkeys-lru` and `web` caches pages without the size cap | reset: policy and cap restored | the fault TTL (lessons), the incident's end (drills) | `metric:redis_evicted_keys_total` rises; `metric:gigtix_web_session_misses_total`; `CONFIG GET maxmemory-policy` |
-| `ttl-sync` | `ttl_s` (default 60) | `web` chaos `{"ttl_sync": true}`: page TTLs without jitter, rebuilt together, no rebuild lock | reset: jitter and rebuild lock back, `page:*` flushed | as above | `metric:gigtix_eventdb_queries_total` spikes every TTL; identical `TTL page:*` |
+| `ttl-sync` | `ttl_s` (default 120) | `web` chaos `{"ttl_sync": true}`: pages cached "until the next refresh", so every page expires on the same `ttl_s` boundary; no jitter, no rebuild lock | reset: jitter and rebuild lock back, `page:*` flushed | as above | `metric:gigtix_eventdb_queries_total` spikes every TTL; identical `TTL page:*` |
 | `payment-slow` | `ms` (default 6000) | `checkout` chaos `{"payment_slow_ms": 6000}` while holds keep a 5 s lock TTL | reset | as above | `metric:gigtix_checkout_duration_seconds`; `metric:gigtix_holds_lock_lost_total`; two orders for one seat |
 | `mailer-crash` | none | `mailer` chaos `{"crash": "worker-1"}`: the worker stops after reading a batch and is not restarted; the other only reads `>` | reset: worker restarted, pending claimed | as above | `XPENDING orders mailer` idle entries; `metric:redis_stream_pending` |
-| `report-job` | `every_s` (default 60) | `reports` chaos `{"heavy": true}`: KEYS over the keyspace and HGETALL on a 300k-field hash | reset: SCAN-based job, big hash removed | as above | `SLOWLOG GET`; `metric:gigtix_redis_command_duration_seconds` p99 for every service |
+| `report-job` | `every_s` (default 60) | `reports` chaos `{"heavy": true}`: KEYS over the keyspace and HGETALL on a 100k-field hash | reset: SCAN-based job, big hash removed | as above | `SLOWLOG GET`; `metric:gigtix_redis_command_duration_seconds` p99 for every service |
 | `primary-partition` | `for_s` (default 20) | lab `isolate` on the primary's tap (internal links only), healed after `for_s` | reset: healed, original primary restored | `for_s`, then the incident's end | Sentinel `+switch-master`; old primary demoted on healing; `metric:gigtix_bookings_total` gap |
 | `redis-stall` | `ms` (default 700), `count` | lab `hold` on the primary for `checkout`'s `XADD payments` commands, with checkout's client on redis-py's default retries | reset: holds cleared | the fault TTL / incident's end | duplicate `capture` entries per order in `payments`; `metric:gigtix_checkout_redis_retries_total` |
 

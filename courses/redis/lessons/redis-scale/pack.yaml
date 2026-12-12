@@ -1,0 +1,26 @@
+id: redis-scale
+title: Replication, Sentinel and Cluster
+description: 'Replicas and what they lag behind; failover with Sentinel; split brain; sharding
+  with Redis Cluster and what it costs. Lessons run your Python against real replicas,
+  Sentinels and a six-node cluster, with failures injected while it runs.
+
+  '
+order: 50
+icon: network
+modules:
+- id: sentinel
+  title: Failover with Sentinel
+  description: What happens to your writes when the primary dies.
+  assumes:
+  - Connecting through Sentinel
+  skip_if: you have kept a writer running through a Sentinel failover and know what it loses
+  lessons:
+  - failover
+- id: cluster
+  title: Redis Cluster
+  description: Slots, routing, and the commands a cluster refuses.
+  assumes:
+  - One client per process
+  skip_if: you have run a service against Redis Cluster and designed keys with hash tags
+  lessons:
+  - slots

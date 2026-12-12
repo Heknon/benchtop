@@ -3,7 +3,7 @@
 {{- if $np.enabled }}
 # The runner executes untrusted learner code. Only the API may call it, and it may
 # only reach the Collector, the API (Collector tap, RabbitMQ ledger, S3 request tap), the Signal
-# Shop, RabbitMQ's AMQP port (shared nodes and sandboxes) and DNS.
+# Shop, RabbitMQ's AMQP port (shared nodes and sandboxes), redislab's taps and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -63,6 +63,18 @@ spec:
               - {key: benchtop.dev/role, operator: In, values: [rmq, sandbox]}
       ports:
         - port: 5672
+          protocol: TCP
+    {{- end }}
+    {{- if include "benchtop.redisOn" . }}
+    # The Redis course: learner code reaches its sandbox nodes only through redislab's TCP
+    # taps, never the real node ports (24000-27999) behind them.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "redislab") | nindent 14 }}
+      ports:
+        - port: 21000
+          endPort: 23999
           protocol: TCP
     {{- end }}
     {{- include "benchtop.dnsEgress" . | nindent 4 }}

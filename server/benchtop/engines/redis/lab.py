@@ -82,6 +82,45 @@ class LabError(Exception):
     pass
 
 
+def expand_seed(item) -> list[list[str]]:
+    """A seed entry is a command (a list) or a generator (a dict with ``gen``)."""
+    if isinstance(item, list):
+        return [[str(x) for x in item]]
+    if not isinstance(item, dict):
+        raise LabError(f"bad seed entry {item!r}")
+    g = item.get("gen")
+    n = int(item.get("count", 1))
+    if g == "strings":  # pattern "user:{i}", value "v{i}", optional ttl
+        out = []
+        for i in range(n):
+            cmd = ["SET", item["pattern"].format(i=i), str(item.get("value", "{i}")).format(i=i)]
+            if item.get("ttl"):
+                cmd += ["EX", str(item["ttl"])]
+            out.append(cmd)
+        return out
+    if g == "hash":  # key, count fields "f{i}", value
+        out, key, val = [], item["key"], str(item.get("value", "{i}"))
+        for i in range(0, n, 1000):
+            cmd = ["HSET", key]
+            for j in range(i, min(n, i + 1000)):
+                cmd += [f"f{j}", val.format(i=j)]
+            out.append(cmd)
+        return out
+    if g == "zset":
+        return [["ZADD", item["key"], str(i), str(item.get("member", "m{i}")).format(i=i)] for i in range(n)]
+    if g == "list":
+        return [["RPUSH", item["key"], str(item.get("value", "{i}")).format(i=i)] for i in range(n)]
+    if g == "stream":  # key, count entries; group with `read` entries delivered to `consumer` and left pending
+        key = item["key"]
+        out = [["XADD", key, "*", *[str(x).format(i=i) for kv in (item.get("fields") or {"n": "{i}"}).items() for x in kv]] for i in range(n)]
+        if item.get("group"):
+            out.append(["XGROUP", "CREATE", key, item["group"], "0"])
+            if item.get("read"):
+                out.append(["XREADGROUP", "GROUP", item["group"], item.get("consumer", "worker-1"), "COUNT", str(item["read"]), "STREAMS", key, ">"])
+        return out
+    raise LabError(f"unknown seed generator {g!r}")
+
+
 class Ports:
     """Hands out free TCP ports from a range (so a NetworkPolicy can allow exactly that range)."""
 
@@ -136,7 +175,8 @@ class Node:
     async def start(self) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
         conf = self.dir / ("sentinel.conf" if self.kind == "sentinel" else "redis.conf")
-        conf.write_text(self.conf_text())
+        if not conf.exists():  # a restart keeps the file, so CONFIG REWRITE survives as on a real server
+            conf.write_text(self.conf_text())
         exe = _bin_dir() / ("redis-sentinel" if self.kind == "sentinel" else "redis-server")
         self.proc = await asyncio.create_subprocess_exec(str(exe), str(conf), cwd=str(self.dir), stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
         deadline = time.time() + 10
@@ -430,7 +470,7 @@ class Sandbox:
         if c.internal:
             return
         if what == "seen":
-            self.conns.append({"conn": c.id, "node": c.node, "peer": c.peer, "opened": c.opened, "closed": None})
+            self.conns.append({"conn": c.id, "node": c.node, "peer": c.peer, "opened": c.opened, "closed": None, "name": c.name, "lib": c.lib})
         else:
             for row in reversed(self.conns):
                 if row["conn"] == c.id:
@@ -505,6 +545,15 @@ class Sandbox:
             await self._wait_sentinels()
         await self._seed()
         self.event("ready", f"{t} sandbox ready")
+        if t in ("sentinel", "cluster"):
+            self._watcher = asyncio.create_task(self._watch_roles())
+
+    async def _watch_roles(self) -> None:
+        """Notice promotions (Sentinel or cluster failover) as they happen, for the event log."""
+        while True:
+            await asyncio.sleep(0.5)
+            with contextlib.suppress(Exception):
+                await self.refresh_roles()
 
     async def _form_cluster(self) -> None:
         nodes = list(self.nodes.values())
@@ -610,6 +659,7 @@ class Sandbox:
         seed = self.spec.get("seed") or []
         if not seed:
             return
+        cmds = [c for item in seed for c in expand_seed(item)]
         target = self.primary_for_writes()
         if self.topology == "cluster":
             from redis.asyncio.cluster import RedisCluster
@@ -617,21 +667,39 @@ class Sandbox:
             c = RedisCluster(host=self.ip, port=self.nodes["node-1"].front_port, password=self.password, decode_responses=True)
             # Seeding goes through node-1's tap; drop those records afterwards.
             try:
-                for cmd in seed:
-                    await c.execute_command(*[str(x) for x in cmd])
+                for i in range(0, len(cmds), 500):
+                    pipe = c.pipeline(transaction=False)
+                    for cmd in cmds[i:i + 500]:
+                        pipe.execute_command(*cmd)
+                    await pipe.execute()
             finally:
                 await c.aclose()
         else:
-            c = target.client()
+            c = target.client(timeout=30)
             try:
-                pipe = c.pipeline(transaction=False)
-                for cmd in seed:
-                    pipe.execute_command(*[str(x) for x in cmd])
-                await pipe.execute()
+                for i in range(0, len(cmds), 2000):
+                    pipe = c.pipeline(transaction=False)
+                    for cmd in cmds[i:i + 2000]:
+                        pipe.execute_command(*cmd)
+                    await pipe.execute()
             finally:
                 await c.aclose()
+            if self.topology in ("replicated", "sentinel") or (self.topology == "sites" and (self.spec.get("sites") or {}).get("mode", "replica") == "replica"):
+                await self._wait_replicas()
+        await self._slowlog_reset()
         self.records.clear()
         self.conns.clear()
+
+    async def _slowlog_reset(self) -> None:
+        for n in self.nodes.values():
+            if n.kind == "redis" and n.state == "running":
+                c = n.client()
+                try:
+                    await c.execute_command("SLOWLOG", "RESET")
+                except Exception:
+                    pass
+                finally:
+                    await c.aclose()
 
     def primary_for_writes(self) -> Node:
         for name in ("redis", "primary", "site-a", "node-1"):
@@ -653,9 +721,9 @@ class Sandbox:
         return self.nodes[name]
 
     def current_primary_name(self) -> str:
-        for n in self.nodes.values():
-            if n.kind == "redis" and n.role == "primary":
-                return n.name
+        live = [n for n in self.nodes.values() if n.kind == "redis" and n.role == "primary"]
+        for n in sorted(live, key=lambda n: n.state != "running"):  # a killed old primary still says "primary"
+            return n.name
         return next(iter(self.nodes))
 
     async def refresh_roles(self) -> None:
@@ -665,7 +733,10 @@ class Sandbox:
             c = n.client(timeout=1)
             try:
                 info = await c.info("replication")
-                n.role = "primary" if info.get("role") == "master" else "replica"
+                role = "primary" if info.get("role") == "master" else "replica"
+                if role != n.role and role == "primary" and self.topology in ("sentinel", "cluster"):
+                    self.event("promoted", f"{n.name} is now a primary")
+                n.role = role
             except Exception:
                 pass
             finally:
@@ -689,7 +760,7 @@ class Sandbox:
             c = n.client(timeout=float(args.get("seconds", 1)) + 5)
             asyncio.create_task(self._fire_and_close(c, "DEBUG", "SLEEP", str(args.get("seconds", 1))))
         elif op == "hold":
-            self.node(name).front.add_hold(str(args["cmd"]), float(args.get("ms", 1000)), int(args.get("count", 1)))
+            self.node(name).front.add_hold(str(args["cmd"]), float(args.get("ms", 1000)), int(args.get("count", 1)), args.get("key"), args.get("client"), int(args.get("skip", 0)))
         elif op == "cut":
             self.node(name).front.set_cut(True)
         elif op == "isolate":
@@ -874,6 +945,8 @@ class Sandbox:
         return out
 
     async def destroy(self) -> None:
+        if getattr(self, "_watcher", None):
+            self._watcher.cancel()
         if self.agent:
             await self.agent.stop()
         for n in self.nodes.values():

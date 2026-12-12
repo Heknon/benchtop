@@ -1,0 +1,52 @@
+id: gigtix
+title: gigtix, a ticketing site
+description: >
+  A small ticketing site on Redis: event pages cached over a slow database, sessions,
+  seat holds with locks, checkout writing payments and orders to streams, a mailer
+  consumer group, a trending leaderboard and an admin report job. Its Redis is a
+  primary, a replica and three Sentinels; every service connects through Sentinel
+  with a client named after it. About 30 page views, 4 logins and 1 checkout a second.
+
+settings:
+  gigtix: {env: BENCHTOP_REDIS_GIGTIX_URL, default: "http://gigtix:8095"}
+
+services:
+  - id: web
+    title: web
+    description: Event pages (five cached parts each, cache-aside over eventdb, 5 min TTL with jitter, one rebuild at a time) and sessions (30 min, sliding). The load generator.
+    url: "{gigtix}/svc/web"
+    role: loadgen
+    calls: [redis, eventdb, trending]
+  - id: eventdb
+    title: eventdb
+    description: The events database. 40-80 ms a query, four at a time, slower as its queue grows.
+    url: "{gigtix}/svc/eventdb"
+  - id: holds
+    title: holds
+    description: Holds a seat while its buyer pays, with a lock per seat (SET NX PX 5000 and an owner token).
+    url: "{gigtix}/svc/holds"
+    calls: [redis]
+  - id: checkout
+    title: checkout
+    description: Takes the hold, charges through the payment provider, then appends the capture to `payments` and the order to `orders`.
+    url: "{gigtix}/svc/checkout"
+    calls: [holds, redis]
+  - id: mailer
+    title: mailer
+    description: Two workers in the consumer group `mailer` on `orders`; each sends the order's confirmation and acknowledges it.
+    url: "{gigtix}/svc/mailer"
+    calls: [redis]
+  - id: trending
+    title: trending
+    description: A sorted set of event views; the top 10 every 5 seconds.
+    url: "{gigtix}/svc/trending"
+    calls: [redis]
+  - id: reports
+    title: reports
+    description: An admin job every 2 minutes that counts keys by family.
+    url: "{gigtix}/svc/reports"
+    calls: [redis]
+  - id: redis
+    title: redis
+    description: gigtix's Redis. A primary, a replica and three Sentinels (quorum 2, down-after 3 s), maxmemory 48 MB, volatile-lru.
+    url: "{gigtix}/svc/redis"

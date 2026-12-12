@@ -1,0 +1,18 @@
+id: redis-multisite
+title: Multisite and architecture
+description: 'Two sites, one primary; losing a region; active-active and what it does to
+  locks and counters; choosing a topology. Cross-site replication is real; active-active
+  is a lab simulation, and the lessons say what Redis Enterprise does differently.
+
+  '
+order: 60
+icon: globe
+modules:
+- id: active
+  title: Both sites take writes
+  description: Conflicts, locks and counters under last-writer-wins replication.
+  assumes:
+  - Holding a seat with a lock
+  skip_if: you have designed lock and counter keys for an active-active database
+  lessons:
+  - active-locks

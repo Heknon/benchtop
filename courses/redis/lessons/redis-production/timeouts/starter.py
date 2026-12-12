@@ -1,0 +1,23 @@
+import json
+import os
+
+import redis
+
+TIMEOUT = 0.5
+r = redis.Redis(host=os.environ["REDIS_HOST"], port=int(os.environ["REDIS_PORT"]), password=os.environ["REDIS_PASSWORD"],
+                socket_timeout=TIMEOUT, socket_connect_timeout=TIMEOUT, decode_responses=True)
+print(f"socket_timeout={TIMEOUT}")
+
+
+def charge(payment_id: str, amount: int) -> bool:
+    try:
+        r.incrby("wallet:spent", amount)
+        return True
+    except redis.TimeoutError:
+        print(f"{payment_id}: timed out")
+        return False
+
+
+charged = sum(charge(f"pay-{i}", 10) for i in range(20))
+print("wallet:spent =", r.get("wallet:spent"))
+print(json.dumps({"charged": charged}))

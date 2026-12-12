@@ -41,16 +41,24 @@ INTERNAL_CMDS = {"PSYNC", "SYNC", "REPLCONF"}
 SUBSCRIBE_CMDS = {"SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE", "UNSUBSCRIBE", "PUNSUBSCRIBE", "SUNSUBSCRIBE"}
 PUSH_KINDS = {b"message", b"pmessage", b"smessage"}
 PRELUDE = {"AUTH", "PING", "HELLO", "CLIENT|SETNAME", "CLIENT|SETINFO"}
-HANDSHAKE = {"HELLO", "AUTH", "CLIENT|SETINFO", "CLIENT|SETNAME", "SELECT", "READONLY", "COMMAND|DOCS"}
+HANDSHAKE = {"HELLO", "AUTH", "CLIENT|SETINFO", "CLIENT|MAINT_NOTIFICATIONS", "CLIENT|SETNAME", "SELECT", "READONLY", "COMMAND|DOCS"}
 _conn_ids = itertools.count(1)
 
 
 def summarize_args(argv: list) -> list[str]:
-    out = []
-    for a in argv[1:5]:
-        s = text(a)
-        out.append(s if len(s) <= 60 else s[:57] + "...")
-    return out
+    """The first arguments of a command, shortened, with passwords masked."""
+    args = [text(a) for a in argv[1:6]]
+    name = text(argv[0]).upper() if argv else ""
+    secret: set[int] = set()
+    if name == "AUTH" and args:
+        secret.add(len(argv) - 2)
+    elif name == "HELLO":
+        secret |= {i + 2 for i, a in enumerate(args) if a.upper() == "AUTH"}
+    elif name == "ACL":
+        secret |= {i for i, a in enumerate(args) if a[:1] in (">", "#")}
+    elif name == "CONFIG" and len(args) > 1 and args[1].lower() in ("requirepass", "masterauth"):
+        secret.add(2)
+    return [("***" if i in secret else s if len(s) <= 60 else s[:57] + "...") for i, s in enumerate(args[:4])]
 
 
 @dataclass
@@ -118,8 +126,13 @@ class Front:
                 if c.internal:
                     self._drop(c)
 
-    def add_hold(self, cmd: str, ms: float, count: int = 1) -> None:
-        self.holds.append({"cmd": cmd.upper(), "ms": float(ms), "left": int(count)})
+    def add_hold(self, cmd: str, ms: float, count: int = 1, key: str | None = None, client: str | None = None, skip: int = 0) -> None:
+        """Hold the reply to ``count`` matching commands for ``ms`` (the command itself runs at once).
+
+        ``cmd`` is a command name (``INCRBY``, ``CLIENT|SETNAME``) or ``*`` for any command but the
+        connection handshake; ``skip`` lets that many matching commands through first.
+        """
+        self.holds.append({"cmd": cmd.upper(), "ms": float(ms), "left": int(count), "key": key, "client": client, "skip": int(skip)})
 
     def _drop(self, c: Conn) -> None:
         for w in c.writers:
@@ -292,14 +305,19 @@ class Front:
         c.commands += 1
         rec = {
             "conn": c.id, "node": self.node, "t0": time.time(), "t1": None, "cmd": full, "args": summarize_args(argv),
-            "nargs": len(argv) - 1, "batch": c.batches, "err": None, "handshake": full in HANDSHAKE,
+            "nargs": len(argv) - 1, "batch": c.batches, "err": None, "handshake": full in HANDSHAKE, "client": c.name,
         }
         if name in SUBSCRIBE_CMDS:
             n = max(1, len(argv) - 1)
             rec["_expect"] = n
             c.subscribed = name in ("SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE") or c.subscribed
         for h in self.holds:
-            if h["left"] > 0 and h["cmd"] in (full, name):
+            if h["left"] > 0 and (h["cmd"] in (full, name) or (h["cmd"] == "*" and full not in HANDSHAKE)) \
+                    and (not h.get("key") or (len(argv) > 1 and text(argv[1]) == h["key"])) \
+                    and (not h.get("client") or c.name == h["client"]):
+                if h.get("skip", 0) > 0:
+                    h["skip"] -= 1
+                    continue
                 h["left"] -= 1
                 c.hold_until = time.monotonic() + h["ms"] / 1000.0
                 rec["held_ms"] = h["ms"]

@@ -35,11 +35,15 @@ def engine_class(name: str) -> type[Engine]:
         from .s3 import S3Engine
 
         return S3Engine
+    if name == "redis":
+        from .redis import RedisEngine
+
+        return RedisEngine
     if name == "static":
         from .base import StaticEngine
 
         return StaticEngine
-    raise ValueError(f"unknown engine {name!r} (known: otel, rabbitmq, terraform, s3, static)")
+    raise ValueError(f"unknown engine {name!r} (known: otel, rabbitmq, terraform, s3, redis, static)")
 
 
-ENGINES = ("otel", "rabbitmq", "s3", "terraform", "static")
+ENGINES = ("otel", "rabbitmq", "s3", "redis", "terraform", "static")

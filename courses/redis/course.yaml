@@ -9,11 +9,17 @@ description: >
   seven incidents on a ticketing site. Grading reads what Redis holds and every command
   your program sent.
 engine: redis
-status: planned
+status: beta
 order: 50
 icon: database
 color: "#dc382d"
 level: beginner to advanced
+backends:
+  enabled: [victoriametrics]   # BENCHTOP_REDIS_BACKENDS
+scenarios: [gigtix]
+scenario:
+  default_rps: 30
+  max_rps: 80
 topics: [data structures, caching, locks, streams, persistence, replication, Sentinel, Cluster, multisite, redis-py]
 outline:
   - {id: redis-foundations, title: Redis from zero, summary: "Keys, expiry, SCAN, pipelines and atomic commands from Python."}
