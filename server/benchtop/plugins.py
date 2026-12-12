@@ -151,6 +151,7 @@ class Lesson:
     def public(self) -> dict:
         m = self.meta
         quiz = m.get("quiz")
+        con = m.get("console") if isinstance(m.get("console"), dict) else {}  # `console: true` is allowed
         if quiz:  # never leak answers to the client
             quiz = {
                 "questions": [
@@ -176,7 +177,7 @@ class Lesson:
             "scenario": m.get("scenario"),
             "runtime": {k: v for k, v in (m.get("runtime") or {}).items() if k in ("service", "auto_instrument", "timeout")},
             "workspace": {k: v for k, v in (m.get("workspace") or {}).items() if k in ("type",)} or None,
-            "console": {"nodes": (m.get("console") or {}).get("nodes"), "examples": (m.get("console") or {}).get("examples", []), "lab": (m.get("console") or {}).get("lab", [])} if m.get("console") or (m.get("kind") == "task" and m.get("workspace")) else None,
+            "console": {"nodes": con.get("nodes"), "examples": con.get("examples", []), "lab": con.get("lab", [])} if m.get("console") or (m.get("kind") == "task" and m.get("workspace")) else None,
             # What learners may see of an experiment or incident (never the incident's timeline).
             "experiment": {k: v for k, v in (m.get("experiment") or {}).items() if k != "inject"} or None,
             "incident": {k: v for k, v in (m.get("incident") or {}).items() if k in ("duration_s", "metrics_only", "brief")} or None,

@@ -13,7 +13,7 @@ kafka:
   topics:
     - name: orders
       partitions: 4
-      seed: {count: 200, key: "o-{i}", value: '{{"order_id": "o-{i}"}}'}
+      seed: {count: 200, key: "o-{i}", value: {order_id: "o-{i}"}}
   groups: [payments]
   watch: [payments]
 runtime:

@@ -13,7 +13,7 @@ kafka:
   topics:
     - name: orders
       partitions: 2
-      seed: {count: 200, key: "o-{i}", value: '{{"order_id": "o-{i}", "amount": {10 + i % 90}}}'}
+      seed: {count: 200, key: "o-{i}", value: {order_id: "o-{i}", amount: "{10 + i % 90}"}}
   groups: [payments]
   watch: [payments]
 runtime:
@@ -58,10 +58,10 @@ wait for your code to finish anything. librdkafka stores a record's offset as
 soon as `poll()` or `consume()` hands it over.
 
 ```text
-consume() -> o-0 .. o-99      processing o-40 ... killed
-   |                                  |
-   +-- auto-commit: offset 100 ------>|  restart reads from 100
-                                         o-41 .. o-99 never processed
+consume() -> o-0 .. o-99    processing o-40 ... killed
+   |                                |
+   +-- auto-commit: offset 100 ---->|  restart reads from 100
+                                  o-41 .. o-99 never processed
 ```
 
 After the restart the group resumes from its committed offset, so whatever was

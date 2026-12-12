@@ -13,7 +13,7 @@ kafka:
   topics:
     - name: jobs
       partitions: 1
-      seed: {count: 12, key: "j-{i}", value: '{{"job_id": "j-{i}"}}'}
+      seed: {count: 12, key: "j-{i}", value: {job_id: "j-{i}"}}
   groups: [renderers]
   watch: [renderers]
 runtime:

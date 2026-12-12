@@ -12,7 +12,7 @@ kafka:
   topics:
     - name: orders
       partitions: 4
-      seed: {count: 3000, key: "o-{i}", value: '{{"order_id": "o-{i}"}}'}
+      seed: {count: 3000, key: "o-{i}", value: {order_id: "o-{i}"}}
   groups: [payments]
   watch: [payments]
 runtime:
@@ -63,9 +63,9 @@ with the same instance id comes back, the coordinator hands it the old member's
 partitions without a rebalance. Nobody else notices.
 
 ```text
-dynamic:  p1 dies -> (session timeout) rebalance -> p1 back -> rebalance
-static:   p1 dies -> partitions wait          -> p1 back, same partitions
-                     |<-- session.timeout.ms -->|
+dynamic: p1 dies -> rebalance -> p1 back -> rebalance
+static:  p1 dies -> partitions wait -> p1 back, same partitions
+                    |<- session.timeout.ms ->|
 ```
 
 The partitions of the missing member are not read while it is away. So the

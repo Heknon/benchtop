@@ -13,10 +13,10 @@ kafka:
   topics:
     - name: orders
       partitions: 3
-      seed: {count: 30, key: "o-{i}", value: '{{"order_id": "o-{i}", "amount": {10 + i}}}'}
+      seed: {count: 30, key: "o-{i}", value: {order_id: "o-{i}", amount: "{10 + i}"}}
   groups: [payments]
   during:
-    - {at_s: 3, produce: {topic: orders, count: 10, key: "o-{30 + i}", value: '{{"order_id": "o-{30 + i}", "amount": {40 + i}}}'}}
+    - {at_s: 3, produce: {topic: orders, count: 10, key: "o-{30 + i}", value: {order_id: "o-{30 + i}", amount: "{40 + i}"}}}
 runtime:
   timeout: 40
 hints:

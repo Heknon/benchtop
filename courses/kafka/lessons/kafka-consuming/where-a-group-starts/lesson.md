@@ -13,10 +13,10 @@ kafka:
   topics:
     - name: orders
       partitions: 3
-      seed: {count: 60, key: "o-{i}", value: '{{"order_id": "o-{i}"}}'}
+      seed: {count: 60, key: "o-{i}", value: {order_id: "o-{i}"}}
   groups: [emails]
   during:
-    - {at_s: 5, produce: {topic: orders, count: 10, key: "o-{60 + i}", value: '{{"order_id": "o-{60 + i}"}}'}}
+    - {at_s: 5, produce: {topic: orders, count: 10, key: "o-{60 + i}", value: {order_id: "o-{60 + i}"}}}
 runtime:
   timeout: 45
 hints:

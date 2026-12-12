@@ -58,6 +58,28 @@ def _run(t: Trial, src: str, dst: str, app_id: str, standbys: int, records: int)
         shutil.rmtree(state, ignore_errors=True)
 
 
+def _quota(t: Trial, client_id: str, rate: int | None) -> None:
+    """Set (rate) or remove (None) a consumer byte-rate quota on one client id, as admin."""
+    home = os.environ.get("KAFKA_HOME", "/opt/kafka")
+    with tempfile.NamedTemporaryFile("w", prefix="trial-restoring-state-", suffix=".properties", delete=False) as f:
+        f.write("security.protocol=SASL_PLAINTEXT\nsasl.mechanism=SCRAM-SHA-512\n"
+                "sasl.jaas.config=org.apache.kafka.common.security.scram.ScramLoginModule required "
+                f'username="{t.conf["sasl.username"]}" password="{t.conf["sasl.password"]}";\n')
+    change = ["--add-config", f"consumer_byte_rate={rate}"] if rate else ["--delete-config", "consumer_byte_rate"]
+    env = dict(os.environ, KAFKA_HEAP_OPTS="-Xmx128m")
+    try:
+        for attempt in range(3):
+            r = subprocess.run([f"{home}/bin/kafka-configs.sh", "--bootstrap-server", t.conf["bootstrap.servers"], "--command-config", f.name,
+                                "--entity-type", "clients", "--entity-name", client_id, "--alter", *change],
+                               capture_output=True, text=True, timeout=60, env=env)
+            if r.returncode == 0:
+                return
+            time.sleep(2)
+        raise RuntimeError(f"kafka-configs failed: {r.stderr.strip()[-200:]}")
+    finally:
+        os.unlink(f.name)
+
+
 def _drop_internal(t: Trial, app_id: str) -> None:
     try:
         names = [n for n in t.admin.list_topics(timeout=10).topics if n.startswith(app_id + "-")]
@@ -70,9 +92,10 @@ def _drop_internal(t: Trial, app_id: str) -> None:
 
 
 @trial("restoring-state")
-def restoring_state(t: Trial, records: int = 1_000_000, phase2_at_s: float = 100) -> None:
+def restoring_state(t: Trial, records: int = 1_000_000, restore_bytes_per_s: int = 2_000_000, phase2_at_s: float = 100) -> None:
     start = time.monotonic()
     src = t.topic("in", 1)
+    outs = {phase: t.topic(f"out-{phase}", 1) for phase in ("no_standby", "standby")}
     p = t.producer(linger_ms=50, batch_size=512 * 1024, compression_type="lz4")
     for i in range(records):
         while True:
@@ -83,17 +106,24 @@ def restoring_state(t: Trial, records: int = 1_000_000, phase2_at_s: float = 100
                 p.poll(0.1)
     p.flush(120)
     t.set("records", records)
+    t.set("restore_bytes_per_s", restore_bytes_per_s)
     for phase, standbys in (("no_standby", 0), ("standby", 1)):
         if phase == "standby":
             wait = phase2_at_s - (time.monotonic() - start)
             if wait > 0 and not t.sleep(wait):
                 return
-        dst = t.topic(f"out-{phase}", 1)
         app_id = f"trial-restoring-state-{phase}-{uuid.uuid4().hex[:6]}"
+        # B's restore consumer reads the changelog (restoration and standby updates); the quota
+        # stands in for the bandwidth a production store of many GB would need.
+        restore_client = f"{app_id}-b-StreamThread-1-restore-consumer"
+        _quota(t, restore_client, restore_bytes_per_s)
         try:
-            text = _run(t, src, dst, app_id, standbys, records)
+            text = _run(t, src, outs[phase], app_id, standbys, records)
         finally:
-            _drop_internal(t, app_id)
+            try:
+                _quota(t, restore_client, None)
+            finally:
+                _drop_internal(t, app_id)
         if text is None:
             return
         m = re.search(r"first output after failover: (\d+) ms", text)

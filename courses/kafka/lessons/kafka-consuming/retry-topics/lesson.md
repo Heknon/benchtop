@@ -13,7 +13,7 @@ kafka:
   topics:
     - name: orders
       partitions: 2
-      seed: {count: 60, key: "o-{i}", value: '{{"order_id": "o-{i}", "amount": {round(10 + i * 1.5, 2)}, "card": "{"expired" if i % 20 == 7 else "slow-issuer" if i % 10 == 3 else "valid"}"}}'}
+      seed: {count: 60, key: "o-{i}", value: {order_id: "o-{i}", amount: "{10 + i * 2}", card: '{"expired" if i % 20 == 7 else "slow-issuer" if i % 10 == 3 else "valid"}'}}
     - {name: orders-retry, partitions: 1}
     - {name: orders-dlt, partitions: 1}
   groups: [payments, payments-retry]

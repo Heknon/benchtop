@@ -13,7 +13,7 @@ kafka:
   topics:
     - name: events
       partitions: 2
-      seed: {count: 2000, key: "account-{i % 8}", value: '{{"id": {i}, "account": "account-{i % 8}", "seq": {i // 8}}}'}
+      seed: {count: 2000, key: "account-{i % 8}", value: {id: "{i}", account: "account-{i % 8}", seq: "{i // 8}"}}
   groups: [ledger]
 runtime:
   timeout: 90

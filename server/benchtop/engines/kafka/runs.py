@@ -34,7 +34,7 @@ from .store import Run, Store
 
 log = logging.getLogger("benchtop.kafka.runs")
 
-RUN_USER = re.compile(r"^run-([0-9a-f]{10})$")
+RUN_NAME = re.compile(r"^run-([0-9a-f]{10})(?:$|[.-])")  # a run's user, topics and connectors
 HERE = Path(__file__).resolve().parent
 
 
@@ -305,11 +305,14 @@ class Lifecycle:
                     await self.set_quota(run, None)
                 except Exception as e:
                     log.warning("could not lift the quota of %s: %s", run.user, e)
-            for name in run.connectors:
-                try:
+        if self.s.connect_url:  # by prefix, so a run this API forgot loses its connectors too
+            try:
+                r = await self.http.get(f"{self.s.connect_url}/connectors", timeout=5)
+                names = set(r.json() if r.status_code == 200 else []) | set(run.connectors if run else [])
+                for name in sorted(n for n in names if n.startswith(prefix)):
                     await self.http.delete(f"{self.s.connect_url}/connectors/{name}", timeout=10)
-                except httpx.HTTPError:
-                    pass
+            except (httpx.HTTPError, ValueError):
+                pass
         try:
             await self.admin.delete_topics(list(await self.admin.topics(prefix)))
             await self.admin.delete_groups([g["group"] for g in await self.admin.groups(prefix)])
@@ -337,10 +340,16 @@ class Lifecycle:
                     if run.status in ("done", "error") and not getattr(run, "purged", False) and now - (run.ended_at or run.created) > self.s.keep_s:
                         run.purged = True  # type: ignore[attr-defined]
                         await self.purge_run(run.id, run)
-                for user in await self.admin.users():
-                    m = RUN_USER.match(user)
-                    if m and m.group(1) not in self.store.runs:
-                        await self.purge_run(m.group(1))
+                # Orphans: anything named after a run this API does not know (a restart, or a purge
+                # that failed half-way, e.g. while Connect was down, leaving connectors behind).
+                names = list(await self.admin.users()) + list(await self.admin.topics("run-"))
+                if self.s.connect_url:
+                    r = await self.http.get(f"{self.s.connect_url}/connectors", timeout=5)
+                    if r.status_code == 200:
+                        names += r.json()
+                live = {rid for rid, run in self.store.runs.items() if not getattr(run, "purged", False)}
+                for rid in sorted({m.group(1) for n in names if (m := RUN_NAME.match(n))} - live):
+                    await self.purge_run(rid)
             except Exception as e:  # never let the sweeper die
                 log.warning("kafka sweep: %s", e)
             await asyncio.sleep(min(120, max(20, self.s.keep_s / 3)))

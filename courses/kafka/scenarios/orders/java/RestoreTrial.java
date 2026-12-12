@@ -45,6 +45,10 @@ public class RestoreTrial {
         p.put(StreamsConfig.NUM_STANDBY_REPLICAS_CONFIG, Integer.parseInt(a[3]));
         p.put(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG, 1000);
         p.put(StreamsConfig.CLIENT_ID_CONFIG, a[2] + "-" + instance);
+        // Small restore fetches, so the trial's byte-rate quota on the restore consumer
+        // spreads restoration over time instead of throttling after one 50 MB fetch.
+        p.put(StreamsConfig.restoreConsumerPrefix("max.partition.fetch.bytes"), 262144);
+        p.put(StreamsConfig.restoreConsumerPrefix("fetch.max.bytes"), 262144);
         return p;
     }
 

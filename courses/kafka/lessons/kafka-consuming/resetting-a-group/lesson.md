@@ -13,7 +13,7 @@ kafka:
     - name: orders
       partitions: 3
       config: {retention.ms: "-1"}
-      seed: {count: 300, key: "o-{i}", value: '{{"order_id": "o-{i}"}}', timestamp: "{1767225600000 + i * 1000}"}
+      seed: {count: 300, key: "o-{i}", value: {order_id: "o-{i}"}, timestamp: "{1767225600000 + i * 1000}"}
   groups:
     - {name: payments, commit: {orders: end}}
   during:

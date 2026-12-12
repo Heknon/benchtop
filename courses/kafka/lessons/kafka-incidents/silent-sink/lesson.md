@@ -75,14 +75,20 @@ quiz:
       prompt: Write a query that returns how many more records arrived on `shipments` than the warehouse wrote, over the last 5 minutes.
       must_include: [shipments, orders_warehouse_rows]
       expect:
-        value: {gt: GT, lt: LT}
+        value: {gt: 100, lt: 450}
       mistakes:
         - pattern: kafka_group_lag
           message: The sink is not behind; it reads everything. Compare what the topic received with what the warehouse wrote.
       hint: "Subtract `increase(orders_warehouse_rows[5m])` from the increase of the high watermark on `shipments`, summed over partitions."
       placeholder: sum(increase(kafka_partition_high_watermark{topic="shipments"}[5m])) - ...
       explanation: >-
-        MEASURED
+        The express service writes one shipment a second, and every one of them is
+        dropped, so the gap grows by about 60 a minute and settles near 300 over a
+        5-minute window. On this lab it read 117 two minutes after the redeploy and
+        236 four minutes after, while the sink's group lag stayed between 0 and 15 and
+        the connector and its task reported RUNNING throughout. Healthy, the gap is
+        within a few records of zero. The connector's config shows the other half:
+        `errors.tolerance` is `all` and there is no `errors.deadletterqueue.topic.name`.
 ---
 
 **#data, 16:10**: *"The warehouse database has fewer orders than the orders topic for

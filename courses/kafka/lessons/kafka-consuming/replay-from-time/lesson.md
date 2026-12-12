@@ -14,7 +14,7 @@ kafka:
     - name: orders
       partitions: 3
       config: {retention.ms: "-1"}
-      seed: {count: 300, key: "o-{i}", value: '{{"order_id": "o-{i}"}}', timestamp: "{1767225600000 + i * 1000}"}
+      seed: {count: 300, key: "o-{i}", value: {order_id: "o-{i}"}, timestamp: "{1767225600000 + i * 1000}"}
   groups: [replay]
   env: {REPLAY_FROM: "2026-01-01T00:02:30+00:00"}
 runtime:
