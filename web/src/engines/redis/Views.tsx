@@ -12,7 +12,7 @@ export function CommandsView({ data }: { data: RedisCommands }) {
     const f = filter.trim().toUpperCase();
     return [...data.rows].filter((r) => (showHandshake || !r.handshake) && (!f || r.cmd.includes(f) || r.args.some((a) => a.toUpperCase().includes(f)))).reverse();
   }, [data.rows, showHandshake, filter]);
-  if (!data.commands && !data.rows.length) return <Empty title="No commands yet.">Every command your program sends passes through the lab's tap in front of Redis and is listed here, with the round trip it travelled in.</Empty>;
+  if (!data.commands && !data.rows.length) return <Empty title="No commands yet.">Every command your program sends is listed here.</Empty>;
   const multiNode = Object.keys(data.nodes).length > 1;
   const faults = data.faults ?? [];
   return (
@@ -61,7 +61,7 @@ export function CommandsView({ data }: { data: RedisCommands }) {
 /** What each node holds after the program exits. */
 export function KeysView({ redis, running }: { redis: RedisView; running: boolean }) {
   const names = Object.keys(redis);
-  if (!names.length) return <Empty title={running ? "Reading Redis when the run ends…" : "No keys yet."}>After each run, this lists the keys on every node of your run's Redis, with type, expiry and memory.</Empty>;
+  if (!names.length) return <Empty title={running ? "Reading Redis when the run ends…" : "No keys yet."}>{running ? null : "Each run's keys are listed here when it ends."}</Empty>;
   return (
     <div className="broker-view">
       {names.map((n) => {
@@ -105,11 +105,11 @@ const STATE_DOT: Record<string, string> = { running: "dot-ok", killed: "dot-err"
 /** The run's servers, their roles, and the faults the lesson put on them. */
 export function TopologyPanel({ topo }: { topo: TopologyView }) {
   const nodes = topo.nodes ?? [];
-  if (!nodes.length) return <Empty title="No servers yet.">When your run starts, this shows the Redis servers the lab started for it: primaries, replicas, Sentinels or cluster nodes, and any fault the lesson injects.</Empty>;
+  if (!nodes.length) return <Empty title="No servers yet.">Your run's servers and their faults show here.</Empty>;
   const sync = topo.sync as Record<string, any> | null | undefined;
   return (
     <div className="broker-view">
-      <p className="muted small" style={{ marginTop: 0 }}>Topology: <b>{topo.topology}</b>. Each server is a real <span className="mono">redis-server</span> (or <span className="mono">redis-sentinel</span>) started for your run and removed a few minutes after it ends.</p>
+      <p className="muted small" style={{ marginTop: 0 }}>Topology: <b>{topo.topology}</b></p>
       <table className="data-table">
         <thead><tr><th>Server</th><th>Role</th><th>State</th><th>Faults</th></tr></thead>
         <tbody>{nodes.map((n) => {
@@ -124,12 +124,38 @@ export function TopologyPanel({ topo }: { topo: TopologyView }) {
           );
         })}</tbody>
       </table>
-      {sync && (
-        <section>
-          <h4>Cross-site sync</h4>
-          <p className="muted small">{Object.entries(sync).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(" · ")}</p>
-        </section>
-      )}
+      {sync && <SyncSummary sync={sync} />}
     </div>
+  );
+}
+
+interface Conflict { key: string; kept: string; dropped: string; event?: string }
+
+/** The active-active simulation: link state, what crossed it, and the writes last-writer-wins dropped. */
+function SyncSummary({ sync }: { sync: Record<string, any> }) {
+  const stats = (sync.stats ?? {}) as Record<string, number>;
+  const conflicts = (sync.conflicts ?? []) as Conflict[];
+  const rows: [string, string][] = [
+    ["link", sync.cut ? "cut (writes queue on each side)" : `up, ${sync.delay_ms ?? 0} ms one way`],
+    ["counters", sync.counters ? "merged (each site's increments are added)" : "last writer wins"],
+    ["shipped", `${stats.shipped ?? 0} writes`],
+    ["applied", `${stats.applied ?? 0} writes`],
+    ["merged", `${stats.merged ?? 0} counter updates`],
+    ["conflicts", `${stats.conflicts ?? 0} concurrent writes, one side dropped`],
+    ["backlog", `${sync.backlog ?? 0} writes waiting`],
+  ];
+  return (
+    <section>
+      <h4>Cross-site sync</h4>
+      <table className="kv"><tbody>{rows.map(([k, v]) => <tr key={k}><td className="k">{k}</td><td className="v">{v}</td></tr>)}</tbody></table>
+      {conflicts.length > 0 && (
+        <table className="data-table" style={{ marginTop: 8 }}>
+          <thead><tr><th>Key</th><th>Kept</th><th>Dropped</th></tr></thead>
+          <tbody>{conflicts.slice(-20).reverse().map((c, i) => (
+            <tr key={i}><td className="mono small">{c.key}</td><td className="small">{c.kept}</td><td className="small">{c.dropped}</td></tr>
+          ))}</tbody>
+        </table>
+      )}
+    </section>
   );
 }

@@ -25,7 +25,7 @@ export default function CodeWorkbench({ lesson, onChecks }: { lesson: Lesson; on
   const { meta, toast } = useLab();
   const starter = lesson.starter?.content ?? "";
   const [code, setCode] = useState(() => drafts.get(lesson.id) ?? starter);
-  const { run, output, commands, redis, topology, error, start, busy, running } = useRun(lesson.id);
+  const { run, output, commands, redis, topology, error, start, busy, running, starting } = useRun(lesson.id);
   const [tab, setTab] = useState<Tab>("console");
   const [file, setFile] = useState<string>("main");
   const language = (lesson.kind === "config" ? "shell" : "python") as "shell" | "python";
@@ -39,7 +39,6 @@ export default function CodeWorkbench({ lesson, onChecks }: { lesson: Lesson; on
     drafts.fetch(lesson.id).then((remote) => { if (live && remote != null) setCode(remote); });
     return () => { live = false; };
   }, [lesson.id, starter]);
-  useEffect(() => { onChecks(run?.checks ?? [], run); }, [run, onChecks]);
 
   // Follow the run: console while the first run executes, then the most relevant
   // signal. Later runs stay on the current tab (no Console/Traces bounce on every
@@ -64,6 +63,12 @@ export default function CodeWorkbench({ lesson, onChecks }: { lesson: Lesson; on
   useEffect(() => {
     if (queued && !running) { setQueued(false); userPicked.current = false; start(codeRef.current); }
   }, [queued, running, start]);
+  // From the press until the next run's results arrive, the goals show "Checking…" over
+  // the previous results: a queued or starting run's code is not what they graded.
+  useEffect(() => {
+    if ((queued || starting) && run) onChecks([], { ...run, status: "queued", checks: [] });
+    else onChecks(run?.checks ?? [], run);
+  }, [run, onChecks, queued, starting]);
   const execute = () => {
     if (!meta?.runs_enabled) return;
     if (running) {
@@ -79,7 +84,9 @@ export default function CodeWorkbench({ lesson, onChecks }: { lesson: Lesson; on
 
   const failedLine = useMemo(() => output.some((o) => o.stream === "stderr" && /Traceback|Error/.test(o.text)), [output]);
   const pick = (t: Tab) => { userPicked.current = true; setTab(t); };
-  const status = !run ? null : run.status === "preparing" ? (
+  const status = starting ? (
+    <span className="run-status"><span className="spinner" />Starting Redis…</span>
+  ) : !run ? null : run.status === "preparing" ? (
     <span className="run-status"><span className="spinner" />Starting Redis…</span>
   ) : run.status === "running" || run.status === "queued" ? (
     <span className="run-status"><span className="spinner" />Running…</span>

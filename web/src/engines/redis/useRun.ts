@@ -76,5 +76,5 @@ export function useRun(lessonId: string) {
 
   const running = starting || (!!run && (run.status === "queued" || run.status === "preparing" || run.status === "running"));
   const busy = running || run?.status === "collecting";
-  return { run, output, commands, redis, topology, error, start, busy, running };
+  return { run, output, commands, redis, topology, error, start, busy, running, starting };
 }
