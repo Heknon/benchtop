@@ -1,0 +1,19 @@
+{
+  "connector.class": "org.apache.kafka.connect.file.FileStreamSourceConnector",
+  "tasks.max": "1",
+  "file": "cancelled.txt",
+  "topic": "cancellations",
+  "key.converter": "org.apache.kafka.connect.storage.StringConverter",
+  "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+  "value.converter.schemas.enable": "false",
+  "transforms": "wrap,stamp,key,unwrap",
+  "transforms.wrap.type": "org.apache.kafka.connect.transforms.HoistField$Value",
+  "transforms.wrap.field": "order_id",
+  "transforms.stamp.type": "org.apache.kafka.connect.transforms.InsertField$Value",
+  "transforms.stamp.static.field": "source",
+  "transforms.stamp.static.value": "legacy-export",
+  "transforms.key.type": "org.apache.kafka.connect.transforms.ValueToKey",
+  "transforms.key.fields": "order_id",
+  "transforms.unwrap.type": "org.apache.kafka.connect.transforms.ExtractField$Key",
+  "transforms.unwrap.field": "order_id"
+}

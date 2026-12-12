@@ -29,6 +29,7 @@ checks:
     title: Your consumer printed every record on the topic
     topic: greetings
     in_output: true
+    pass: Your consumer printed every record on `greetings`, all 20 of them.
   - id: clean
     type: exit
     title: The program exits cleanly
@@ -40,8 +41,9 @@ reads them by position, so writing and reading are separate programs that never
 talk to each other.
 
 ```text
- producer --append-->  greetings  [0][1][2][3] ... --read--> consumer
-                                    offsets ->
+producer --append--> greetings --read--> consumer
+                     [0][1][2][3]...
+            offsets:  0  1  2  3
 ```
 
 Every record has a key (optional), a value (bytes) and, once written, an **offset**:
@@ -66,6 +68,19 @@ producer.flush(10)
 credentials; `kafkalab.topic("greetings")` is your run's copy of the topic. A
 consumer joins a **consumer group** (`group.id`) and subscribes to topics;
 `poll()` returns one record at a time, or `None` when nothing arrived in time.
+
+## Common traps
+
+- **Exiting before the records leave.** `produce()` returns as soon as the record
+  is in the local queue. A script that ends right after it can exit with every
+  record still queued; the topic then holds nothing, with no error printed.
+- **A new group that starts at the end.** A consumer group with no committed
+  position starts at `auto.offset.reset`, which is `latest` by default: it waits
+  for records written after it joined and prints none of the twenty already
+  there. The starter sets `earliest` for that reason.
+- **Reading one record and stopping.** `poll()` returns one record or `None`. A
+  loop that stops at the first `None` can quit while the group is still being
+  joined; poll until you have what you expect or a deadline passes.
 
 ## Try it
 

@@ -1,0 +1,11 @@
+{
+  "type": "record",
+  "name": "Order",
+  "namespace": "shop",
+  "fields": [
+    {"name": "order_id", "type": "string"},
+    {"name": "tenant", "type": "string"},
+    {"name": "amount_cents", "type": "int"},
+    {"name": "placed_at", "type": "long"}
+  ]
+}

@@ -8,4 +8,16 @@ modules:
     description: What a topic is, why two groups both read everything, and which records Kafka keeps in order.
     assumes: [Python basics]
     skip_if: you can say why two consumer groups both read every record, and which records Kafka keeps in order
-    lessons: [first-records]
+    lessons: [first-records, two-groups-one-log, keys-and-partitions, offsets, where-ordering-ends]
+  - id: topics
+    title: Topics as resources
+    description: Creating topics on purpose, the ones created by accident, retention, and what a partition count commits you to.
+    assumes: [the log model]
+    skip_if: you create topics in code with explicit partitions and configs, and know what adding partitions does to keys
+    lessons: [create-topics-in-code, accidental-topics, retention, adding-partitions, choosing-partition-count]
+  - id: durability
+    title: Durability from the producer's side
+    description: What acks and min.insync.replicas wait for, what a broker crash costs each setting, and debugging from the command line.
+    assumes: [the log model]
+    skip_if: you can say what `acks=all` waits for and what `min.insync.replicas` refuses
+    lessons: [acks-and-isr, broker-loss, durability-settings, cli-debugging]

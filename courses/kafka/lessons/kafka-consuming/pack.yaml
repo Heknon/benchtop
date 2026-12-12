@@ -1,0 +1,29 @@
+id: kafka-consuming
+title: Consuming correctly
+description: The poll loop, commits, where a group starts, liveness and rebalances, lag and replay, parallel processing, bad records, retries and share groups.
+order: 30
+modules:
+  - id: groups
+    title: The poll loop and commits
+    description: A consumer that processes every record, commits only what it finished, and starts where you meant it to.
+    assumes: [Your first records]
+    skip_if: your consumers commit after processing, handle a new group's start position and close cleanly
+    lessons: [poll-loop, scaling-a-group, commit-after-processing, where-a-group-starts, out-of-range]
+  - id: liveness
+    title: Liveness and rebalances
+    description: What keeps a member in its group, what a rebalance does to work in flight, and the protocols that make rebalances cheaper.
+    assumes: [The poll loop, Commit after processing]
+    skip_if: you can keep a slow consumer in its group and commit correctly when partitions are revoked
+    lessons: [slow-processing, commit-on-revoke, cooperative-rebalancing, new-group-protocol, static-membership]
+  - id: operating
+    title: Lag, replay and parallelism
+    description: Reading lag per partition, replaying from a time, resetting a group, and processing in parallel without losing records.
+    assumes: [The poll loop]
+    skip_if: you read per-partition lag, replay from a time and parallelise processing without losing records
+    lessons: [reading-lag, replay-from-time, resetting-a-group, parallel-processing]
+  - id: failures
+    title: Bad records and retries
+    description: Records that cannot be read, failures that need a retry later, and share groups as a queue on Kafka.
+    assumes: [The poll loop, Commit after processing]
+    skip_if: your consumers park undeserialisable records and retry with delay without blocking the partition
+    lessons: [poison-pill, retry-topics, share-groups, choosing-a-pattern]

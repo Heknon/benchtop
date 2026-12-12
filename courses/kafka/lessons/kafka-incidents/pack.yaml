@@ -1,0 +1,16 @@
+id: kafka-incidents
+title: Incidents
+description: >
+  The capstone. Each incident starts with a message from a team channel. The
+  order platform runs normally for a few minutes, then a hidden fault starts.
+  Find when it started, where the cause is and what is happening, from
+  Kafka's own signals: consumer groups, offsets, the registry and Connect.
+  Then prove it with a query.
+order: 80
+modules:
+  - id: incidents
+    title: Incidents on the order platform
+    description: Seven faults that application teams cause on Kafka, each with a first symptom that points somewhere else.
+    assumes: [The paths' core tracks; each incident names the lessons it builds on]
+    skip_if: never; these are the capstone
+    lessons: [frozen-dashboard, double-charges, one-tenant-behind, missing-orders, stuck-partition, partner-orders-stuck, silent-sink]

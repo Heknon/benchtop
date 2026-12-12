@@ -1,0 +1,29 @@
+id: kafka-streams
+title: Kafka Streams
+description: Stateful stream processing on the JVM with Kafka Streams in Java 21 single-file programs, from a first topology to state, joins, windows and running it in production.
+order: 60
+modules:
+  - id: basics
+    title: Topologies and testing
+    description: A first topology, testing it without a cluster, serdes, and what application.id owns.
+    assumes: [reading Java, your first records]
+    skip_if: you have written and tested a Kafka Streams topology
+    lessons: [first-topology, topology-test-driver, serdes, application-id]
+  - id: state
+    title: State, tables and joins
+    description: Aggregating into a KTable, why the cache hides updates, repartition topics, and joining streams with tables.
+    assumes: [your first topology]
+    skip_if: you have aggregated into a KTable and joined a stream to a table
+    lessons: [aggregations, record-cache, repartitioning, joins, joins-that-miss]
+  - id: time
+    title: Windows and time
+    description: Tumbling, hopping and session windows, event time, late records, grace and suppress.
+    assumes: [counting and aggregating]
+    skip_if: you have used windows with grace periods and know when a window closes
+    lessons: [windows, event-time, late-records, session-windows]
+  - id: production
+    title: Streams in production
+    description: Bad records, exactly-once, restoring state when instances move, interactive queries, and when Streams is the wrong tool.
+    assumes: [counting and aggregating]
+    skip_if: you run Streams apps with exception handlers, exactly_once_v2 and standbys
+    lessons: [bad-records, exactly-once, restoring-state, interactive-queries, streams-or-consumer]

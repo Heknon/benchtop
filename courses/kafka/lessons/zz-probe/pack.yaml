@@ -1,0 +1,9 @@
+id: zz-probe
+title: Probe
+description: Throwaway lessons that exercise each run kind.
+order: 99
+modules:
+  - id: probe
+    title: Probe
+    description: Run kinds.
+    lessons: [java, shell, connector, crash, outage, avro]

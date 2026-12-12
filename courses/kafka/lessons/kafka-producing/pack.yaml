@@ -1,0 +1,29 @@
+id: kafka-producing
+title: Producing without losing data
+description: Delivery reports and the local queue, timeouts, batching and size, duplicates and ordering, and the metadata a record carries.
+order: 20
+modules:
+  - id: delivery
+    title: Delivery reports and the local queue
+    description: What produce() really does, the records lost at exit, a full queue, and what happens when delivery gives up.
+    assumes: [your first records]
+    skip_if: your producers read every delivery report, flush on shutdown and handle a full queue
+    lessons: [delivery-reports, lost-on-exit, queue-full, delivery-timeout]
+  - id: throughput
+    title: Batching, compression and size
+    description: Trading latency for throughput with linger and batch size, compressing on the wire, and records over the size limit.
+    assumes: [delivery reports]
+    skip_if: you have tuned `linger.ms` and compression with measurements, and handled a record over the size limit
+    lessons: [linger-and-batching, compression, large-messages]
+  - id: duplicates
+    title: Duplicates, order and placement
+    description: Retries that duplicate and reorder, the idempotent producer, and clients that disagree about where a key goes.
+    assumes: [delivery reports]
+    skip_if: you know whether your client is idempotent by default and how your keys are hashed
+    lessons: [idempotent-producer, retries-that-reorder, partitioner-mismatch]
+  - id: metadata
+    title: Headers and timestamps
+    description: Metadata in headers, event time on the record, and reviewing a producer's configuration.
+    assumes: [delivery reports]
+    skip_if: you put tracing and schema metadata in headers and set event time on records
+    lessons: [headers, event-time, producer-review]

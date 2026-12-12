@@ -1,0 +1,51 @@
+{"key": "c-101", "value": {"customer_id": "c-101", "email": "c-101@old.example", "tier": "basic"}}
+{"key": "c-102", "value": {"customer_id": "c-102", "email": "c-102@old.example", "tier": "basic"}}
+{"key": "c-103", "value": {"customer_id": "c-103", "email": "c-103@old.example", "tier": "basic"}}
+{"key": "c-104", "value": {"customer_id": "c-104", "email": "c-104@old.example", "tier": "basic"}}
+{"key": "c-105", "value": {"customer_id": "c-105", "email": "c-105@old.example", "tier": "basic"}}
+{"key": "c-106", "value": {"customer_id": "c-106", "email": "c-106@old.example", "tier": "basic"}}
+{"key": "c-107", "value": {"customer_id": "c-107", "email": "c-107@old.example", "tier": "basic"}}
+{"key": "c-108", "value": {"customer_id": "c-108", "email": "c-108@old.example", "tier": "basic"}}
+{"key": "c-109", "value": {"customer_id": "c-109", "email": "c-109@old.example", "tier": "basic"}}
+{"key": "c-110", "value": {"customer_id": "c-110", "email": "c-110@old.example", "tier": "basic"}}
+{"key": "c-111", "value": {"customer_id": "c-111", "email": "c-111@old.example", "tier": "basic"}}
+{"key": "c-112", "value": {"customer_id": "c-112", "email": "c-112@old.example", "tier": "basic"}}
+{"key": "c-113", "value": {"customer_id": "c-113", "email": "c-113@old.example", "tier": "basic"}}
+{"key": "c-114", "value": {"customer_id": "c-114", "email": "c-114@old.example", "tier": "basic"}}
+{"key": "c-115", "value": {"customer_id": "c-115", "email": "c-115@old.example", "tier": "basic"}}
+{"key": "c-116", "value": {"customer_id": "c-116", "email": "c-116@old.example", "tier": "basic"}}
+{"key": "c-117", "value": {"customer_id": "c-117", "email": "c-117@old.example", "tier": "basic"}}
+{"key": "c-118", "value": {"customer_id": "c-118", "email": "c-118@old.example", "tier": "basic"}}
+{"key": "c-119", "value": {"customer_id": "c-119", "email": "c-119@old.example", "tier": "basic"}}
+{"key": "c-120", "value": {"customer_id": "c-120", "email": "c-120@old.example", "tier": "basic"}}
+{"key": "c-121", "value": {"customer_id": "c-121", "email": "c-121@old.example", "tier": "basic"}}
+{"key": "c-122", "value": {"customer_id": "c-122", "email": "c-122@old.example", "tier": "basic"}}
+{"key": "c-123", "value": {"customer_id": "c-123", "email": "c-123@old.example", "tier": "basic"}}
+{"key": "c-124", "value": {"customer_id": "c-124", "email": "c-124@old.example", "tier": "basic"}}
+{"key": "c-125", "value": {"customer_id": "c-125", "email": "c-125@old.example", "tier": "basic"}}
+{"key": "c-126", "value": {"customer_id": "c-126", "email": "c-126@old.example", "tier": "basic"}}
+{"key": "c-127", "value": {"customer_id": "c-127", "email": "c-127@old.example", "tier": "basic"}}
+{"key": "c-128", "value": {"customer_id": "c-128", "email": "c-128@old.example", "tier": "basic"}}
+{"key": "c-129", "value": {"customer_id": "c-129", "email": "c-129@old.example", "tier": "basic"}}
+{"key": "c-130", "value": {"customer_id": "c-130", "email": "c-130@old.example", "tier": "basic"}}
+{"key": "c-102", "value": {"customer_id": "c-102", "email": "c-102@new.example", "tier": "gold"}}
+{"key": "c-104", "value": {"customer_id": "c-104", "email": "c-104@new.example", "tier": "gold"}}
+{"key": "c-106", "value": {"customer_id": "c-106", "email": "c-106@new.example", "tier": "gold"}}
+{"key": "c-108", "value": {"customer_id": "c-108", "email": "c-108@new.example", "tier": "gold"}}
+{"key": "c-110", "value": {"customer_id": "c-110", "email": "c-110@new.example", "tier": "gold"}}
+{"key": "c-112", "value": {"customer_id": "c-112", "email": "c-112@new.example", "tier": "gold"}}
+{"key": "c-114", "value": {"customer_id": "c-114", "email": "c-114@new.example", "tier": "gold"}}
+{"key": "c-116", "value": {"customer_id": "c-116", "email": "c-116@new.example", "tier": "gold"}}
+{"key": "c-118", "value": {"customer_id": "c-118", "email": "c-118@new.example", "tier": "gold"}}
+{"key": "c-120", "value": {"customer_id": "c-120", "email": "c-120@new.example", "tier": "gold"}}
+{"key": "c-103", "value": null}
+{"key": "c-104", "value": null}
+{"key": "c-105", "value": null}
+{"key": "c-111", "value": null}
+{"key": "c-112", "value": null}
+{"key": "c-121", "value": null}
+{"key": "c-125", "value": null}
+{"key": "c-129", "value": null}
+{"key": "c-901", "value": null}
+{"key": "c-902", "value": null}
+{"key": "c-105", "value": {"customer_id": "c-105", "email": "c-105@new.example", "tier": "basic"}}
