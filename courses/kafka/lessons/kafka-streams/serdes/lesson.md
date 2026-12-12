@@ -78,8 +78,11 @@ time data leaves the JVM's memory, and in a stateful app that is more often than
 input and the output:
 
 ```text
-order-lines --> flatMapValues --> groupBy --> [repartition topic] --> count --> [store + changelog] --> item-counts
-  Consumed                         Grouped                             Materialized              Produced
+order-lines                    (serdes from Consumed)
+  --> flatMapValues
+  --> groupBy --> [repartition topic]   (Grouped)
+  --> count   --> [store + changelog]   (Materialized)
+  --> item-counts                       (Produced)
 ```
 
 - `Consumed.with(keySerde, valueSerde)` reads the input.

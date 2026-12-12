@@ -68,10 +68,12 @@ sends every record of one tenant to one partition of that topic, so one task hol
 each tenant's total:
 
 ```text
-orders (key = order id)        repartition topic (key = tenant)
-p0: o-0 acme, o-3 hooli  --+-> p0: hooli, hooli, ...
-p1: o-1 hooli, o-4 acme  --+-> p1: acme, acme, ...      --> aggregate
-p2: o-2 initech ...      --+-> p2: globex, initech, ...
+orders (key = order id)  repartition topic (key = tenant)
+p0: o-0 acme, o-3 hooli --+-> p0: hooli, hooli, ...
+p1: o-1 hooli, o-4 acme --+-> p1: acme, acme, ...
+p2: o-2 initech ...     --+-> p2: globex, initech, ...
+                                  |
+                                  v  aggregate per tenant
 ```
 
 Any operation that may change the key marks the stream: `groupBy`, `selectKey`, `map`,

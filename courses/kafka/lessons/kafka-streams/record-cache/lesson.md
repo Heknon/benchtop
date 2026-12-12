@@ -93,8 +93,11 @@ dirty key to the output topic and the changelog, when:
 default is 10 MiB (`10 * 1024 * 1024L` in `StreamsConfig`), and 0 turns it off.
 
 ```text
-input:  a a b a b a ...     cache: a=4, b=2       commit
-                            (replaced in place) ------> output: a=4, b=2
+input: a a b a b a ...  cache: a=4, b=2
+                        (replaced in place)
+                              | commit
+                              v
+                        output: a=4, b=2
 ```
 
 The trade-off: fewer writes to the output topic and the changelog, against less

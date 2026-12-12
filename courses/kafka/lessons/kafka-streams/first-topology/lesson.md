@@ -64,9 +64,11 @@ polls, filters, produces and commits. Kafka Streams lets you describe that pipel
 instead, and runs the polling, producing and committing for you.
 
 ```text
- order-updates          filter            mapValues           paid-orders
- o-1 {status:paid,...} ---> keep ---> {order_id,tenant,amount} ---> o-1 {...}
- o-2 {status:created}  ---> drop
+order-updates            filter    mapValues
+o-1 {status:paid,...} --> keep --> {order_id,tenant,amount}
+o-2 {status:created}  --> drop                |
+                                              v
+                                   paid-orders: o-1 {...}
 ```
 
 ## A topology

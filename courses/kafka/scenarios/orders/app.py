@@ -527,6 +527,33 @@ def skip_bad_records() -> int:
     return moved
 
 
+def delete_group(group: str, background: bool = False) -> list[dict]:
+    """Delete a consumer group a fault left behind (its committed offsets would make the next
+    run of the fault resume from them). Retries while its last member is still leaving; a
+    killed JVM's member stays until its session times out (45 s), so that case runs in the
+    background."""
+    if background:
+        threading.Thread(target=_delete_group, args=(group,), kwargs={"tries": 45}, daemon=True).start()
+        return [{"step": f"group {group} deleted once its last member times out", "ok": True}]
+    return _delete_group(group)
+
+
+def _delete_group(group: str, tries: int = 10) -> list[dict]:
+    admin = AdminClient(CONF)
+    for attempt in range(tries):
+        try:
+            admin.delete_consumer_groups([group])[group].result(10)
+            return [{"step": f"group {group} deleted", "ok": True}]
+        except Exception as e:
+            if "GROUP_ID_NOT_FOUND" in str(e):
+                return []
+            if attempt == tries - 1 or "NON_EMPTY_GROUP" not in str(e):
+                print(f"could not delete group {group}: {e}", flush=True)
+                return [{"step": f"group {group} deleted", "ok": False, "error": str(e)[:200]}]
+            time.sleep(2)
+    return []
+
+
 def reset(svc: str) -> list[dict]:  # noqa: C901
     steps: list[dict] = []
     rate = S.chaos[svc].get("rate")
@@ -548,19 +575,7 @@ def reset(svc: str) -> list[dict]:  # noqa: C901
         restart("notifications")
         steps.append({"step": "notifications on group notifications", "ok": True})
         # Forget the renamed deploy's group, so the next drill's renamed consumer starts at latest again.
-        admin = AdminClient(CONF)
-        for attempt in range(10):
-            try:
-                admin.delete_consumer_groups(["notifications-v2"])["notifications-v2"].result(10)
-                steps.append({"step": "group notifications-v2 deleted", "ok": True})
-                break
-            except Exception as e:
-                if "GROUP_ID_NOT_FOUND" in str(e):
-                    break
-                if attempt == 9 or "NON_EMPTY_GROUP" not in str(e):
-                    steps.append({"step": "group notifications-v2 deleted", "ok": False, "error": str(e)[:200]})
-                    break
-                time.sleep(2)  # the renamed consumer is still leaving
+        steps += delete_group("notifications-v2")
     if svc == "ledger":
         if S.hung is not None:
             try:
@@ -587,6 +602,7 @@ def reset(svc: str) -> list[dict]:  # noqa: C901
     if svc == "partner-api":
         stop_java("partner-api")
         steps.append({"step": "partner-api stopped", "ok": "partner-api" not in S.java})
+        steps += delete_group("partner-api", background=True)  # else the next release relays a burst of stale updates
     if svc == "fulfilment":
         java("fulfilment", "Fulfilment")
         steps.append({"step": "fulfilment running", "ok": S.java["fulfilment"].poll() is None})

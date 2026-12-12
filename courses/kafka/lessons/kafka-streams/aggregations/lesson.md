@@ -66,10 +66,11 @@ a changelog view: one current value per key, and each new record for a key repla
 the old one. Aggregating turns the first into the second:
 
 ```text
-payments (KStream)          groupByKey + aggregate        revenue (KTable)
-acme  {amount_cents: 500}  -------------------------->   acme  500
-acme  {amount_cents: 552}  -------------------------->   acme  1052
-globex{amount_cents: 1013} -------------------------->   globex 1013
+payments (KStream)                  revenue (KTable)
+acme   {amount_cents: 500}   -->    acme   500
+acme   {amount_cents: 552}   -->    acme   1052
+globex {amount_cents: 1013}  -->    globex 1013
+         groupByKey + aggregate
 ```
 
 `groupByKey()` groups by the existing key, so no data moves between partitions.

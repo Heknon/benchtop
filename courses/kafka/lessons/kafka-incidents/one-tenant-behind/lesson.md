@@ -10,7 +10,10 @@ sources:
   - target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java
   - target/kafka_2.13-4.3.2/bin/kafka-consumer-groups.sh
 tools: [victoriametrics:explore]
-console: true
+console:
+  examples:
+  - kafka-consumer-groups.sh --describe --group payments
+  - kafka-console-consumer.sh --topic orders --partition 0 --max-messages 5 --property print.key=true
 incident:
   duration_s: 900
   timeline:

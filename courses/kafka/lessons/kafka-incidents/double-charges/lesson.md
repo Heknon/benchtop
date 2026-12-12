@@ -10,7 +10,10 @@ sources:
   - target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java#MAX_POLL_INTERVAL_MS_CONFIG
   - target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerRebalanceListener.java
 tools: [victoriametrics:explore]
-console: true
+console:
+  examples:
+  - kafka-consumer-groups.sh --describe --group payments --members
+  - kafka-consumer-groups.sh --describe --group payments --state
 incident:
   duration_s: 900
   timeline:
@@ -70,7 +73,7 @@ quiz:
       prompt: Write a query that shows how often the payments group changed its assignment in the last 5 minutes.
       must_include: [payments, rebalances]
       expect:
-        value: {gt: 5}
+        value: {gt: 8}
       mistakes:
         - pattern: provider_latency
           message: The provider's latency is the trigger. Show what it does to the consumer group.

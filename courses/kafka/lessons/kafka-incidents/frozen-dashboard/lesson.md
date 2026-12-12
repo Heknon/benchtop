@@ -10,7 +10,11 @@ sources:
   - target/kafka_2.13-4.3.2/bin/kafka-transactions.sh
   - target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/producer/ProducerConfig.java#TRANSACTION_TIMEOUT_CONFIG
 tools: [victoriametrics:explore]
-console: true
+console:
+  examples:
+  - kafka-consumer-groups.sh --describe --group dashboard
+  - kafka-transactions.sh list
+  - kafka-transactions.sh describe-producers --topic ledger-entries --partition 0
 incident:
   duration_s: 900
   timeline:

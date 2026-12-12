@@ -2,9 +2,10 @@
 requests in flight, without and then with idempotence.
 
 Kafka 4.x caps the effective min.insync.replicas at the replica count
-(Partition.effectiveMinIsr), so raising it above 3 fails nothing. Instead the trial makes
-one follower of its own one-partition topic fall out of the ISR (a replication throttle on
-that replica only), so the ISR is 2. Then, while a producer writes numbered records for
+(Partition.effectiveMinIsr), so raising it above 3 fails nothing, and a replication
+throttle never applies to an in-sync replica, so it cannot shrink the ISR either. Instead
+the trial kills one follower of its own one-partition topic (and starts it again before it
+returns), so the ISR is 2. Then, while a producer writes numbered records for
 `keys` keys, it flips the topic's min.insync.replicas to 3 for `fault_ms` every `every_s`
 seconds. Batches that arrive during a flip fail with the retriable NOT_ENOUGH_REPLICAS;
 batches sent just after it succeed, and the failed ones are retried behind them.
@@ -25,32 +26,28 @@ import time
 from confluent_kafka import Producer, TopicCollection
 from confluent_kafka.admin import AlterConfigOpType, ConfigEntry, ConfigResource
 
-from . import Trial, trial
+from . import VALUES, Trial, trial
 
-THROTTLE = "follower.replication.throttled.rate"
+
+def _retry(fn, tries: int = 3):
+    """Admin calls can time out while a broker is down; try again a couple of times."""
+    for i in range(tries):
+        try:
+            return fn()
+        except Exception:
+            if i == tries - 1:
+                raise
+            time.sleep(1)
 
 
 def _topic_set(t: Trial, topic: str, key: str, value: str) -> None:
     res = ConfigResource("TOPIC", topic, incremental_configs=[
         ConfigEntry(key, value, incremental_operation=AlterConfigOpType.SET)])
-    for f in t.admin.incremental_alter_configs([res]).values():
-        f.result(10)
-
-
-def _broker_throttle(t: Trial, broker: int, bps: int) -> None:
-    op = AlterConfigOpType.SET if bps else AlterConfigOpType.DELETE
-    res = ConfigResource(ConfigResource.Type.BROKER, str(broker), incremental_configs=[
-        ConfigEntry(THROTTLE, str(bps) if bps else None, incremental_operation=op)])
-    for f in t.admin.incremental_alter_configs([res]).values():
-        try:
-            f.result(15)
-        except Exception:  # the change usually applies even when the future times out
-            pass
+    _retry(lambda: [f.result(10) for f in t.admin.incremental_alter_configs([res]).values()])
 
 
 def _partition(t: Trial, topic: str):
-    d = t.admin.describe_topics(TopicCollection([topic]))[topic].result(10)
-    return d.partitions[0]
+    return _retry(lambda: t.admin.describe_topics(TopicCollection([topic]))[topic].result(10).partitions[0])
 
 
 def _read_back(t: Trial, topic: str, phase: int, expect: int) -> tuple[int, int, int]:
@@ -84,44 +81,50 @@ def _read_back(t: Trial, topic: str, phase: int, expect: int) -> tuple[int, int,
 
 
 @trial("retries-that-reorder")
-def retries_that_reorder(t: Trial, rate: int = 2000, keys: int = 10, phase_s: float = 15,
+def retries_that_reorder(t: Trial, **kw) -> None:
+    try:
+        _run(t, **kw)
+    except Exception as e:  # keep the reason: some client exceptions have an empty str()
+        import traceback
+        mine = [f"{f.name}:{f.lineno}" for f in traceback.extract_tb(e.__traceback__) if f.filename.endswith("retries_that_reorder.py")]
+        raise RuntimeError(f"{e!r} at {' > '.join(mine)}") from e
+
+
+def _run(t: Trial, rate: int = 2000, keys: int = 10, phase_s: float = 15,
                          every_s: float = 0.5, fault_ms: int = 150, in_flight: int = 5,
-                         throttle_bps: int = 20000, shrink_s: float = 40) -> None:
+                         shrink_s: float = 30) -> None:
     for m in ("inversions", "phase", "isr"):
         t.set(m, 0)
     topic = t.topic("reorder", 1, config={"min.insync.replicas": "2"})
     part = _partition(t, topic)
     follower = next(r.id for r in part.replicas if r.id != part.leader.id)
-    _topic_set(t, topic, "follower.replication.throttled.replicas", f"0:{follower}")
-    _broker_throttle(t, follower, throttle_bps)
-    try:  # DEBUG
-        for f in t.admin.describe_configs([ConfigResource(ConfigResource.Type.BROKER, str(follower))]).values():
-            t.set("debug_rate", float(f.result(15)[THROTTLE].value or -1))
-        for f in t.admin.describe_configs([ConfigResource("TOPIC", topic)]).values():
-            t.set("debug_replicas_set", 1.0 if f.result(15)["follower.replication.throttled.replicas"].value else 0.0)
-    except Exception as e:
-        t.set("debug_err", 1)
-        t.error = str(e)[:200]
+    t.set("debug_follower", follower)
+    t.broker("kill", follower)
+    t.set("debug_step", 1)
     try:
-        # Write filler until the throttled follower drops out of the ISR.
-        filler = t.producer(acks="1", linger_ms=20)
+        # The controller fences the broker after broker.session.timeout.ms and shrinks the ISR.
         start = time.time()
         while time.time() - start < shrink_s:
-            for _ in range(rate // 10):
-                filler.produce(topic, value=json.dumps({"phase": 0, "pad": "x" * 200}))
-            filler.poll(0)
-            if len(_partition(t, topic).isr) < 3:
-                break
-            if not t.sleep(0.1):
+            try:
+                isr = len(_partition(t, topic).isr)
+                t.set("debug_isr_seen", isr)
+                if isr <= 2:
+                    break
+            except Exception as e:
+                t.set("debug_describe_errors", VALUES.get((t.name, "debug_describe_errors"), 0) + 1)
+                t.error = repr(e)[:200]
+            if not t.sleep(0.5):
                 return
-        filler.flush(30)
+        t.set("debug_step", 2)
         t.set("isr", len(_partition(t, topic).isr))
         for phase, (label, idem) in enumerate((("plain", False), ("idempotent", True)), start=1):
             if not _phase(t, topic, phase, label, idem, rate, keys, phase_s, every_s, fault_ms, in_flight):
                 return
     finally:
-        _topic_set(t, topic, "min.insync.replicas", "2")
-        _broker_throttle(t, follower, 0)
+        try:
+            _topic_set(t, topic, "min.insync.replicas", "2")
+        finally:
+            t.broker("start", follower)
 
 
 def _phase(t, topic, phase, label, idem, rate, keys, phase_s, every_s, fault_ms, in_flight) -> bool:

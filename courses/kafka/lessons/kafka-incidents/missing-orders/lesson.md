@@ -10,7 +10,10 @@ sources:
   - target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java#AUTO_OFFSET_RESET_CONFIG
   - target/kafka_2.13-4.3.2/bin/kafka-consumer-groups.sh
 tools: [victoriametrics:explore]
-console: true
+console:
+  examples:
+  - kafka-consumer-groups.sh --list
+  - kafka-consumer-groups.sh --describe --group notifications
 incident:
   duration_s: 900
   timeline:
