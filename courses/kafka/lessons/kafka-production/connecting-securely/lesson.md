@@ -32,13 +32,13 @@ checks:
     title: "`audit-events` holds the ten records"
     topic: audit-events
     count: 10
-    pass: "`audit-events` holds 10 records written over SASL_SSL."
+    pass: "`audit-events` holds the 10 records."
   - id: read
     type: records
     title: The consumer printed every record on the topic
     topic: audit-events
     in_output: true
-    pass: "All 10 records were read back over SASL_SSL."
+    pass: "All 10 records were read back."
   - id: clean
     type: exit
     title: The program exits cleanly
