@@ -221,6 +221,9 @@ class TerraformEngine(Engine):
     async def lesson_view(self, lesson, request: Request) -> dict:
         tl = self.lesson(lesson.id)
         out = tl.public()
+        # The fields every engine's lessons carry, so the shared lesson views work.
+        out.setdefault("tools", [])
+        out.setdefault("env", {})
         saved = await self._draft(request, tl.id)
         if saved:
             out["draft"] = [{"path": k, "content": v} for k, v in saved.items()]
@@ -473,13 +476,14 @@ class TerraformEngine(Engine):
             return await self.scenario.console(body.line.strip())
 
         @app.get(f"{base}/stack")
-        async def stack() -> dict:
+        async def stack(request: Request) -> dict:
             try:
                 version = await self.cluster.version()
             except Exception as e:
                 version = {"error": str(e)[:200]}
             return {
                 "cluster": version, "router": self.tf.router_url, "api_server": self.tf.api_server, "runner": self.runner.mode,
+                "ws": self.ws_of(request), "apps_domain": self.tf.apps_domain,
                 "check_types": sorted(set(grader.CHECKS) | grader.DEFERRED), "errors": self.registry.errors,
                 "scenario": self.scenario.public() if self.scenario else None,
             }

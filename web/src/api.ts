@@ -6,7 +6,7 @@
 // Lesson calls need no course: lesson ids are unique across the site.
 
 export type Capability = "traces" | "metrics" | "logs";
-export type EngineName = "otel" | "rabbitmq" | "static";
+export type EngineName = "otel" | "rabbitmq" | "terraform" | "static";
 
 export interface BackendLink { id: string; label: string; url: string; description?: string }
 export interface Backend {
@@ -90,6 +90,9 @@ export interface Meta {
   management_url?: string;
   grafana_url?: string;
   controller?: boolean;
+  // terraform
+  apps_domain?: string;
+  bootstrap?: string | null;
 }
 
 export interface ComponentHealth { ok: boolean; detail: string; mode?: string }
@@ -132,7 +135,47 @@ export interface Lesson extends LessonOutline {
   incident?: { duration_s?: number; metrics_only?: boolean } | null;
   workspace?: { type: "vhost" | "sandbox" | "cluster" } | null;
   console?: { nodes?: string[] | null; examples: string[]; lab: string[] } | null;
+  // terraform: the workspace's starter files, the command Run executes, quick commands
+  files?: TfFile[];
+  draft?: TfFile[];
+  main_file?: string | null;
+  run?: string | null;
+  commands?: string[];
+  needs_setup?: boolean;
 }
+
+// ------------------------------------------------------------------ terraform engine
+export interface TfFile { path: string; language?: string; content: string }
+export interface TfObserved {
+  plans?: { vars: Record<string, unknown>; counts: Record<string, number>; changes: { address: string; action: string; previous_address?: string | null; importing?: boolean; replace_order?: string | null }[] }[];
+  state?: { address: string; type: string }[];
+  objects?: string[];
+  http?: { host: string; status: number; ms: number }[];
+}
+export interface TfJob {
+  id: string; ws: string; lesson: string; kind: "run" | "setup" | "console" | "check" | "command"; title: string; created: number;
+  status: "queued" | "running" | "grading" | "done" | "error"; exit_code: number | null; duration_ms: number | null;
+  checks: CheckResult[]; error: string | null; observed?: TfObserved;
+}
+export interface TfWorkspace {
+  ws: string; ready: boolean; current: string | null; busy: boolean;
+  files: { path: string; content: string; size: number }[];
+  history: { line: string; code: number; output: string; t: number }[];
+  last_run: TfJob | null;
+}
+export interface TfInspect {
+  state: { address: string; type: string; id?: string }[];
+  objects: { kind: string; namespace: string; name: string; status: string; manager: string }[];
+  namespaces: string[];
+  error?: string;
+}
+export interface TfStack {
+  cluster: Record<string, any>; router: string; api_server: string; runner: string; ws?: string; apps_domain?: string;
+  packs: { id: string; title: string; lessons: number; path: string }[];
+  check_types: string[]; errors: string[]; scenario: { id: string; title: string; description: string } | null;
+}
+const tfBase = "/api/courses/terraform";
+const tfLesson = (id: string) => `${tfBase}/lessons/${id}`;
 
 export type CheckStatus = "pass" | "fail" | "pending";
 export interface CheckResult { id: string; title: string; type: string; status: CheckStatus; detail: string }
@@ -195,7 +238,7 @@ export interface BrokerData {
 }
 export const EMPTY_BROKER: BrokerData = { vhost: "", snapshot: {}, messages: {}, events: [], peaks: { connections: 0, channels: 0, consumers: 0, queues: {} }, ledger: [], nodes: [], trace: [] };
 
-export interface OutputLine { stream: "stdout" | "stderr" | "system"; text: string; t?: number }
+export interface OutputLine { stream: "stdout" | "stderr" | "system" | "command" | "grader"; text: string; t?: number }
 export interface SignalConfirm { state: "pending" | "found" | "missing" | "unsupported"; url?: string | null; after_ms?: number; trace_id?: string; metric?: string }
 export interface RunSummary {
   id: string; lesson: string; created: number; course?: string;
@@ -303,6 +346,8 @@ export const api = {
     }
     return p;
   },
+  /** Drafts change while you work: drop the cached copy so the next visit refetches. */
+  forgetLesson: (id: string) => { lessonCache.delete(id); lessonsLoaded.delete(id); },
   prefetchLesson: (id: string) => { void api.lesson(id).catch(() => undefined); },
   /** A lesson that has already loaded, available synchronously (no blank frame). */
   loadedLesson: (id: string): Lesson | undefined => lessonsLoaded.get(id),
@@ -329,4 +374,16 @@ export const api = {
   consoleRun: (lesson: string, line: string, node: string) => post<ConsoleEntry>(`/api/lessons/${lesson}/console`, { line, node }),
   check: (lesson: string) => post<{ checks: CheckResult[] }>(`/api/lessons/${lesson}/check`),
   cluster: () => request<{ nodes: NodeInfo[]; cluster_name: string; version: string; erlang: string; totals: Record<string, number>; object_totals: Record<string, number> }>(c("/cluster")),
+  tf: {
+    jobEvents: (id: string) => `${tfBase}/jobs/${id}/events`,
+    workspace: (lesson: string) => request<TfWorkspace>(`${tfLesson(lesson)}/workspace`),
+    setup: (lesson: string, fresh = false) => post<TfJob>(`/api/lessons/${lesson}/setup`, { fresh }),
+    saveFiles: (lesson: string, files: Record<string, string>, del: string[] = []) => request<{ ok: boolean }>(`${tfLesson(lesson)}/files`, { method: "PUT", body: JSON.stringify({ files, delete: del }) }),
+    run: (lesson: string, files?: Record<string, string>, del: string[] = []) => post<TfJob>(`${tfLesson(lesson)}/run`, { files, delete: del }),
+    command: (lesson: string, line: string) => post<TfJob>(`${tfLesson(lesson)}/command`, { line }),
+    check: (lesson: string) => post<TfJob>(`${tfLesson(lesson)}/check`),
+    inspect: (lesson: string) => request<TfInspect>(`${tfLesson(lesson)}/inspect`),
+    console: (line: string) => post<{ line: string; code: number; output: string }>(`${tfBase}/scenario/console`, { line }),
+    stack: () => request<TfStack>(`${tfBase}/stack`),
+  },
 };

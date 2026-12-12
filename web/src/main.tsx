@@ -15,6 +15,7 @@ import LessonPage from "./pages/LessonPage";
 import AdminPage from "./pages/AdminPage";
 import OtelStackPage from "./engines/otel/StackPage";
 import RabbitStackPage from "./engines/rabbitmq/StackPage";
+import TerraformStackPage from "./engines/terraform/StackPage";
 import OtelScenarioDrawer from "./engines/otel/ScenarioDrawer";
 import RabbitScenarioDrawer from "./engines/rabbitmq/ScenarioDrawer";
 import { AuthGate } from "./auth";
@@ -60,6 +61,7 @@ function StackRoute() {
   const { meta, summary } = useLab();
   if (meta?.engine === "rabbitmq") return <RabbitStackPage />;
   if (meta?.engine === "otel") return <OtelStackPage />;
+  if (meta?.engine === "terraform") return <TerraformStackPage />;
   return summary ? <Navigate to={`/c/${summary.id}`} replace /> : null;
 }
 

@@ -8,6 +8,8 @@ import { lessonState, progress, useProgress } from "../lib/progress";
 import OtelCodeWorkbench from "../engines/otel/CodeWorkbench";
 import RabbitCodeWorkbench from "../engines/rabbitmq/CodeWorkbench";
 import ConsoleWorkbench from "../engines/rabbitmq/ConsoleWorkbench";
+import TerraformWorkbench from "../engines/terraform/TerraformWorkbench";
+import ScenarioConsole from "../engines/terraform/ScenarioConsole";
 import { pathProgress } from "../lib/paths";
 import QueryWorkbench from "../components/QueryWorkbench";
 import { QuizWorkbench, TaskWorkbench, ToolLinks } from "../components/QuizWorkbench";
@@ -262,7 +264,16 @@ export default function LessonPage() {
   let workbench: React.ReactNode = null;
   if (l) {
     const rabbit = l.engine === "rabbitmq";
-    if (l.kind === "code" || l.kind === "collector" || l.kind === "config") workbench = rabbit ? <RabbitCodeWorkbench lesson={l} onChecks={onChecks} /> : <OtelCodeWorkbench lesson={l} onChecks={onChecks} />;
+    if (l.engine === "terraform") {
+      if (l.kind === "config" || l.kind === "task") workbench = <TerraformWorkbench lesson={l} onChecks={onChecks} />;
+      else if (l.kind === "quiz") workbench = <QuizWorkbench lesson={l} onChecks={onChecks} />;
+      else if (l.kind === "experiment" || l.kind === "incident") {
+        const quiz = <QuizWorkbench lesson={l} onChecks={onChecks} header={<ActivityPanel lesson={l} />} />;
+        // Incidents are investigated from a read-only console on the platform repository.
+        workbench = l.kind === "incident" ? <Split id="incident-v" vertical initial={0.55} min={0.25} max={0.85} first={quiz} second={<ScenarioConsole lesson={l} />} /> : quiz;
+      }
+    }
+    else if (l.kind === "code" || l.kind === "collector" || l.kind === "config") workbench = rabbit ? <RabbitCodeWorkbench lesson={l} onChecks={onChecks} /> : <OtelCodeWorkbench lesson={l} onChecks={onChecks} />;
     else if (l.kind === "query" && l.query) workbench = <QueryWorkbench lesson={l} onChecks={onChecks} />;
     else if (l.kind === "quiz") workbench = <QuizWorkbench lesson={l} onChecks={onChecks} />;
     else if (l.kind === "experiment" || l.kind === "incident") {

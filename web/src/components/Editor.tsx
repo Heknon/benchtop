@@ -9,11 +9,12 @@ import { classHighlighter } from "@lezer/highlight";
 import { python } from "@codemirror/lang-python";
 import { yaml } from "@codemirror/lang-yaml";
 import { LanguageType, PromQLExtension } from "@prometheus-io/codemirror-promql";
-import { esqlLanguage } from "../lib/languages";
+import { esqlLanguage, hcl, shell } from "../lib/languages";
 import { pythonCompletions, pythonIntelligence } from "../lib/pythonIntel";
 
 const theme = EditorView.theme({
-  "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--bg-sunken)", color: "var(--text)" },
+  // `&.cm-editor`, not `&`: the tooltip host on <body> carries the theme classes too.
+  "&.cm-editor": { height: "100%", fontSize: "13px", backgroundColor: "var(--bg-sunken)", color: "var(--text)" },
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.65", overflow: "auto" },
   ".cm-content": { padding: "12px 0", caretColor: "var(--accent)" },
   ".cm-line": { padding: "0 16px 0 10px" },
@@ -48,7 +49,7 @@ const theme = EditorView.theme({
   ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "underline wavy var(--err)" },
 });
 
-export type EditorLanguage = "python" | "metricsql" | "promql" | "esql" | "logsql" | "yaml" | "text";
+export type EditorLanguage = "python" | "metricsql" | "promql" | "esql" | "logsql" | "yaml" | "hcl" | "shell" | "json" | "markdown" | "text";
 
 interface Props {
   value: string;
@@ -72,6 +73,8 @@ function languageExtension(lang: EditorLanguage, promqlUrl?: string): Extension 
     case "python": return python();
     case "yaml": return yaml();
     case "esql": return esqlLanguage;
+    case "hcl": return hcl();
+    case "shell": return shell();
     case "metricsql":
     case "promql": {
       // MetricsQL is a superset of PromQL: keep PromQL highlighting and completion,

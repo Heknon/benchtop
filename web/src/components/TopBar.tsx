@@ -147,7 +147,7 @@ function StackSummary({ onNavigate }: { onNavigate: () => void }) {
         );
       })}
       <div style={{ borderTop: "1px solid var(--border)", marginTop: 4, padding: "8px 8px 2px" }}>
-        <Link to={`/c/${courseId}/stack`} onClick={onNavigate} className="row muted" style={{ fontSize: 12.5 }}><Layers style={{ width: 14, height: 14 }} />{meta.engine === "otel" ? "Stack, Collector pipeline & plugins" : "Cluster, controller & plugins"}</Link>
+        <Link to={`/c/${courseId}/stack`} onClick={onNavigate} className="row muted" style={{ fontSize: 12.5 }}><Layers style={{ width: 14, height: 14 }} />{meta.engine === "otel" ? "Stack, Collector pipeline & plugins" : meta.engine === "terraform" ? "Cluster, workspace & plugins" : "Cluster, controller & plugins"}</Link>
       </div>
     </div>
   );

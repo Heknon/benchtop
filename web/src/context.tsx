@@ -147,8 +147,13 @@ export function stackStatus(meta?: Meta, health?: Health) {
   if (meta.engine === "rabbitmq") {
     items.push({ id: "cluster", label: "RabbitMQ cluster", ok: health?.cluster ? health.cluster.ok : null, detail: health?.cluster?.detail ?? "checking…", group: "Lab" });
   }
+  if (meta.engine === "terraform") {
+    items.push({ id: "cluster", label: "OpenShift cluster", ok: health?.cluster ? health.cluster.ok : null, detail: health?.cluster?.detail ?? "checking…", group: "Lab" });
+    const sc = (health as { scenario?: { ok: boolean; detail: string } } | undefined)?.scenario;
+    if (meta.scenario) items.push({ id: "scenario", label: "Incident platform", ok: sc ? sc.ok : null, detail: sc?.detail ?? "checking…", group: "Lab" });
+  }
   if (meta.engine !== "static") {
-    items.push({ id: "runner", label: "Code runner", ok: health?.runner ? health.runner.ok : null, detail: health?.runner?.detail ?? "checking…", group: meta.engine === "otel" ? "Pipeline" : "Lab" });
+    items.push({ id: "runner", label: meta.engine === "terraform" ? "Terraform runner" : "Code runner", ok: health?.runner ? health.runner.ok : null, detail: health?.runner?.detail ?? "checking…", group: meta.engine === "otel" ? "Pipeline" : "Lab" });
   }
   for (const b of meta.backends.filter((x) => x.enabled)) {
     for (const c of b.components) {
