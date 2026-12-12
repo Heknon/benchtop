@@ -359,6 +359,11 @@ def load_paths(course: Course) -> tuple[list[LearningPath], list[str]]:
     f = course.path / "paths.yaml"
     if not f.exists():
         return [], []
+    if not course.live and not course.registry.packs:
+        # A planned course has no lessons to resolve its steps against yet. The course
+        # builder writes paths.yaml from docs/outline.md before the lessons exist and
+        # lint_artifacts.py checks it there; it is parsed and served once packs exist.
+        return [], []
     try:
         doc = load_yaml(f.read_text())
     except yaml.YAMLError as e:

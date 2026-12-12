@@ -11,6 +11,7 @@ object gateway) and is graded on what that system actually did.
 | RabbitMQ | live | 84 | 13.5 | app developer (new), app developer (experienced), cluster operator, incident fast track, full course |
 | Terraform on OpenShift | live | 40 | 7.5 | new to Terraform, developer deploying to OpenShift, platform engineer, incident fast track, full course |
 | S3 & Object Storage | live | 57 | 8.0 | application developer, data engineer, security and access reviewer, architect, incident fast track, full course |
+| Apache Kafka (for application developers) | planned | 106 (outlined) | 15.5 | app developer (new), app developer (experienced), stream processing, data and integration, incident fast track, full course |
 | Kubernetes & OpenShift, Redis | planned | – | – | outline published |
 
 Each course offers **recommended paths** for different roles. A path lists its

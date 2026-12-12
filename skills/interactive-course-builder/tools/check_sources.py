@@ -70,7 +70,10 @@ def check(repo: Path, where: str, citation: str, rep: Report) -> bool:
         return True
     if symbol:
         text = target.read_text(encoding="utf-8", errors="replace")
-        missing = [part for part in re.split(r"[.:]", symbol) if part and not defines(target.suffix, text, part)]
+        # A dotted key in a properties or config file (log.retention.hours) is one name; elsewhere
+        # Class.method names each part.
+        whole = target.suffix in CONFIG and defines(target.suffix, text, symbol)
+        missing = [] if whole else [part for part in re.split(r"[.:]", symbol) if part and not defines(target.suffix, text, part)]
         if missing:
             rep.error(where, f"`{citation}`: {rel} does not define '{missing[-1]}'"
                       + (" (it is only used there, not defined)" if missing[-1] in text else ""))
@@ -99,6 +102,7 @@ def defines(suffix: str, text: str, name: str) -> bool:
             rf"^\s*{n}\s*:(?![^\n]*,\s*$)",
             rf"\bfunc\s+\([^)]*\)\s+{n}\b",                     # Go method
             rf"^\s*(public|private|protected|static|\w+)\s.*\b{n}\s*\(",  # Java/C#-style method
+            rf"^\s*((public|private|protected|static|final)\s+)+[\w<>\[\]?, .]+\s+{n}\s*(=|;)",  # Java/C# field or constant
         ]
     elif suffix in CONFIG:
         patterns = [rf"^\s*-?\s*[\"']?{n}[\"']?\s*[:=]", rf"^\s*\[{n}\]"]

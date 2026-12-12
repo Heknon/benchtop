@@ -1,0 +1,2 @@
+Exception in thread "main" org.apache.kafka.streams.errors.StreamsException: Failed to initialize key serdes for store KSTREAM-AGGREGATE-STATE-STORE-0000000003
+Caused by: org.apache.kafka.common.config.ConfigException: Please specify a key serde or set one through StreamsConfig#DEFAULT_KEY_SERDE_CLASS_CONFIG

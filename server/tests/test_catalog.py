@@ -104,6 +104,19 @@ def test_broken_paths_file_fails_validate(tmp_path, capsys):
     assert "no-such-pack" in capsys.readouterr().err
 
 
+def test_planned_course_paths_wait_for_its_lessons(tmp_path, capsys):
+    (tmp_path / "later").mkdir()
+    (tmp_path / "later" / "course.yaml").write_text(
+        "id: later\ntitle: Later\nstatus: planned\noutline:\n  - {id: later-basics, title: Basics}\n"
+    )
+    (tmp_path / "later" / "paths.yaml").write_text("paths:\n  - {id: x, title: X, steps: [later-basics]}\n")
+    from benchtop.__main__ import validate
+
+    assert validate([str(tmp_path)]) == 0
+    cat = Catalog.load(tmp_path)
+    assert cat.errors == [] and cat.courses["later"].paths == []
+
+
 def test_duplicate_pack_ids_across_courses_are_an_error(tmp_path):
     for cid in ("a", "b"):
         d = tmp_path / cid

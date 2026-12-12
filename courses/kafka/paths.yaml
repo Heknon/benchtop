@@ -1,0 +1,189 @@
+# Recommended paths through the Apache Kafka course.
+#
+# Each step names a lesson pack (an outline track) and, optionally, the modules or
+# lessons (slugs) to take from it, or the lessons to skip. Steps marked `optional` are
+# counted apart from a path's core hours. Hours are never written here: they are
+# computed from each lesson's minutes. `python -m benchtop validate` checks every step.
+
+paths:
+  - id: app-dev-new
+    title: Application developer, new to Kafka
+    icon: code
+    featured: true
+    level: beginner
+    audience: You write services that will produce to and consume from Kafka, and you have not used it before.
+    summary: >
+      Starts from the log model and keys, then goes deep on the two things every
+      service gets wrong first: producers that lose records and consumers that skip or
+      repeat them. Adds idempotent sinks, JSON and Avro with a registry, and ends on
+      three incidents an application team causes and fixes.
+    prerequisites: [Python basics, Used a database from code]
+    outcomes:
+      - Key records so that each entity's events stay in order
+      - Produce with delivery reports, idempotence and a clean shutdown, without losing records
+      - Consume with commits after processing, survive a rebalance and keep a slow consumer in its group
+      - Make a consumer's side effects safe to repeat
+      - Produce and read Avro through Schema Registry, and evolve the schema without breaking readers
+    steps:
+      - pack: kafka-basics
+        skip: [cli-debugging, durability-settings]
+      - pack: kafka-producing
+        skip: [retries-that-reorder, compression, linger-and-batching]
+      - pack: kafka-producing
+        lessons: [linger-and-batching]
+        optional: true
+        note: Read once you need throughput; the defaults are fine to start.
+      - pack: kafka-consuming
+        modules: [groups, liveness, failures]
+        skip: [cooperative-rebalancing, static-membership, share-groups]
+      - pack: kafka-consuming
+        lessons: [reading-lag, replay-from-time]
+      - pack: kafka-eos
+        modules: [semantics]
+        note: The guarantees you write yourself come before the ones Kafka offers.
+      - pack: kafka-data
+        modules: [formats]
+      - pack: kafka-basics
+        lessons: [cli-debugging]
+        optional: true
+        note: The command-line tools you will reach for when something looks wrong.
+      - pack: kafka-incidents
+        lessons: [missing-orders, double-charges, stuck-partition]
+        note: Three incidents rooted in consumer code.
+
+  - id: app-dev-experienced
+    title: Application developer who already uses Kafka
+    icon: rocket
+    level: intermediate
+    audience: You have shipped services on Kafka and want to find where they can still lose, duplicate, reorder or stall records.
+    summary: >
+      Skips the model. Starts at the defaults that differ between clients (idempotence,
+      partitioners, isolation), goes deep on liveness, rebalances and parallel
+      processing, then transactions, fencing and the outbox. Finishes on the incidents
+      rooted in client code.
+    prerequisites: [Produced and consumed with a Kafka client, Used consumer groups and commits]
+    outcomes:
+      - Find the places your producers and consumers can still lose or duplicate records
+      - Make Python and Java producers agree on where a key lands
+      - Process in parallel while keeping per-key order and correct commits
+      - Run consume-transform-produce exactly once and handle fencing
+      - Find and clear a hanging transaction
+    steps:
+      - pack: kafka-basics
+        lessons: [where-ordering-ends, adding-partitions, broker-loss, durability-settings]
+        note: A fast check of the edges of the model.
+      - pack: kafka-producing
+        modules: [duplicates]
+        lessons: [delivery-timeout, queue-full, producer-review]
+      - pack: kafka-consuming
+        modules: [liveness, operating, failures]
+        lessons: [out-of-range]
+      - pack: kafka-eos
+      - pack: kafka-data
+        lessons: [evolving-a-schema, compatibility-modes, tombstones, entity-order]
+      - pack: kafka-production
+        lessons: [hot-partitions, readiness-review]
+      - pack: kafka-incidents
+        lessons: [frozen-dashboard, double-charges, one-tenant-behind, shipped-before-paid]
+
+  - id: stream-processing
+    title: Stream processing with Kafka Streams
+    icon: workflow
+    level: intermediate
+    audience: You build stateful processing on the JVM (aggregations, joins, windows) and want to do it with Kafka Streams.
+    summary: >
+      The minimum of the log model and consumer groups that Streams relies on, then the
+      whole Streams track: topologies and tests, state and joins, windows and time, and
+      running Streams in production with exactly-once and standbys. Ends with compaction
+      and the incident where two producers disagree on keys.
+    prerequisites: [Reading and editing Java, Basic SQL GROUP BY and JOIN]
+    outcomes:
+      - Build and test a topology with TopologyTestDriver
+      - Aggregate into a KTable and join streams to tables without missing records
+      - Window by event time with a grace period and emit one final result per window
+      - Keep a Streams app running through bad records and crashes with exactly_once_v2
+    steps:
+      - pack: kafka-basics
+        modules: [model]
+      - pack: kafka-consuming
+        lessons: [poll-loop, reading-lag]
+      - pack: kafka-streams
+      - pack: kafka-data
+        lessons: [compacted-topics, tombstones]
+      - pack: kafka-eos
+        lessons: [when-exactly-once]
+      - pack: kafka-incidents
+        lessons: [shipped-before-paid]
+
+  - id: data-integration
+    title: Data contracts and integration
+    icon: database
+    level: intermediate
+    audience: You share topics with other teams or move data between Kafka and databases, and you own the contracts and the pipelines.
+    summary: >
+      Serialization and Schema Registry from the bytes up, safe schema evolution,
+      compacted topics and event design, then Kafka Connect: converters, transforms and
+      error handling. Covers the dual-write problem and the outbox, and ends on two
+      incidents where data went missing without an error.
+    prerequisites: [Python basics, JSON, Relational databases]
+    outcomes:
+      - Produce and consume through Schema Registry and evolve a schema without breaking readers
+      - Model state as a compacted topic, deletes included
+      - Configure a sink connector with the right converter, transforms and a dead-letter queue
+      - Publish database changes with a transactional outbox
+    steps:
+      - pack: kafka-basics
+        modules: [model, topics]
+      - pack: kafka-data
+      - pack: kafka-eos
+        modules: [outbox]
+        lessons: [idempotent-sink]
+      - pack: kafka-consuming
+        lessons: [poison-pill]
+      - pack: kafka-incidents
+        lessons: [silent-sink, stuck-partition]
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: siren
+    level: advanced
+    audience: You already build on Kafka and want to get fast at diagnosing it from its own signals, alone or on a game day.
+    summary: >
+      The command-line tools and the handful of lessons whose failure modes the
+      incidents are built on, then all seven incidents on the order platform.
+    prerequisites: [Built a producer and a consumer group, Used kafka-consumer-groups.sh]
+    outcomes:
+      - Read lag per partition and tell a hot key from a slow consumer
+      - Recognise rebalance storms from a group's state
+      - Find a hanging transaction and a poison record from the CLI
+      - Diagnose all seven incidents with evidence
+    steps:
+      - pack: kafka-basics
+        lessons: [cli-debugging]
+      - pack: kafka-consuming
+        lessons: [slow-processing, reading-lag, poison-pill]
+      - pack: kafka-eos
+        lessons: [hanging-transactions]
+      - pack: kafka-production
+        lessons: [hot-partitions]
+      - pack: kafka-incidents
+
+  - id: full
+    title: The full course
+    icon: map
+    level: mixed
+    audience: You want all of it, in the order the lessons build on each other.
+    summary: >
+      Every lesson, track by track: the model, producing, consuming, guarantees, data and
+      Connect, Streams, production, and the incidents.
+    outcomes:
+      - Everything in the other paths, and the reasons that connect them
+    steps:
+      - kafka-basics
+      - kafka-producing
+      - kafka-consuming
+      - kafka-eos
+      - kafka-data
+      - kafka-streams
+      - kafka-production
+      - kafka-incidents

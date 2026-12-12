@@ -1,0 +1,30 @@
+confluent-kafka 2, librdkafka 2.16.0, broker 4.3.2
+%4|1797088324.923|TERMINATE|rdkafka#producer-1| [thrd:app]: Producer terminating with 1000 messages (2890 bytes) still in queue or transit: use flush() to wait for outstanding message delivery
+[CONFIRMED] producer exits without flush: produced 1000 into the local queue, 0 reached the topic
+%4|1797088337.417|GETPID|rdkafka#producer-4| [thrd:main]: Failed to acquire idempotence PID from broker localhost:19093/2: Broker: Coordinator load in progress: retrying
+[CONFIRMED] librdkafka producers are not idempotent by default: producer state rows: default=0, idempotent=1 (['0         \t0            \t-1                    \t9           \t1797088336908\tNone                         \t'])
+[CONFIRMED] a new group with the default auto.offset.reset misses existing messages: 100 messages on the topic, the new group read 0
+%4|1797088356.555|MAXPOLL|rdkafka#consumer-8| [thrd:main]: Application maximum poll interval (6000ms) exceeded by 388ms (adjust max.poll.interval.ms for long-running message processing): leaving group
+[CONFIRMED] processing longer than max.poll.interval.ms loses the partitions: commit error=UNKNOWN_MEMBER_ID, poll events=['_MAX_POLL_EXCEEDED']
+[CONFIRMED] read_uncommitted consumers see aborted records: read_uncommitted=50, read_committed=0
+%4|1797088379.980|GETPID|rdkafka#producer-12| [thrd:main]: Failed to acquire transactional PID from broker TxnCoordinator/1: Broker: Coordinator load in progress: retrying
+[CONFIRMED] an open transaction holds read_committed consumers at the last stable offset: 20 non-transactional records after the open one; read_committed saw 0 while it was open and 20 after the broker timed it out
+[CONFIRMED] adding partitions moves existing keys to other partitions: 111 of 200 keys changed partition going from 3 to 6
+[CONFIRMED] a 2 MB record is refused by a broker with the default message.max.bytes: delivery report: MSG_SIZE_TOO_LARGE
+[CONFIRMED] librdkafka joins with the KIP-848 consumer protocol: assigned 4 partitions with group.protocol=consumer
+%4|1797088429.344|SHARECONSUMER|rdkafka#consumer-21| [thrd:app]: The share consumer is in "Preview" and is not recommended for production use
+%4|1797088429.344|SHARECONSUMER|rdkafka#consumer-22| [thrd:app]: The share consumer is in "Preview" and is not recommended for production use
+[CONFIRMED] two share consumers read one partition between them: per consumer [30, 0] from a single-partition topic
+[NOT CONFIRMED] min_isr: raised CalledProcessError: Command '['/home/user/benchtop/courses/kafka/docs/evidence/../../scripts/local-cluster.sh', 'stop', '2']' returned non-zero exit status 2.
+confluent-kafka 2, librdkafka 2.16.0, broker 4.3.2
+%4|1797088452.867|SHARECONSUMER|rdkafka#consumer-2| [thrd:app]: The share consumer is in "Preview" and is not recommended for production use
+%4|1797088452.867|SHARECONSUMER|rdkafka#consumer-3| [thrd:app]: The share consumer is in "Preview" and is not recommended for production use
+[NOT CONFIRMED] two share consumers in one group on a single-partition topic both receive records: per consumer [0, 30] from a single-partition topic
+%6|1797088460.017|FAIL|rdkafka#producer-1| [thrd:localhost:19093/2]: localhost:19093/2: Disconnected: connection closed by peer: receive 0 after POLLIN (after 10180ms in state UP)
+%6|1797088460.021|FAIL|rdkafka#producer-1| [thrd:localhost:19094/3]: localhost:19094/3: Disconnected: connection closed by peer: receive 0 after POLLIN (after 1069ms in state UP)
+%5|1797088482.229|REQTMOUT|rdkafka#producer-5| [thrd:localhost:19092/1]: localhost:19092/1: Timed out ProduceRequest in flight (after 8223ms, timeout #0)
+%4|1797088482.229|REQTMOUT|rdkafka#producer-5| [thrd:localhost:19092/1]: localhost:19092/1: Timed out 1 in-flight, 0 retry-queued, 0 out-queue, 0 partially-sent requests
+%3|1797088482.230|FAIL|rdkafka#producer-5| [thrd:localhost:19093/2]: localhost:19093/2: Connect to ipv4#127.0.0.1:19093 failed: Connection refused (after 0ms in state CONNECT)
+[CONFIRMED] acks=all fails below min.insync.replicas, acks=1 does not: {'all': '_MSG_TIMED_OUT', '1': 'delivered'}
+# added after the run above: default isolation level, same cluster (inline script in docs/concept-map.md row read-committed)
+librdkafka consumer with default isolation.level read 0 of 10 aborted records

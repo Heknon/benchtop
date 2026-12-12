@@ -1,0 +1,2 @@
+465 of 500 keys land on a different partition with librdkafka's default partitioner than with murmur2 (the Java client's) on a 12-partition topic
+CONFIRMED
