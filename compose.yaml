@@ -10,6 +10,9 @@
 #   postgres     user state (sign-in and progress)
 #   OpenTelemetry course: the Collector and the Signal Shop (5 services)
 #   RabbitMQ course: a three-node RabbitMQ 3.13 cluster and the order pipeline (5 services)
+#   Kafka course: a Kafka 4.3.2 KRaft cluster (3 controllers, 3 brokers), a Connect worker,
+#     a schema registry (Apicurio), the order platform (kafka-orders) and kafka-controller,
+#     which stops and starts brokers for experiments
 #   S3 course: a single-node Ceph cluster with the object gateway (s3store) and the
 #     docshare document platform (5 services in one process)
 #   Terraform course: a single-node OpenShift (MicroShift, OKD) and terraform-runner,
@@ -53,6 +56,25 @@ x-pipeline: &pipeline
   restart: unless-stopped
   depends_on:
     rmq1: {condition: service_healthy}
+
+# ---------------------------------------------------------------- Kafka course
+x-kafka-node: &kafka-node
+  image: ${KAFKA_IMAGE:-apache/kafka:4.3.2}
+  entrypoint: ["sh", "/lab/node.sh"]
+  environment: &kafka-node-env
+    KAFKA_VOTERS: 101@kafka-ctl1:9093,102@kafka-ctl2:9093,103@kafka-ctl3:9093
+    KAFKA_DATA: /var/lib/kafka/data/node
+    KAFKA_CONF: /tmp/server.properties
+    KAFKA_TLS_DIR: /lab/tls
+    KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-admin-secret}
+    KAFKA_HEAP_OPTS: -Xmx384m -Xms128m
+  mem_limit: 900m
+  restart: unless-stopped
+
+x-kafka-env: &kafka-env
+  KAFKA_BOOTSTRAP: kafka1:9092,kafka2:9092,kafka3:9092
+  KAFKA_USERNAME: admin
+  KAFKA_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-admin-secret}
 
 # ---------------------------------------------------------------- OpenTelemetry course
 x-shop: &shop
@@ -143,6 +165,19 @@ services:
       BENCHTOP_TERRAFORM_API_SERVER: https://microshift:6443
       BENCHTOP_TERRAFORM_ROUTER_URL: http://microshift
       BENCHTOP_TERRAFORM_APPS_DOMAIN: apps.lab
+      # Kafka course
+      BENCHTOP_KAFKA_BOOTSTRAP: kafka1:9092,kafka2:9092,kafka3:9092
+      BENCHTOP_KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-admin-secret}
+      BENCHTOP_KAFKA_RUNNER_BOOTSTRAP: kafka1:9092,kafka2:9092,kafka3:9092
+      BENCHTOP_KAFKA_RUNNER_SSL_BOOTSTRAP: kafka1:9094,kafka2:9094,kafka3:9094
+      BENCHTOP_KAFKA_REGISTRY_URL: http://kafka-registry:8080/apis/ccompat/v7
+      BENCHTOP_KAFKA_RUNNER_REGISTRY_URL: http://kafka-registry:8080/apis/ccompat/v7
+      BENCHTOP_KAFKA_CONNECT_URL: http://kafka-connect:18083
+      BENCHTOP_KAFKA_CONNECT_FILES: /var/lib/benchtop/kafka-connect
+      BENCHTOP_KAFKA_RUNNER_API: http://benchtop:8000
+      BENCHTOP_KAFKA_CA_FILE: /app/courses/kafka/deploy/kafka/tls/ca.pem
+      BENCHTOP_KAFKA_CONTROLLER_URL: http://kafka-controller:8003
+      KAFKA_ORDERS_URL: http://kafka-orders:8090
       # shared
       VICTORIAMETRICS_URL: http://victoriametrics:8428
       GRAFANA_URL: http://grafana:3000
@@ -154,6 +189,8 @@ services:
       - tf-cluster-config:/etc/benchtop/terraform:ro
       # The kestrel incident platform's repository; it applies as admin, so it is not in a workspace.
       - tf-scenario:/var/lib/benchtop/terraform-scenario
+      # Files the Kafka course's sink connectors write, one folder per run.
+      - kafka-connect-files:/var/lib/benchtop/kafka-connect
     depends_on:
       postgres: {condition: service_healthy}
       rmq1: {condition: service_healthy}
@@ -176,7 +213,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 256
-    mem_limit: 1g
+    # Java runs (the Kafka course's Streams lessons) need about 1 GB on their own.
+    mem_limit: 2g
     cpus: 1.5
     restart: unless-stopped
 
@@ -325,6 +363,94 @@ services:
     <<: *pipeline
     command: ["reporting"]
 
+  # ---------------------------------------------------------------- Kafka course
+  kafka-ctl1:
+    <<: *kafka-node
+    hostname: kafka-ctl1
+    environment: {<<: *kafka-node-env, KAFKA_ROLE: controller, KAFKA_NODE_ID: "101", KAFKA_HOST: kafka-ctl1}
+    volumes: [./courses/kafka/deploy/kafka:/lab:ro, kafka-ctl1-data:/var/lib/kafka/data]
+  kafka-ctl2:
+    <<: *kafka-node
+    hostname: kafka-ctl2
+    environment: {<<: *kafka-node-env, KAFKA_ROLE: controller, KAFKA_NODE_ID: "102", KAFKA_HOST: kafka-ctl2}
+    volumes: [./courses/kafka/deploy/kafka:/lab:ro, kafka-ctl2-data:/var/lib/kafka/data]
+  kafka-ctl3:
+    <<: *kafka-node
+    hostname: kafka-ctl3
+    environment: {<<: *kafka-node-env, KAFKA_ROLE: controller, KAFKA_NODE_ID: "103", KAFKA_HOST: kafka-ctl3}
+    volumes: [./courses/kafka/deploy/kafka:/lab:ro, kafka-ctl3-data:/var/lib/kafka/data]
+  # Brokers: the names are what kafka-controller's Docker driver stops and starts
+  # (<project>-kafkaN-1). 9092 SASL_PLAINTEXT, 9094 SASL_SSL, 9091 replication.
+  kafka1:
+    <<: *kafka-node
+    hostname: kafka1
+    environment: {<<: *kafka-node-env, KAFKA_ROLE: broker, KAFKA_NODE_ID: "1", KAFKA_HOST: kafka1}
+    volumes: [./courses/kafka/deploy/kafka:/lab:ro, kafka1-data:/var/lib/kafka/data]
+    depends_on: [kafka-ctl1, kafka-ctl2, kafka-ctl3]
+  kafka2:
+    <<: *kafka-node
+    hostname: kafka2
+    environment: {<<: *kafka-node-env, KAFKA_ROLE: broker, KAFKA_NODE_ID: "2", KAFKA_HOST: kafka2}
+    volumes: [./courses/kafka/deploy/kafka:/lab:ro, kafka2-data:/var/lib/kafka/data]
+    depends_on: [kafka-ctl1, kafka-ctl2, kafka-ctl3]
+  kafka3:
+    <<: *kafka-node
+    hostname: kafka3
+    environment: {<<: *kafka-node-env, KAFKA_ROLE: broker, KAFKA_NODE_ID: "3", KAFKA_HOST: kafka3}
+    volumes: [./courses/kafka/deploy/kafka:/lab:ro, kafka3-data:/var/lib/kafka/data]
+    depends_on: [kafka-ctl1, kafka-ctl2, kafka-ctl3]
+
+  kafka-connect:
+    image: ${KAFKA_IMAGE:-apache/kafka:4.3.2}
+    hostname: kafka-connect
+    entrypoint: ["sh", "-c", "sed 's#@BOOT@#kafka1:9092,kafka2:9092,kafka3:9092#g; s#@KAFKA@#/opt/kafka#g; s#@HOST@#kafka-connect#g' /lab/worker.properties > /tmp/connect.properties && exec /opt/kafka/bin/connect-distributed.sh /tmp/connect.properties"]
+    environment:
+      KAFKA_HEAP_OPTS: -Xmx384m
+    volumes:
+      - ./courses/kafka/deploy/connect:/lab:ro
+      - kafka-connect-files:/var/lib/benchtop/kafka-connect
+    mem_limit: 900m
+    depends_on: [kafka1, kafka2, kafka3]
+    restart: unless-stopped
+
+  kafka-registry:
+    image: ${APICURIO_IMAGE:-apicurio/apicurio-registry:3.4.0}
+    env_file: [./courses/kafka/deploy/registry/registry.env]
+    mem_limit: 700m
+    restart: unless-stopped
+
+  # The order platform: checkout, payments, notifications, ledger, dashboard and the
+  # lab's trials in Python, fulfilment and partner-api as Java subprocesses.
+  kafka-orders:
+    <<: *image
+    entrypoint: ["python", "/app/courses/kafka/scenarios/orders/app.py"]
+    volumes:
+      - ./courses/kafka/scenarios:/app/courses/kafka/scenarios:ro
+      - kafka-connect-files:/var/lib/benchtop/kafka-connect
+    environment:
+      <<: *kafka-env
+      ORDERS_REGISTRY_URL: http://kafka-registry:8080/apis/ccompat/v7
+      ORDERS_CONNECT_URL: http://kafka-connect:18083
+      ORDERS_WAREHOUSE_FILE: /var/lib/benchtop/kafka-connect/warehouse/shipments.txt
+      ORDERS_CONTROLLER_URL: http://kafka-controller:8003
+    depends_on: [kafka1, kafka2, kafka3, kafka-connect, kafka-registry]
+    restart: unless-stopped
+
+  # The only Kafka service with the Docker socket: it kills and starts brokers.
+  kafka-controller:
+    <<: *image
+    command: ["kafka-controller"]
+    user: root
+    environment:
+      BENCHTOP_PORT: "8003"
+      BENCHTOP_KAFKA_CONTROLLER_DRIVER: docker
+      COMPOSE_PROJECT_NAME: benchtop
+      BENCHTOP_KAFKA_BOOTSTRAP: kafka1:9092,kafka2:9092,kafka3:9092
+      BENCHTOP_KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-admin-secret}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
   # ---------------------------------------------------------------- S3 course
   # One monitor, one RAM-backed OSD and the object gateway (port 7480), bootstrapped by
   # courses/s3/deploy/store/ceph-lab.sh. One lifecycle "day" lasts 10 s.
@@ -405,6 +531,7 @@ services:
       - ./courses/observability/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/OpenTelemetry:ro
       - ./courses/rabbitmq/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/RabbitMQ:ro
       - ./courses/s3/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/S3:ro
+      - ./courses/kafka/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/Kafka:ro
     depends_on: [victoriametrics]
     restart: unless-stopped
 
@@ -414,6 +541,13 @@ volumes:
   rmq2-data:
   rmq3-data:
   vm-data:
+  kafka-ctl1-data:
+  kafka-ctl2-data:
+  kafka-ctl3-data:
+  kafka1-data:
+  kafka2-data:
+  kafka3-data:
+  kafka-connect-files:
   tf-workspaces:
   tf-scenario:
   tf-cluster-config:

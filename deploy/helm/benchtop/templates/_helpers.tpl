@@ -194,6 +194,11 @@ Usage: include "benchtop.courseOn" (dict "ctx" $ "id" "rabbitmq") */}}
 {{- include "benchtop.courseOn" (dict "ctx" . "id" "s3") }}
 {{- end }}
 
+{{/* "true" when the Kafka course is on. */}}
+{{- define "benchtop.kafkaOn" -}}
+{{- include "benchtop.courseOn" (dict "ctx" . "id" "kafka") }}
+{{- end }}
+
 {{/* "true" when the Terraform course is on. */}}
 {{- define "benchtop.tfOn" -}}
 {{- include "benchtop.courseOn" (dict "ctx" . "id" "terraform") }}
@@ -218,6 +223,7 @@ Usage: include "benchtop.courseOn" (dict "ctx" $ "id" "rabbitmq") */}}
 {{- if include "benchtop.otelOn" . }}{{ $want = concat $want (.Values.courses.observability.backends | default list) }}{{ end }}
 {{- if include "benchtop.rabbitOn" . }}{{ $want = concat $want (.Values.courses.rabbitmq.backends | default list) }}{{ end }}
 {{- if include "benchtop.s3On" . }}{{ $want = concat $want (.Values.courses.s3.backends | default list) }}{{ end }}
+{{- if include "benchtop.kafkaOn" . }}{{ $want = concat $want (.Values.courses.kafka.backends | default list) }}{{ end }}
 {{- $want = concat $want (.Values.courses.extra.backends | default list) }}
 {{- $out := list }}
 {{- range $id := splitList "," (include "benchtop.backendIds" .) }}
@@ -518,7 +524,7 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 {{- end }}
 {{- end }}
 {{- end }}
-{{- $reserved := list "api" "runner" "controller" "collector" "victoriametrics" "grafana" "jaeger" "victorialogs" "elasticsearch" "kibana" "apm-server" "postgres" "admin" "ldap" "rabbitmq" "rmq1" "rmq2" "rmq3" }}
+{{- $reserved := list "api" "runner" "controller" "collector" "victoriametrics" "grafana" "jaeger" "victorialogs" "elasticsearch" "kibana" "apm-server" "postgres" "admin" "ldap" "rabbitmq" "rmq1" "rmq2" "rmq3" "kafka1" "kafka2" "kafka3" "kafka-ctl1" "kafka-ctl2" "kafka-ctl3" }}
 {{- $names := list }}
 {{- range concat .Values.courses.observability.scenario.services .Values.courses.rabbitmq.pipeline.services }}
 {{- if not .name }}{{ fail "every scenario/pipeline service entry needs a name" }}{{ end }}
@@ -556,7 +562,7 @@ courses are served unless listed here, so switching built-ins off never hides th
 {{- $c := .Values.courses }}
 {{- $out := $c.disabled | default list }}
 {{- if not $c.builtIn }}{{ $out = append $out "builtin" }}{{ end }}
-{{- range $id := list "observability" "rabbitmq" "terraform" "s3" }}
+{{- range $id := list "observability" "rabbitmq" "terraform" "s3" "kafka" }}
 {{- if and $c.builtIn (not (index $c $id).enabled) }}{{ $out = append $out $id }}{{ end }}
 {{- end }}
 {{- join "," (uniq $out) }}
@@ -626,4 +632,9 @@ courses are served unless listed here, so switching built-ins off never hides th
   to:
     {{- toYaml . | nindent 4 }}
   {{- end }}
+{{- end }}
+
+{{/* Secret holding the Kafka course's admin password. */}}
+{{- define "benchtop.kafkaSecretName" -}}
+{{- include "benchtop.componentName" (dict "ctx" . "component" "kafka") }}
 {{- end }}

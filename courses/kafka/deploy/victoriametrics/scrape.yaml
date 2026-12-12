@@ -10,4 +10,4 @@ scrape_configs:
     static_configs: [{targets: ["benchtop:8000"]}]
   # The order platform's own counters (orders placed, payments, retries, errors, sink rows).
   - job_name: orders
-    static_configs: [{targets: ["orders:8090"]}]
+    static_configs: [{targets: ["kafka-orders:8090"]}]

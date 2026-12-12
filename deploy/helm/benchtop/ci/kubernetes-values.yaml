@@ -26,6 +26,12 @@ courses:
     backends: [victoriametrics, jaeger, victorialogs, elastic]
   terraform:
     enabled: false
+  kafka:
+    nodes:
+      podSecurityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
 ingress:
   enabled: true
   className: nginx

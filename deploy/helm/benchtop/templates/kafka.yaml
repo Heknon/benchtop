@@ -1,0 +1,551 @@
+{{- /*
+The Kafka course's lab: a KRaft cluster of three controllers (kafka-ctl1..3) and three
+brokers (kafka1..3), one single-replica StatefulSet each so the broker controller can
+stop one broker on its own, behind headless Services named after the node (the brokers
+advertise those names, so they are fixed: one release per namespace). Then Kafka Connect,
+the schema registry, the order platform and the broker controller.
+*/}}
+{{- if include "benchtop.kafkaOn" . }}
+{{- $k := .Values.courses.kafka }}
+{{- $name := include "benchtop.kafkaSecretName" . }}
+{{- $instance := include "benchtop.instance" . }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{- $pw := $k.adminPassword | default (and $existing (index $existing.data "admin-password" | default "" | b64dec)) | default (randAlphaNum 32) }}
+{{- $kimage := include "benchtop.image" (dict "image" $k.image "global" $.Values.global "defaultTag" "4.3.2") }}
+{{- $voters := "101@kafka-ctl1:9093,102@kafka-ctl2:9093,103@kafka-ctl3:9093" }}
+{{- $bootstrap := "kafka1:9092,kafka2:9092,kafka3:9092" }}
+{{- $connect := include "benchtop.componentName" (dict "ctx" $ "component" "kafka-connect") }}
+{{- $registry := include "benchtop.componentName" (dict "ctx" $ "component" "kafka-registry") }}
+{{- $orders := include "benchtop.componentName" (dict "ctx" $ "component" "kafka-orders") }}
+{{- $ctl := include "benchtop.componentName" (dict "ctx" $ "component" "kafka-controller") }}
+{{- $files := include "benchtop.componentName" (dict "ctx" $ "component" "kafka-files") }}
+apiVersion: v1
+kind: Secret
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka") | nindent 2 }}
+type: Opaque
+data:
+  admin-password: {{ $pw | b64enc | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka") | nindent 2 }}
+data:
+  node.sh: |
+    {{- .Files.Get "files/kafka/node.sh" | nindent 4 }}
+  worker.properties: |
+    {{- .Files.Get "files/kafka/worker.properties" | nindent 4 }}
+  ca.pem: |
+    {{- .Files.Get "files/kafka/ca.pem" | nindent 4 }}
+binaryData:
+  # The lab CA (key included): each broker signs its own certificate with it at start.
+  ca.p12: {{ .Files.Get "files/kafka/ca.p12" | b64enc }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-registry") | nindent 2 }}
+data:
+  {{- range $line := splitList "\n" (.Files.Get "files/kafka/registry.env") }}
+  {{- $l := trim $line }}
+  {{- if and $l (not (hasPrefix "#" $l)) (contains "=" $l) }}
+  {{- $kv := splitn "=" 2 $l }}
+  {{ $kv._0 }}: {{ $kv._1 | quote }}
+  {{- end }}
+  {{- end }}
+{{- range $n := list "kafka-ctl1" "kafka-ctl2" "kafka-ctl3" "kafka1" "kafka2" "kafka3" }}
+{{- $broker := hasPrefix "kafka-ctl" $n | not }}
+{{- $id := ternary (trimPrefix "kafka" $n) (printf "10%s" (trimPrefix "kafka-ctl" $n)) $broker }}
+{{- $nodeLabels := dict "benchtop.dev/instance" $instance "benchtop.dev/role" (ternary "kafka-broker" "kafka-quorum" $broker) "benchtop.dev/node" $n }}
+{{- $nd := $k.nodes }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $n }}
+  labels:
+    {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+    {{- toYaml $nodeLabels | nindent 4 }}
+spec:
+  clusterIP: None
+  # Peers must resolve a node's name before it is ready (the quorum forms first).
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka") | nindent 4 }}
+    benchtop.dev/node: {{ $n }}
+  ports:
+    {{- if $broker }}
+    - {name: client, port: 9092, targetPort: client}
+    - {name: ssl, port: 9094, targetPort: ssl}
+    - {name: internal, port: 9091, targetPort: internal}
+    {{- else }}
+    - {name: controller, port: 9093, targetPort: controller}
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka" "name" (printf "%s-%s" (include "benchtop.fullname" $) $n) "extraLabels" $nodeLabels) | nindent 2 }}
+spec:
+  replicas: 1
+  serviceName: {{ $n }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka") | nindent 6 }}
+      benchtop.dev/node: {{ $n }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "kafka") | nindent 8 }}
+        {{- toYaml $nodeLabels | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" ($.Files.Get "files/kafka/node.sh") $pw | sha256sum }}
+        {{- with $nd.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      {{- with $nd.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: kafka
+          image: {{ $kimage | quote }}
+          imagePullPolicy: {{ $k.image.pullPolicy }}
+          command: ["sh", "-c", "until getent hosts {{ $n }} >/dev/null; do sleep 1; done; exec sh /lab/node.sh"]
+          env:
+            - {name: KAFKA_ROLE, value: {{ ternary "broker" "controller" $broker }}}
+            - {name: KAFKA_NODE_ID, value: {{ $id | quote }}}
+            - {name: KAFKA_HOST, value: {{ $n }}}
+            - {name: KAFKA_VOTERS, value: {{ $voters | quote }}}
+            - {name: KAFKA_DATA, value: /var/lib/kafka/data/node}
+            - {name: KAFKA_CONF, value: /tmp/server.properties}
+            - {name: KAFKA_TLS_DIR, value: /lab}
+            - {name: KAFKA_HEAP_OPTS, value: {{ $nd.heap | quote }}}
+            - {name: KAFKA_LOG_DIR, value: /tmp/logs}
+            - name: KAFKA_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-password}}
+          ports:
+            {{- if $broker }}
+            - {name: client, containerPort: 9092, protocol: TCP}
+            - {name: ssl, containerPort: 9094, protocol: TCP}
+            - {name: internal, containerPort: 9091, protocol: TCP}
+            {{- else }}
+            - {name: controller, containerPort: 9093, protocol: TCP}
+            {{- end }}
+          # Readiness only, no liveness: a broker the lessons stop must stay stopped,
+          # and a slow one must not be restarted behind the learner's back.
+          readinessProbe:
+            tcpSocket: {port: {{ ternary "client" "controller" $broker }}}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          {{- with $nd.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $nd.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/kafka/data}
+            - {name: lab, mountPath: /lab, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: lab
+          configMap:
+            name: {{ $name }}
+            items:
+              - {key: node.sh, path: node.sh}
+              - {key: ca.p12, path: ca.p12}
+              - {key: ca.pem, path: ca.pem}
+        - name: tmp
+          emptyDir: {}
+        {{- if not $nd.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+      {{- with include "benchtop.scheduling" $nd }}{{- . | trim | nindent 6 }}{{- end }}
+  {{- if $nd.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka") | nindent 10 }}
+          benchtop.dev/node: {{ $n }}
+      spec:
+        accessModes:
+          {{- toYaml $nd.persistence.accessModes | nindent 10 }}
+        {{- with include "benchtop.storageClass" $nd.persistence }}{{- . | trim | nindent 8 }}{{- end }}
+        resources:
+          requests:
+            storage: {{ $nd.persistence.size }}
+  {{- end }}
+{{- end }}
+{{- if $k.files.persistence }}
+---
+# Files Connect's FileStream connectors read and write; the API grades sink output from
+# here and the order platform's warehouse writes here.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-files") | nindent 2 }}
+spec:
+  accessModes:
+    {{- toYaml $k.files.accessModes | nindent 4 }}
+  {{- with include "benchtop.storageClass" $k.files }}{{- . | trim | nindent 2 }}{{- end }}
+  resources:
+    requests:
+      storage: {{ $k.files.size }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-connect") | nindent 2 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-connect") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "kafka-connect") | nindent 8 }}
+        benchtop.dev/instance: {{ $instance | quote }}
+        benchtop.dev/role: kafka-connect
+      annotations:
+        checksum/config: {{ printf "%s%s" ($.Files.Get "files/kafka/worker.properties") $pw | sha256sum }}
+        {{- with $k.connect.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $k.nodes.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: connect
+          image: {{ $kimage | quote }}
+          imagePullPolicy: {{ $k.image.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - >-
+              sed "s#@BOOT@#{{ $bootstrap }}#g; s#@KAFKA@#/opt/kafka#g; s#@HOST@#{{ $connect }}#g; s#admin-secret#$KAFKA_ADMIN_PASSWORD#g"
+              /lab/worker.properties > /tmp/connect.properties
+              && exec /opt/kafka/bin/connect-distributed.sh /tmp/connect.properties
+          env:
+            - {name: KAFKA_HEAP_OPTS, value: {{ $k.connect.heap | quote }}}
+            - {name: KAFKA_LOG_DIR, value: /tmp/logs}
+            - name: KAFKA_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-password}}
+          ports:
+            - {name: http, containerPort: 18083, protocol: TCP}
+          readinessProbe:
+            httpGet: {path: /connectors, port: http}
+            initialDelaySeconds: 15
+            periodSeconds: 5
+          {{- with $k.connect.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $k.nodes.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: lab, mountPath: /lab, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: files, mountPath: /var/lib/benchtop/kafka-connect}
+      volumes:
+        - name: lab
+          configMap:
+            name: {{ $name }}
+            items:
+              - {key: worker.properties, path: worker.properties}
+        - name: tmp
+          emptyDir: {}
+        - name: files
+          {{- if $k.files.persistence }}
+          persistentVolumeClaim:
+            claimName: {{ $files }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-connect") | nindent 2 }}
+spec:
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-connect") | nindent 4 }}
+  ports:
+    - {name: http, port: 18083, targetPort: http, protocol: TCP}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-registry") | nindent 2 }}
+spec:
+  replicas: 1
+  # In-memory store: a second pod would be a second, empty registry.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-registry") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "kafka-registry") | nindent 8 }}
+        benchtop.dev/instance: {{ $instance | quote }}
+        benchtop.dev/role: kafka-registry
+      annotations:
+        checksum/config: {{ .Files.Get "files/kafka/registry.env" | sha256sum }}
+        {{- with $k.registry.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: registry
+          image: {{ include "benchtop.image" (dict "image" $k.registry.image "global" $.Values.global "defaultTag" "3.4.0") | quote }}
+          imagePullPolicy: {{ $k.registry.image.pullPolicy }}
+          envFrom:
+            - configMapRef:
+                name: {{ $registry }}
+          ports:
+            - {name: http, containerPort: 8080, protocol: TCP}
+          readinessProbe:
+            httpGet: {path: /health/ready, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          {{- with $k.registry.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-registry") | nindent 2 }}
+spec:
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-registry") | nindent 4 }}
+  ports:
+    - {name: http, port: 8080, targetPort: http, protocol: TCP}
+{{- if $k.orders.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-orders") | nindent 2 }}
+spec:
+  replicas: 1
+  # The platform keeps its consumers' state in memory and owns its consumer groups.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-orders") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "kafka-orders") | nindent 8 }}
+      {{- with $k.orders.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: orders
+          image: {{ include "benchtop.image" (dict "image" $.Values.image "global" $.Values.global "defaultTag" $.Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["python", {{ printf "%s/kafka/scenarios/orders/app.py" $.Values.image.coursesDir | quote }}]
+          env:
+            - {name: PORT, value: "8090"}
+            - {name: HOME, value: /tmp}
+            - {name: KAFKA_BOOTSTRAP, value: {{ $bootstrap | quote }}}
+            - {name: KAFKA_USERNAME, value: admin}
+            - name: KAFKA_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-password}}
+            - {name: ORDERS_REGISTRY_URL, value: {{ printf "http://%s:8080/apis/ccompat/v7" $registry | quote }}}
+            - {name: ORDERS_CONNECT_URL, value: {{ printf "http://%s:18083" $connect | quote }}}
+            - {name: ORDERS_WAREHOUSE_FILE, value: /var/lib/benchtop/kafka-connect/warehouse/shipments.txt}
+            - {name: ORDERS_CONTROLLER_URL, value: {{ printf "http://%s:8003" $ctl | quote }}}
+            {{- with $k.orders.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - {name: http, containerPort: 8090, protocol: TCP}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          {{- with $k.orders.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: files, mountPath: /var/lib/benchtop/kafka-connect}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: files
+          {{- if $k.files.persistence }}
+          persistentVolumeClaim:
+            claimName: {{ $files }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-orders") | nindent 2 }}
+spec:
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-orders") | nindent 4 }}
+  ports:
+    - {name: http, port: 8090, targetPort: http, protocol: TCP}
+{{- end }}
+---
+# The broker controller: scales a broker's StatefulSet to 0 and back for the failure
+# lessons. Its own ServiceAccount, allowed exactly that in this namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-controller") | nindent 2 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-controller") | nindent 2 }}
+rules:
+  - apiGroups: [apps]
+    resources: [statefulsets]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [statefulsets/scale]
+    verbs: [get, patch, update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-controller") | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $ctl }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $ctl }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-controller") | nindent 2 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-controller") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "kafka-controller") | nindent 8 }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ $ctl }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with $.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ include "benchtop.image" (dict "image" $.Values.image "global" $.Values.global "defaultTag" $.Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["kafka-controller"]
+          env:
+            - {name: BENCHTOP_PORT, value: "8003"}
+            - {name: BENCHTOP_KAFKA_CONTROLLER_DRIVER, value: kubernetes}
+            - {name: BENCHTOP_KAFKA_BOOTSTRAP, value: {{ $bootstrap | quote }}}
+            - name: BENCHTOP_KAFKA_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-password}}
+            - name: BENCHTOP_K8S_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+          ports:
+            - {name: http, containerPort: 8003, protocol: TCP}
+          readinessProbe:
+            tcpSocket: {port: http}
+            periodSeconds: 10
+          {{- with $k.controller.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka-controller") | nindent 2 }}
+spec:
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-controller") | nindent 4 }}
+  ports:
+    - {name: http, port: 8003, targetPort: http, protocol: TCP}
+{{- end }}

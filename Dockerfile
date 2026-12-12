@@ -3,6 +3,7 @@
 #   api (default)   the site: UI, API, auth, every course's engine
 #   runner          runs learner code, isolated, no credentials
 #   controller      operates the RabbitMQ nodes (Docker locally, Kubernetes on OpenShift)
+#   kafka-controller  stops and starts the Kafka brokers for experiments
 #   terraform-runner  runs learners' terraform and oc commands in their workspaces
 #   scenario apps   the shop and the order pipeline run from courses/<id>/scenarios
 # Runs as any UID (OpenShift's restricted SCC): files are group-0 owned and
@@ -50,6 +51,11 @@ RUN --mount=type=secret,id=ca_bundle,required=false \
     done; \
     sh /mirror-src/unpack-mirror.sh /opt/tf-mirror
 
+# The Kafka course: a Java 21 runtime and the Kafka 4.3.2 distribution, for learners'
+# Java and CLI runs, the order platform's Streams services and the engine's quota steps.
+FROM eclipse-temurin:21-jre AS jre
+FROM apache/kafka:4.3.2 AS kafka
+
 FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -69,8 +75,13 @@ COPY --from=collector /build/dist/otelcol-lab /usr/local/bin/otelcol-lab
 COPY --from=tools /out/terraform /out/oc /usr/local/bin/
 RUN ln -s oc /usr/local/bin/kubectl
 COPY --from=tools /opt/tf-mirror /opt/tf-mirror
+COPY --from=jre /opt/java/openjdk /opt/java/openjdk
+COPY --from=kafka /opt/kafka /opt/kafka
 COPY courses/terraform/deploy/terraform/terraformrc /etc/benchtop/terraformrc
-ENV PYTHONPATH=/app/server \
+ENV JAVA_HOME=/opt/java/openjdk \
+    KAFKA_HOME=/opt/kafka \
+    PATH=/opt/java/openjdk/bin:$PATH \
+    PYTHONPATH=/app/server \
     BENCHTOP_COURSES_DIR=/app/courses \
     BENCHTOP_STATIC_DIR=/app/web/dist \
     HOME=/tmp

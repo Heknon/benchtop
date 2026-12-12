@@ -1,0 +1,12 @@
+  # Kafka course: the engine's cluster exporter in the API pod (watermarks, last stable
+  # offsets, group lag, ISR sizes for the order platform's topics) and the order
+  # platform's own counters. The chart fills in both targets.
+  - job_name: kafka-cluster
+    scrape_interval: 5s
+    metrics_path: /api/kafka/metrics
+    static_configs:
+      - targets: [KAFKA_EXPORTER_TARGET]
+  - job_name: orders
+    scrape_interval: 5s
+    static_configs:
+      - targets: ORDERS_TARGETS

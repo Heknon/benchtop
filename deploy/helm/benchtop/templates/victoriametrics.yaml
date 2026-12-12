@@ -23,6 +23,16 @@
 {{- $scrape = printf "# VictoriaMetrics scrapes the S3 course's request tap and docshare.\nglobal:\n  scrape_interval: 5s\nscrape_configs:\n%s" $jobs }}
 {{- end }}
 {{- end }}
+{{- if include "benchtop.kafkaOn" . }}
+{{- $orders := "[]" }}
+{{- if .Values.courses.kafka.orders.enabled }}{{ $orders = printf "[%s:8090]" (include "benchtop.componentName" (dict "ctx" $ "component" "kafka-orders")) }}{{ end }}
+{{- $jobs := .Files.Get "files/victoriametrics/kafka-scrape.yaml" | replace "KAFKA_EXPORTER_TARGET" (printf "%s:%v" (include "benchtop.componentName" (dict "ctx" $ "component" "api")) .Values.api.service.port) | replace "ORDERS_TARGETS" $orders }}
+{{- if $scrape }}
+{{- $scrape = printf "%s\n%s" (trimSuffix "\n" $scrape) $jobs }}
+{{- else }}
+{{- $scrape = printf "# VictoriaMetrics scrapes the Kafka course's cluster exporter and order platform.\nglobal:\n  scrape_interval: 5s\nscrape_configs:\n%s" $jobs }}
+{{- end }}
+{{- end }}
 {{- if $scrape }}
 apiVersion: v1
 kind: ConfigMap

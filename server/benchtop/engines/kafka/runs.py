@@ -169,6 +169,11 @@ class Lifecycle:
     def run_dir(self, run: Run) -> Path:
         d = Path(self.s.connect_files) / run.user
         d.mkdir(parents=True, exist_ok=True)
+        # Connect writes here under its own UID (another pod on Kubernetes).
+        try:
+            d.chmod(0o777)
+        except OSError:
+            pass
         return d
 
     def env(self, run: Run, lesson: Lesson) -> dict[str, str]:

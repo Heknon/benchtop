@@ -467,6 +467,12 @@ class Catalog:
         """Re-read a course's lessons and paths (authors editing content)."""
         env_key = course.id.upper().replace("-", "_")
         course.registry.reload_packs([x.strip() for x in os.getenv(f"BENCHTOP_{env_key}_PACKS", "").split(",") if x.strip()])
+        # Packs added since startup belong to this course too, unless another course owns the id.
+        for pack_id in list(course.registry.packs):
+            owner = self.pack_course.setdefault(pack_id, course.id)
+            if owner != course.id:
+                log.error("catalog: course %s: pack %r is already part of course %r", course.id, pack_id, owner)
+                course.registry.packs.pop(pack_id)
         course.paths, errors = load_paths(course)
         for e in errors:
             log.error("catalog: %s", e)

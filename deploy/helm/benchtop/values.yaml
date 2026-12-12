@@ -373,6 +373,127 @@ courses:
       tolerations: []
       affinity: {}
 
+  kafka:
+    # -- Serve the Apache Kafka course and deploy its lab: a KRaft cluster (three controllers,
+    # three brokers), Kafka Connect, the schema registry, the order platform and the broker controller.
+    enabled: true
+    # -- Backends this course uses (`BENCHTOP_KAFKA_BACKENDS`). VictoriaMetrics scrapes the
+    # cluster exporter and the order platform.
+    backends: [victoriametrics]
+    # -- Lesson packs to load (`BENCHTOP_KAFKA_PACKS`). Empty loads every pack.
+    packs: []
+    # -- Seconds a run's topics, groups and user are kept after it ends (`BENCHTOP_KAFKA_KEEP_S`).
+    keepSeconds: 600
+    # -- SCRAM password of `User:admin`, the API's and the platform's superuser. Generated
+    # once and kept in a Secret when empty. The brokers are not exposed outside the namespace.
+    adminPassword: ""
+    image:
+      # -- Image registry for the brokers, controllers and Connect. Ignored when `global.imageRegistry` is set.
+      registry: docker.io
+      # -- Image repository.
+      repository: apache/kafka
+      # -- Image tag. The course is written for Kafka 4.3.
+      tag: 4.3.2
+      digest: ""
+      pullPolicy: IfNotPresent
+    # The brokers and KRaft controllers: one single-replica StatefulSet per node, so the
+    # broker controller can stop one broker at a time.
+    nodes:
+      # -- JVM heap per node (`KAFKA_HEAP_OPTS`).
+      heap: -Xmx384m -Xms128m
+      resources:
+        requests:
+          cpu: 200m
+          memory: 640Mi
+        limits:
+          cpu: "1"
+          memory: 900Mi
+      persistence:
+        # -- Store each node's log directory on a PersistentVolumeClaim. When false, an emptyDir is used.
+        enabled: true
+        # -- StorageClass. `""` uses the cluster default; `"-"` disables dynamic provisioning.
+        storageClass: ""
+        accessModes: [ReadWriteOnce]
+        # -- Volume size per node.
+        size: 4Gi
+      # -- Pod security context. No UID or fsGroup: OpenShift assigns both. On other clusters
+      # add `fsGroup: 1000` (the image's appuser) so the node can write its volume.
+      podSecurityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      podAnnotations: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+    # Kafka Connect (distributed, one worker) with the FileStream connectors.
+    connect:
+      heap: -Xmx384m
+      resources:
+        requests:
+          cpu: 100m
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 900Mi
+      podAnnotations: {}
+    # Files Connect's FileStream connectors read and write: shared by Connect, the API (which
+    # grades sink output) and the order platform (the warehouse file). Needs ReadWriteMany when
+    # they land on different nodes.
+    files:
+      # -- Use a PersistentVolumeClaim. When false, Connect, the API and the order platform must
+      # share a node (an emptyDir cannot be shared); keep it true on multi-node clusters.
+      persistence: true
+      storageClass: ""
+      accessModes: [ReadWriteMany]
+      size: 1Gi
+    # The schema registry: Apicurio Registry 3 with its Confluent-compatible API.
+    registry:
+      image:
+        registry: docker.io
+        repository: apicurio/apicurio-registry
+        tag: 3.4.0
+        pullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 100m
+          memory: 384Mi
+        limits:
+          cpu: "1"
+          memory: 700Mi
+      podAnnotations: {}
+    # The order platform: checkout, payments, notifications, ledger, dashboard, fulfilment,
+    # partner-api and the lab's trials, in one pod; the incidents' platform.
+    orders:
+      # -- Deploy the order platform.
+      enabled: true
+      resources:
+        requests:
+          cpu: 100m
+          memory: 384Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      extraEnv: []
+      podAnnotations: {}
+    # The broker controller: stops and starts brokers for the failure lessons (scales the
+    # broker StatefulSets).
+    controller:
+      resources:
+        requests:
+          cpu: 20m
+          memory: 96Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+    networkPolicy:
+      # -- Fence the lab: brokers, Connect and the registry accept traffic only from this release's pods.
+      enabled: true
+
 # ---------------------------------------------------------------------------
 # API: UI and API, the only component meant to be exposed
 # ---------------------------------------------------------------------------

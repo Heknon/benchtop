@@ -3,6 +3,7 @@
 {{- $otel := include "benchtop.otelOn" . }}
 {{- $rabbit := include "benchtop.rabbitOn" . }}
 {{- $s3 := include "benchtop.s3On" . }}
+{{- $kafka := include "benchtop.kafkaOn" . }}
 {{- $confDir := include "benchtop.apiCollectorConfDir" . }}
 {{- $configs := list }}
 {{- range splitList "," (include "benchtop.collectorConfigFiles" .) }}
@@ -322,6 +323,48 @@ spec:
               value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "docshare" "port" 8080) | quote }}
             {{- end }}
             {{- end }}
+            {{- /* ---------------------------------------------- Kafka course */}}
+            {{- if $kafka }}
+            {{- $k := $c.kafka }}
+            {{- $kboot := "kafka1:9092,kafka2:9092,kafka3:9092" }}
+            {{- $kregistry := printf "http://%s:8080/apis/ccompat/v7" (include "benchtop.componentName" (dict "ctx" $ "component" "kafka-registry")) }}
+            - name: BENCHTOP_KAFKA_BACKENDS
+              value: {{ join "," ($k.backends | default list) | quote }}
+            {{- with $k.packs }}
+            - name: BENCHTOP_KAFKA_PACKS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: BENCHTOP_KAFKA_BOOTSTRAP
+              value: {{ $kboot | quote }}
+            - name: BENCHTOP_KAFKA_RUNNER_BOOTSTRAP
+              value: {{ $kboot | quote }}
+            - name: BENCHTOP_KAFKA_RUNNER_SSL_BOOTSTRAP
+              value: "kafka1:9094,kafka2:9094,kafka3:9094"
+            - name: BENCHTOP_KAFKA_ADMIN_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ include "benchtop.kafkaSecretName" . }}, key: admin-password}}
+            - name: BENCHTOP_KAFKA_REGISTRY_URL
+              value: {{ $kregistry | quote }}
+            - name: BENCHTOP_KAFKA_RUNNER_REGISTRY_URL
+              value: {{ $kregistry | quote }}
+            - name: BENCHTOP_KAFKA_CONNECT_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "kafka-connect" "port" 18083) | quote }}
+            - name: BENCHTOP_KAFKA_CONNECT_FILES
+              value: /var/lib/benchtop/kafka-connect
+            - name: BENCHTOP_KAFKA_RUNNER_API
+              value: {{ include "benchtop.apiUrl" . | quote }}
+            - name: BENCHTOP_KAFKA_CA_FILE
+              value: {{ printf "%s/kafka/deploy/kafka/tls/ca.pem" .Values.image.coursesDir | quote }}
+            - name: BENCHTOP_KAFKA_CONTROLLER_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "kafka-controller" "port" 8003) | quote }}
+            - name: BENCHTOP_KAFKA_KEEP_S
+              value: {{ $k.keepSeconds | toString | quote }}
+            - name: BENCHTOP_KAFKA_GRAFANA_URL
+              value: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" .Values.backends.victoriametrics.grafana.publicUrl "host" "grafana" "port" 3000) | quote }}
+            {{- if $k.orders.enabled }}
+            - name: KAFKA_ORDERS_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "kafka-orders" "port" 8090) | quote }}
+            {{- end }}
+            {{- end }}
             {{- /* ---------------------------------------------- backends (shared) */}}
             {{- with include "benchtop.backendLabEnv" . }}{{- . | trim | nindent 12 }}{{- end }}
             {{- with $a.extraEnv }}
@@ -384,6 +427,11 @@ spec:
               mountPath: /etc/benchtop/terraform
               readOnly: true
             {{- end }}
+            {{- if $kafka }}
+            # Files the FileStream connectors write: the API reads sink output from here.
+            - name: kafka-files
+              mountPath: /var/lib/benchtop/kafka-connect
+            {{- end }}
             {{- if .Values.courses.extra.volume }}
             - name: team-courses
               mountPath: {{ .Values.courses.extra.mountPath }}
@@ -396,6 +444,15 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        {{- if $kafka }}
+        - name: kafka-files
+          {{- if $c.kafka.files.persistence }}
+          persistentVolumeClaim:
+            claimName: {{ include "benchtop.componentName" (dict "ctx" $ "component" "kafka-files") }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
         {{- with .Values.courses.extra.volume }}
         - name: team-courses
           {{- toYaml . | nindent 10 }}

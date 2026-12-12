@@ -9,7 +9,7 @@ description: >
   shipments into the warehouse. Topics: orders, order-updates, ledger-entries, shipments.
 
 settings:
-  orders: {env: ORDERS_URL, default: "http://orders:8090"}
+  orders: {env: KAFKA_ORDERS_URL, default: "http://kafka-orders:8090"}
   controller: {env: BENCHTOP_KAFKA_CONTROLLER_URL, default: "http://kafka-controller:8003"}
 
 services:

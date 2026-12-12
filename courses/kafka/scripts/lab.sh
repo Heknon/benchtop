@@ -67,7 +67,7 @@ kafka() {
 
 connect() {
   running connect && return 0
-  sed "s#@LAB@#$LAB#g; s#@KAFKA@#$KAFKA_HOME#g; s#@BOOT@#$BOOT#g" "$COURSE/deploy/connect/worker.properties" > "$LAB/connect.properties"
+  sed "s#@LAB@#$LAB#g; s#@KAFKA@#$KAFKA_HOME#g; s#@BOOT@#$BOOT#g; s#@HOST@#localhost#g" "$COURSE/deploy/connect/worker.properties" > "$LAB/connect.properties"
   KAFKA_HEAP_OPTS="-Xmx384m" LOG_DIR="$LAB/logs/connect" \
     nohup "$KAFKA_HOME/bin/connect-distributed.sh" "$LAB/connect.properties" >"$LAB/logs/connect.out" 2>&1 &
   echo $! > "$LAB/pids/connect"
@@ -96,7 +96,7 @@ vm() {
   if [ ! -x "$LAB/opt/victoria-metrics-prod" ]; then
     curl -sfL "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/$VM/victoria-metrics-linux-amd64-$VM.tar.gz" | tar xz -C "$LAB/opt"
   fi
-  sed "s#benchtop:8000#${BENCHTOP_API:-localhost:8000}#g; s#orders:8090#${ORDERS_HOST:-localhost:8090}#g" "$COURSE/deploy/victoriametrics/scrape.yaml" > "$LAB/scrape.yaml"
+  sed "s#benchtop:8000#${BENCHTOP_API:-localhost:8000}#g; s#kafka-orders:8090#${ORDERS_HOST:-localhost:8090}#g" "$COURSE/deploy/victoriametrics/scrape.yaml" > "$LAB/scrape.yaml"
   nohup "$LAB/opt/victoria-metrics-prod" -httpListenAddr=:18428 -storageDataPath="$LAB/data/vm" -retentionPeriod=2d \
     -search.latencyOffset=1s -promscrape.config="$LAB/scrape.yaml" >"$LAB/logs/vm.out" 2>&1 &
   echo $! > "$LAB/pids/vm"

@@ -58,3 +58,14 @@ scrape_configs:
     scrape_interval: 15s
     static_configs:
       - targets: [docshare:8080]
+  # Kafka course (courses/kafka/deploy/victoriametrics/scrape.yaml): the engine's cluster
+  # exporter (offsets, lag, members per scenario topic and group) and the order platform.
+  - job_name: kafka-cluster
+    scrape_interval: 5s
+    metrics_path: /api/kafka/metrics
+    static_configs:
+      - targets: [benchtop:8000]
+  - job_name: orders
+    scrape_interval: 5s
+    static_configs:
+      - targets: [kafka-orders:8090]

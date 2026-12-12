@@ -150,6 +150,12 @@ def setup() -> None:
                 raise
     Path(WAREHOUSE_FILE).parent.mkdir(parents=True, exist_ok=True)
     Path(WAREHOUSE_FILE).touch()
+    # Connect's sink appends here under its own UID (another pod on Kubernetes).
+    for p in (Path(WAREHOUSE_FILE).parent, Path(WAREHOUSE_FILE)):
+        try:
+            p.chmod(0o777 if p.is_dir() else 0o666)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------- services

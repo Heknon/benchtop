@@ -15,7 +15,7 @@ export BENCHTOP_KAFKA_RUNNER_API=http://127.0.0.1:8000
 export BENCHTOP_KAFKA_CA_FILE=$_C/deploy/kafka/tls/ca.pem
 export BENCHTOP_KAFKA_CONTROLLER_DRIVER=local
 export VICTORIAMETRICS_URL=http://localhost:18428 VICTORIAMETRICS_PUBLIC_URL=http://localhost:18428
-export ORDERS_URL=http://localhost:8090
+export KAFKA_ORDERS_URL=http://localhost:8090
 # The order platform (scenarios/orders/app.py) as the admin:
 export KAFKA_BOOTSTRAP=$BENCHTOP_KAFKA_BOOTSTRAP KAFKA_USERNAME=admin KAFKA_PASSWORD=admin-secret
 export ORDERS_REGISTRY_URL=$BENCHTOP_KAFKA_REGISTRY_URL ORDERS_CONNECT_URL=$BENCHTOP_KAFKA_CONNECT_URL

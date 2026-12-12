@@ -65,6 +65,27 @@ spec:
         - port: 5672
           protocol: TCP
     {{- end }}
+    {{- if include "benchtop.kafkaOn" . }}
+    # The Kafka course: the brokers' client ports (SASL, SASL_SSL) and the schema registry.
+    # Never the controllers' quorum port or Connect's REST API.
+    - to:
+        - podSelector:
+            matchLabels:
+              benchtop.dev/instance: {{ $instance | quote }}
+              benchtop.dev/role: kafka-broker
+      ports:
+        - port: 9092
+          protocol: TCP
+        - port: 9094
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "kafka-registry") | nindent 14 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- end }}
     {{- include "benchtop.dnsEgress" . | nindent 4 }}
     {{- with $np.extraEgress }}
     {{- toYaml . | nindent 4 }}
@@ -124,4 +145,47 @@ spec:
       benchtop.dev/instance: {{ $instance | quote }}
       benchtop.dev/net: isolated
   policyTypes: [Ingress, Egress]
+{{- end }}
+{{- if and (include "benchtop.kafkaOn" .) .Values.courses.kafka.networkPolicy.enabled }}
+---
+# Kafka brokers, Connect and the registry: only this release's pods may connect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka" "name" (printf "%s-kafka-lab" (include "benchtop.fullname" .))) | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      benchtop.dev/instance: {{ $instance | quote }}
+    matchExpressions:
+      - {key: benchtop.dev/role, operator: In, values: [kafka-broker, kafka-connect, kafka-registry]}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+---
+# The KRaft controllers' quorum port is PLAINTEXT and treats its peers as superusers:
+# only the Kafka nodes themselves may reach it, never the runner.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "kafka" "name" (printf "%s-kafka-quorum" (include "benchtop.fullname" .))) | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      benchtop.dev/instance: {{ $instance | quote }}
+      benchtop.dev/role: kafka-quorum
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              benchtop.dev/instance: {{ $instance | quote }}
+            matchExpressions:
+              - {key: benchtop.dev/role, operator: In, values: [kafka-broker, kafka-quorum]}
+      ports:
+        - port: 9093
+          protocol: TCP
 {{- end }}
