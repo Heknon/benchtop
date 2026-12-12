@@ -9,7 +9,7 @@ description: >
   seven incidents on a ticketing site. Grading reads what Redis holds and every command
   your program sent.
 engine: redis
-status: beta
+status: live
 order: 50
 icon: database
 color: "#dc382d"

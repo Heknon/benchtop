@@ -15,7 +15,7 @@
 | Lessons | `python3 scripts/test_lessons.py` | 60/60 gradable lessons pass (52 code, 1 config, 7 quiz) in 428 s; 53/53 starters fail at least one check; 7/7 quiz keys accepted and a wrong option rejected |
 | Mistakes | `python3 scripts/test_mistakes.py` | 207 cases in 893 s: 154/154 mistakes fail with a message that names them, 53/53 alternatives pass; every code and config lesson has 2–4 mistakes and one alternative |
 | Quiz facts | quiz keys in `test_lessons.py`; facts measured in `docs/evidence/*.py` (output in `*.out`) and cited per lesson | 7/7 keys accepted; every lesson's sources resolve (`check_sources.py`) |
-| Incidents | `python3 scripts/test_incidents.py` | INCIDENTS_SUMMARY |
+| Incidents | `python3 scripts/test_incidents.py` | 7 PASS, 0 failing (about 85 min, against live gigtix and VictoriaMetrics) |
 | Experiments | none | the course has no experiment lessons |
 | Multi-user | `PARALLEL=2 scripts/test_lessons.py redis-foundations redis-scale/failover redis-multisite/active-locks`; a second account reading the first's run | 22/22 runs graded correctly with two learners at once (56 s); the other account gets 404 for the run and its event stream |
 | Platform tests | `cd server && python3 -m pytest -q tests` | 140 passed (15 new in `tests/test_redis_engine.py`: matching, counts, command filters and their messages, round trips, events, report and output checks, tap argument masking, console refusals and both XPENDING forms against a real redis-server) |
@@ -100,7 +100,19 @@ Solution and starter, from the final full run (`test_lessons.py`, 428 s).
 
 ## Incidents
 
-INCIDENTS_TABLE
+Each incident was played through the platform: Start; the evidence query graded before the fault (must fail); the observed fault time answered (the time Start was pressed must be rejected); every multiple-choice key accepted and every distractor rejected; the known-good evidence query accepted from live VictoriaMetrics data; each wrong-method query rejected; then Stop, which resets gigtix.
+
+| Incident | Fault after Start | Evidence accepted after fault | Pre-fault evidence, Start time, distractors, wrong queries | Result |
+|---|---|---|---|---|
+| lost-bookings | 183 s | 120 s | all rejected | PASS |
+| stampede | 173 s | 170 s | all rejected | PASS |
+| logged-out | 353 s | 240 s | all rejected | PASS |
+| double-booked | 362 s | 120 s | all rejected | PASS |
+| stuck-orders | 296 s | 200 s | all rejected | PASS |
+| latency-spikes | 176 s | 150 s | all rejected | PASS |
+| double-charged | 330 s | 120 s | all rejected | PASS |
+
+The runner waits for the previous fault to leave each incident's query window before starting the next, so one incident's fault never counts as another's evidence. An earlier run (before `reset_loadgen`) also passed 7/7.
 
 ## Failures found and fixed
 
