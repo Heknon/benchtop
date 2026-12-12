@@ -105,7 +105,9 @@ services:
       BENCHTOP_LDAP_GROUP_BASE: ${BENCHTOP_LDAP_GROUP_BASE:-}
       BENCHTOP_LDAP_ADMIN_GROUP: ${BENCHTOP_LDAP_ADMIN_GROUP:-}
       BENCHTOP_LDAP_REQUIRED_GROUP: ${BENCHTOP_LDAP_REQUIRED_GROUP:-}
-      BENCHTOP_RELOAD: "true"
+      # Re-read lessons on each request so edits show up live. Set it to false in .env
+      # where ./courses is slow to read (Docker or Podman on Windows and macOS).
+      BENCHTOP_RELOAD: ${BENCHTOP_RELOAD:-true}
       # OpenTelemetry course
       BENCHTOP_OBSERVABILITY_BACKENDS: ${BENCHTOP_OBSERVABILITY_BACKENDS:-victoriametrics}
       BENCHTOP_OTEL_OTLP_ENDPOINT: http://collector:4318

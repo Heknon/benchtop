@@ -51,6 +51,7 @@ from typing import Any
 import yaml
 
 from .plugins import Lesson, LessonPack, Registry
+from .reloading import load_yaml
 
 log = logging.getLogger("benchtop.catalog")
 
@@ -334,7 +335,7 @@ def _course_list(manifest: dict, key: str, env_name: str) -> list[str]:
 
 
 def load_course(path: Path) -> Course:
-    manifest = yaml.safe_load((path / "course.yaml").read_text()) or {}
+    manifest = load_yaml((path / "course.yaml").read_text()) or {}
     cid = manifest.get("id", path.name)
     if not ID.match(cid):
         raise ValueError(f"course id {cid!r} must be lowercase letters, digits and dashes")
@@ -359,7 +360,7 @@ def load_paths(course: Course) -> tuple[list[LearningPath], list[str]]:
     if not f.exists():
         return [], []
     try:
-        doc = yaml.safe_load(f.read_text())
+        doc = load_yaml(f.read_text())
     except yaml.YAMLError as e:
         return [], [f"{course.id}/paths.yaml: not valid YAML: {e}"]
     return parse_paths(doc, course.registry, course.id)

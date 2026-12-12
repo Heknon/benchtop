@@ -124,7 +124,7 @@ podman image exists "$base" || podman pull -q "$base" >/dev/null
 for t in 1.0 1.1 2.0; do
   if ! podman image exists "localhost/kestrel/web:$t" ||
      [ "$(podman image inspect -f '{{index .Labels "lab.kestrel.version"}}' "localhost/kestrel/web:$t")" != "$t" ]; then
-    d=$(mktemp -d /root/lab/web.XXXX)
+    d=$(mktemp -d /tmp/kestrel-web.XXXX)
     printf '<h1>Kestrel web %s</h1>\n' "$t" > "$d/index.html"
     echo ok > "$d/healthz"
     printf 'FROM %s\nLABEL lab.kestrel.version=%s\nCOPY index.html healthz /var/www/html/\n' "$base" "$t" > "$d/Containerfile"
