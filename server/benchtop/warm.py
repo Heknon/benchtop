@@ -112,6 +112,14 @@ def run_child(req: dict, fds: list[int]) -> None:
     os.chdir(req["cwd"])
     os.environ.clear()
     os.environ.update(req["env"])
+    if req["env"].get("MALLOC_ARENA_MAX", "").isdigit():
+        # glibc read its tunables when the warm process started; apply the run's cap now
+        try:
+            import ctypes
+
+            ctypes.CDLL(None).mallopt(-8, int(req["env"]["MALLOC_ARENA_MAX"]))  # M_ARENA_MAX
+        except Exception:
+            pass
     main = os.path.join(req["cwd"], "main.py")
     sys.argv = [main]
     sys.path[0] = req["cwd"]

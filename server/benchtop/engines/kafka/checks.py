@@ -350,6 +350,12 @@ async def topic(c: dict, run, ctx: dict) -> dict:
         for k, v in c["config"].items():
             if not _match(cfg.get(k), v):
                 return result(c, FAIL, f"`{run.short(name)}` has `{k}={cfg.get(k)}`." + hint(c))
+        if c.get("set_on_topic"):
+            src = await lc.admin.topic_config_sources(name)
+            unset = [k for k in c["config"] if src.get(k) != "DYNAMIC_TOPIC_CONFIG"]
+            if unset:
+                return result(c, FAIL, f"`{run.short(name)}` takes `{unset[0]}={cfg.get(unset[0])}` from the broker's default, "
+                              "not from a setting on the topic: another cluster would give it another value." + hint(c))
     return result(c, PASS, c.get("pass") or f"`{run.short(name)}` has {d['partitions']} partition(s), replication factor {d['replication_factor']}, and the asked configuration.")
 
 

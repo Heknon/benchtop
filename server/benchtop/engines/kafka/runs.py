@@ -104,8 +104,36 @@ class Lifecycle:
             out.append(rec)
         for r in out:
             r["key"] = encode(r.get("key"))
-            r["value"] = encode(r.get("value"))
+            if spec.get("format") != "registry":  # registry values are framed in setup, once the schema has an id
+                r["value"] = encode(r.get("value"))
         return out
+
+    async def registry_frame(self, run: Run, topic: str, seed: dict, lesson: Lesson, recs: list[dict]) -> list[dict]:
+        """``format: registry``: register the seed's Avro schema under ``<topic>-value`` and
+        write each value in the Confluent wire format (magic 0, schema id, Avro body)."""
+        import io
+        import struct
+
+        import fastavro
+
+        f = lesson.files.get(seed.get("schema", ""))
+        if not f or not self.s.registry_url:
+            raise RuntimeError(f"seed of {topic}: format registry needs `schema:` naming a support file, and a registry")
+        text = f["content"]
+        r = await self.http.post(f"{self.s.registry_url}/subjects/{run.topic(topic)}-value/versions",
+                                 json={"schema": text}, headers={"content-type": "application/vnd.schemaregistry.v1+json"}, timeout=10)
+        r.raise_for_status()
+        sid = r.json()["id"]
+        parsed = fastavro.parse_schema(json.loads(text))
+        for rec in recs:
+            v = rec.get("value")
+            if isinstance(v, (str, bytes)):
+                v = json.loads(v)
+            buf = io.BytesIO()
+            buf.write(struct.pack(">bI", 0, sid))
+            fastavro.schemaless_writer(buf, parsed, v)
+            rec["value"] = buf.getvalue()
+        return recs
 
     async def setup(self, run: Run, lesson: Lesson) -> None:
         spec = lesson.meta.get("kafka") or {}
@@ -125,6 +153,8 @@ class Lifecycle:
                 recs = self.seed_records(seed | {"name": t["name"]}, run, lesson)
                 if not recs:
                     continue
+                if seed.get("format") == "registry":
+                    recs = await self.registry_frame(run, t["name"], seed, lesson, recs)
                 txn = seed.get("transaction")  # commit | abort | open
                 if txn:
                     await self.txn_produce(run, t["name"], recs, txn)
@@ -186,6 +216,9 @@ class Lifecycle:
             "KAFKA_PASSWORD": run.password,
             "KAFKA_PREFIX": run.prefix,
             "RUN_ID": run.id,
+            # librdkafka starts a thread per broker; glibc gives each its own 64 MB malloc arena,
+            # which under the runner's address-space limit fails with "Unable to create broker thread"
+            "MALLOC_ARENA_MAX": "2",
         }
         for name, real in run.topics.items():
             e["TOPIC_" + re.sub(r"\W", "_", name).upper()] = real

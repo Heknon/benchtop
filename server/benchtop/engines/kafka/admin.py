@@ -144,6 +144,14 @@ class Ops:
         cfg = self.admin.describe_configs([res])[res].result(15)
         return {k: v.value for k, v in cfg.items()}
 
+    def _topic_config_sources(self, name: str) -> dict[str, str]:
+        """Where each value comes from: DYNAMIC_TOPIC_CONFIG when set on the topic itself."""
+        res = ConfigResource(ConfigResource.Type.TOPIC, name)
+        cfg = self.admin.describe_configs([res])[res].result(15)
+        from confluent_kafka.admin import ConfigSource
+
+        return {k: ConfigSource(v.source).name if isinstance(v.source, int) else v.source.name for k, v in cfg.items()}
+
 
     def _describe_topic(self, name: str) -> dict:
         d = self.admin.describe_topics(TopicCollection([name]))[name].result(15)
