@@ -688,6 +688,8 @@ class Sandbox:
             n = self.node(name)
             c = n.client(timeout=float(args.get("seconds", 1)) + 5)
             asyncio.create_task(self._fire_and_close(c, "DEBUG", "SLEEP", str(args.get("seconds", 1))))
+        elif op == "hold":
+            self.node(name).front.add_hold(str(args["cmd"]), float(args.get("ms", 1000)), int(args.get("count", 1)))
         elif op == "cut":
             self.node(name).front.set_cut(True)
         elif op == "isolate":
@@ -705,6 +707,7 @@ class Sandbox:
                     n.front.set_cut(False)
                     n.front.set_isolated(False)
                     n.front.delay_ms = 0
+                    n.front.holds.clear()
         elif op == "failover":
             await self._failover(args)
         elif op == "migrate_begin":

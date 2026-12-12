@@ -16,7 +16,11 @@ exactly how a split brain happens.
 Faults (all reversible): ``delay_ms`` on client traffic, ``internal_delay_ms``
 on internal traffic (replication lag, a slow WAN), ``isolated`` (internal
 connections dropped and refused), ``cut`` (every connection dropped and
-refused: the node is unreachable).
+refused: the node is unreachable), and ``hold`` rules: the next N commands
+matching a name are forwarded and executed, but their replies (and everything
+after them on that connection) are held back for a while. That is what a
+client sees when a server stalls right after executing a write, and it lets an
+experiment hit "the moment of the INCR" instead of a wall-clock guess.
 """
 
 from __future__ import annotations
@@ -69,6 +73,7 @@ class Conn:
     # with AUTH and PING too, before the command that gives them away.
     prelude: list = field(default_factory=list)
     decided: bool = False
+    hold_until: float = 0.0
 
 
 class Front:
@@ -83,6 +88,7 @@ class Front:
         self.internal_delay_ms = 0.0
         self.isolated = False
         self.cut = False
+        self.holds: list[dict] = []  # {"cmd": "INCRBY", "ms": 600, "left": 1}
 
     async def start(self) -> None:
         self.server = await asyncio.start_server(self._accept, self.bind, self.port, reuse_address=True)
@@ -111,6 +117,9 @@ class Front:
             for c in list(self.conns.values()):
                 if c.internal:
                     self._drop(c)
+
+    def add_hold(self, cmd: str, ms: float, count: int = 1) -> None:
+        self.holds.append({"cmd": cmd.upper(), "ms": float(ms), "left": int(count)})
 
     def _drop(self, c: Conn) -> None:
         for w in c.writers:
@@ -251,7 +260,7 @@ class Front:
                 buf = buf[pos:]
                 if len(buf) > 8 * 1024 * 1024:
                     buf, parse = b"", False
-            await queue.put((time.monotonic() + self._delay(c), data))
+            await queue.put((max(time.monotonic() + self._delay(c), c.hold_until), data))
 
     # ---- recording
     def _command(self, c: Conn, argv: list) -> None:
@@ -289,6 +298,12 @@ class Front:
             n = max(1, len(argv) - 1)
             rec["_expect"] = n
             c.subscribed = name in ("SUBSCRIBE", "PSUBSCRIBE", "SSUBSCRIBE") or c.subscribed
+        for h in self.holds:
+            if h["left"] > 0 and h["cmd"] in (full, name):
+                h["left"] -= 1
+                c.hold_until = time.monotonic() + h["ms"] / 1000.0
+                rec["held_ms"] = h["ms"]
+                break
         c.pending.append(rec)
 
     def _reply(self, c: Conn, val) -> None:
