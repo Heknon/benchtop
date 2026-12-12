@@ -65,7 +65,7 @@ injects. Engine: `server/benchtop/engines/s3/`.
 - **Components:** `docshare`, one process (`scenarios/docshare/app.py`) running five services
   with an RGW user each, all through the request tap: `uploads` (stores documents, 1 in 60 of
   them 6 MiB and uploaded in 5 MiB parts, rewrites each tenant's index in the `state` bucket), `thumbnailer` (reads new
-  documents, writes previews), `reports` (lists each tenant's prefix every 30 s and totals it),
+  documents, writes previews; a 403 or 503 is retried later while the document is still tracked), `reports` (lists each tenant's prefix every 30 s and totals it),
   `links` (presigns and fetches downloads of random older documents; it has `s3:ListBucket`, so
   a missing document answers 404, not 403) and `retention` (owns the buckets, applies the
   platform's lifecycle and bucket settings, deletes documents older than 20 minutes). Buckets:
@@ -78,7 +78,9 @@ injects. Engine: `server/benchtop/engines/s3/`.
 - **Reset:** `POST /svc/<service>/_chaos {"reset": true}` for every service. The retention
   service re-applies the healthy lifecycle (`expire-scratch` on `tmp/` only), the healthy bucket
   policy, versioning off on `docshare-state` (and deletes its noncurrent versions), aborts open
-  uploads and tops up the archive; uploads re-enables retries and the baseline 3% slowdown;
+  uploads, tops up the archive and stops tracking documents a fault deleted (otherwise `links`
+  keeps fetching them, 404, and the thumbnailer keeps retrying them, 403, for up to 20 minutes);
+  uploads re-enables retries and the baseline 3% slowdown;
   reports restores its prefix.
   Each step reads back the configuration and reports `ok: false` with the step that failed.
 

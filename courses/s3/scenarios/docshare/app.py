@@ -227,6 +227,28 @@ def purge_noncurrent(owner) -> None:
             kw["VersionIdMarker"] = r["NextVersionIdMarker"]
 
 
+def forget_missing(owner) -> int:
+    """Stop tracking documents a fault deleted, so links doesn't keep fetching them after a reset."""
+    with S.lock:
+        tracked = list(S.docs)
+    present: set[str] = set()
+    for prefix in {k.rsplit("/", 1)[0] + "/" for k in tracked}:
+        kw = {"Bucket": DOCS, "Prefix": prefix}
+        while True:
+            r = owner.list_objects_v2(**kw)
+            present.update(o["Key"] for o in r.get("Contents", []))
+            if not r.get("IsTruncated"):
+                break
+            kw["ContinuationToken"] = r["NextContinuationToken"]
+    gone = [k for k in tracked if k not in present]
+    with S.lock:
+        for k in gone:
+            S.docs.pop(k, None)
+        for t, idx in S.tenant_index.items():
+            S.tenant_index[t] = collections.deque((k for k in idx if k in S.docs), maxlen=idx.maxlen)
+    return len(gone)
+
+
 def abort_open_uploads(owner) -> int:
     n = 0
     for u in owner.list_multipart_uploads(Bucket=DOCS).get("Uploads", []):
@@ -389,7 +411,9 @@ class Thumbnailer:
             except ClientError as e:
                 S.fail("thumbnailer", "thumbnail", e)
                 code = e.response.get("Error", {}).get("Code")
-                if code in ("AccessDenied", "SlowDown", "ServiceUnavailable") and S.thumbs.qsize() < 15000:
+                # A deleted document also answers AccessDenied (no ListBucket), so retry only
+                # documents still tracked: retention and a reset forget the deleted ones.
+                if code in ("AccessDenied", "SlowDown", "ServiceUnavailable") and key in S.docs and S.thumbs.qsize() < 15000:
                     S.thumbs.put(key)  # try again later: the preview is still owed
                     time.sleep(0.2)
             except Exception as e:
@@ -542,6 +566,10 @@ def chaos(svc: str, body: dict) -> dict:
             S.chaos[svc]["rate"] = rate  # traffic is the load generator's, not a fault
         if svc == "retention":
             apply_retention(owner, steps)
+            try:
+                steps.append({"step": "forget deleted documents", "ok": True, "forgotten": forget_missing(owner)})
+            except Exception as e:
+                steps.append({"step": "forget deleted documents", "ok": False, "error": str(e)[:200]})
             try:
                 steps.append({"step": "archive", "ok": True, "added": seed_archive(owner)})
             except Exception as e:

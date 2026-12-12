@@ -66,7 +66,7 @@ quiz:
     prompt: Write a query that shows, per bucket, how many stored versions are not current objects.
     must_include: [s3_bucket_versions, s3_bucket_objects]
     expect:
-      value: {gte: 100}
+      value: {gte: 100, lte: 100000}
       top: {bucket: docshare-state}
     hint: "`s3_bucket_versions` counts every stored version; `s3_bucket_objects` counts current ones. Both have a `bucket` label."
     placeholder: s3_bucket_versions - ...

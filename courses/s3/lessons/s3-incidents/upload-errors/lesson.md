@@ -66,12 +66,15 @@ quiz:
     must_include: [s3tap_requests_total, "503"]
     must_match:
     - {pattern: "rate\\(|increase\\(", message: "`s3tap_requests_total` is a counter that only goes up; take a `rate` over a window to see requests per second."}
+    mistakes:
+    - pattern: 'increase\s*\('
+      message: "`increase()` counts 503s over the whole window. The question asks for responses per second: use `rate()`."
     expect:
-      value: {gt: 0}
+      value: {gte: 0.9}
       top: {service: uploads}
     hint: "Filter `s3tap_requests_total` on `code`, take a `rate` and sum it by service."
     placeholder: sum by (service) (rate(s3tap_requests_total{...}[1m]))
-    explanation: The gateway sheds `uploads` requests with 503s, and nothing tries them again.
+    explanation: A busy store always sheds a few requests with 503 and a retrying client absorbs them. Here `uploads` gets several times its usual share, and nothing tries them again.
 sources:
 - "scenarios/docshare/app.py"
 - "metric:s3tap_requests_total"

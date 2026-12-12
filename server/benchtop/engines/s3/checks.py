@@ -75,6 +75,12 @@ def _count(n: int, spec: Any, default_min: int = 1) -> tuple[bool, str]:
     return True, ""
 
 
+
+# The shared runtime grades quiz queries with the engine's checks module and calls these names.
+_value_matches = _match
+_count_ok = _count
+
+
 def _bound(spec: Any) -> str:
     if isinstance(spec, dict):
         words = {"gt": "more than", "gte": "at least", "lt": "less than", "lte": "at most", "eq": "exactly", "min": "at least", "max": "at most"}
