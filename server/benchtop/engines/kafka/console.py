@@ -118,7 +118,8 @@ async def run_line(line: str, s, http: httpx.AsyncClient) -> dict:
             return {"ok": False, "output": "Reading with a group would commit offsets; use --partition and --offset (or --from-beginning) instead."}
     cmd = [str(Path(s.kafka_home) / "bin" / tool), *args]
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "KAFKA_HEAP_OPTS": "-Xmx256m", "JAVA_HOME": os.environ.get("JAVA_HOME", ""),
-           "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={s.kafka_home}/config/tools-log4j2.yaml", "JAVA_TOOL_OPTIONS": "-XX:+UseSerialGC -XX:TieredStopAtLevel=1"}
+           "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={s.kafka_home}/config/tools-log4j2.yaml", # replace kafka-run-class.sh's G1 default, not add a second collector
+           "KAFKA_JVM_PERFORMANCE_OPTS": "-server -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Djava.awt.headless=true"}
     try:
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env={k: v for k, v in env.items() if v})
         try:
