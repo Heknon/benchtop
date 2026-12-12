@@ -23,6 +23,8 @@ pika==1.5.1
 boto3==1.44.23
 botocore==1.44.23
 prometheus-client==0.23.1
+# Redis course: the client learners write against; the engine, the lab and the gigtix scenario use it too.
+redis[circuit-breaker]==8.2.0
 # The RabbitMQ controller: Docker for local compose, Kubernetes on OpenShift.
 docker==7.1.0
 kubernetes==37.0.3

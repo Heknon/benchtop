@@ -1,0 +1,19 @@
+EXEC results with one failing command: [4, 'ResponseError', True]
+stock after EXEC (DECR applied despite the error): 4
+sold after EXEC: 1
+queue-time error: Command # 1 (SET a) of pipeline caused error: wrong number of arguments for 'set
+b after a transaction with a queue-time error: None
+WATCH: EXEC after another client changed the key: WatchError (transaction not applied)
+seats after aborted transaction: 9
+EVALSHA take 3 of 9: 6
+EVALSHA after SCRIPT FLUSH: No matching script. Please use EVAL.
+register_script after flush (falls back to EVAL): 3
+other client during a 3 s script, after the 1 s threshold: BUSY Redis is busy running a script. You can only call SCRIPT KILL or 
+other client's answer came in ms: 24
+FCALL take after SCRIPT FLUSH: 2
+A acquires: True
+B acquires after A's lock expired: True
+A releases with redis-py Lock: LockNotOwnedError
+lock still held by B: True
+naive DEL removed another holder's lock: True
+fencing tokens: [1, 2, 3]
