@@ -38,6 +38,7 @@ checks:
   cmd: SET
   args: [owner, null, "~(?i)^nx$"]
   count: {min: 1}
+  fail: "Your program never sent `SET owner <value> NX`: a plain SET, or EXISTS followed by SET, is not an atomic claim."
   hint: "`r.set('owner', 'you', nx=True)` sends `SET owner you NX`."
 - id: nx-kept
   type: value

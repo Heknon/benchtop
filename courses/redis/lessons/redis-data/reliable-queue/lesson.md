@@ -31,7 +31,9 @@ checks:
   type: commands
   title: Jobs were taken with an atomic move
   cmd: [LMOVE, BLMOVE, RPOPLPUSH, BRPOPLPUSH]
+  args: [jobs]
   count: {min: 1}
+  fail: "Jobs were never taken off `jobs` with an atomic move (LMOVE jobs ...): a pop followed by a push leaves a moment when the job exists only in the worker's memory."
   hint: A pop removes the job from Redis before the work is done; the only copy is then in the worker's memory.
 - id: exit
   type: exit

@@ -35,6 +35,14 @@ checks:
   key: "gig:3"
   json_path: "$.seats"
   equals: "[0]"
+- id: in-place
+  type: commands
+  title: "Gig 3's seats were changed inside the document, not by rewriting it"
+  cmd: JSON.SET
+  args: ["gig:3", "~^(\\$|\\.)$"]
+  count: {max: 1}
+  fail: "Your program wrote the whole `gig:3` document again to sell its seats: a read-modify-write that races with every other sale."
+  hint: "`r.json().numincrby('gig:3', '$.seats', -12)` changes the one number inside the document, atomically."
 - id: index
   type: commands
   title: "The program created the index"

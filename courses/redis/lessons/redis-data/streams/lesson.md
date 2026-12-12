@@ -27,6 +27,7 @@ checks:
   cmd: XADD
   args: "(?i)^orders (MAXLEN|MINID) "
   count: {min: 1500}
+  fail: "Not every XADD to `orders` carried its own MAXLEN or MINID cap."
   hint: "XADD can trim in the same command: a separate XTRIM now and then lets the stream overshoot in between."
 - id: xread
   type: commands

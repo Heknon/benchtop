@@ -46,11 +46,12 @@ checks:
 - id: reserve
   type: commands
   title: The filter was sized for 1% false positives
-  cmd: BF.RESERVE
-  args: ["codes:issued", "~^0?\\.01$"]
+  cmd: [BF.RESERVE, BF.INSERT]
+  args: "(?i)^codes:issued (0?\\.01( |$)|.*\\bERROR 0?\\.01( |$))"
   err: none
-  count: 1
-  hint: "BF.ADD on a missing key creates a filter with default settings; BF.RESERVE chooses the error rate and capacity."
+  count: {min: 1}
+  fail: "`codes:issued` was never created with an error rate of 0.01: no successful `BF.RESERVE codes:issued 0.01 ...` (or `BF.INSERT ... ERROR 0.01`)."
+  hint: "BF.ADD on a missing key creates a filter with default settings; BF.RESERVE (or BF.INSERT with ERROR) chooses the error rate and capacity."
 - id: no-false-negatives
   type: report
   title: Every issued code is recognised
