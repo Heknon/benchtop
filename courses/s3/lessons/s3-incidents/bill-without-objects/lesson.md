@@ -35,9 +35,9 @@ quiz:
   - id: cause
     prompt: Where are the extra bytes?
     options:
-    - {id: parts, label: In parts of multipart uploads that were started and never completed or aborted}
-    - {id: previews, label: In previews under `previews/`, which got larger}
-    - {id: versions, label: In noncurrent versions of overwritten documents}
+    - {id: parts, label: "In parts of multipart uploads that were started and never completed or aborted"}
+    - {id: previews, label: "In previews under `previews/`, which got larger"}
+    - {id: versions, label: "In noncurrent versions of overwritten documents"}
     - {id: tmp, label: "In `tmp/` manifests that lifecycle no longer expires"}
     answer: parts
     explanation: >-

@@ -743,12 +743,14 @@ async def _probe_sse_kms(lc, run) -> bool:
 
 
 async def _probe_bucket_logging(lc, run) -> bool:
+    # GET answers 200 with an empty configuration even where logging isn't implemented
+    # (RGW 19.2), so try to turn logging off: PUT answers 405/501 where it isn't supported.
     s3 = lc.s3(run)
     try:
-        await blocking(s3.get_bucket_logging, Bucket=bucket_of({}, run))
+        await blocking(s3.put_bucket_logging, Bucket=bucket_of({}, run), BucketLoggingStatus={})
         return True
-    except ClientError:
-        return False
+    except ClientError as e:
+        return e.response.get("ResponseMetadata", {}).get("HTTPStatusCode") not in (405, 501) and e.response["Error"].get("Code") not in ("NotImplemented", "MethodNotAllowed")
 
 
 async def _probe_object_lock(lc, run) -> bool:

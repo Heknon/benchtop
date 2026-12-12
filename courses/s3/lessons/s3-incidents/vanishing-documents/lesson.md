@@ -36,8 +36,8 @@ quiz:
     options:
     - {id: lifecycle, label: "A lifecycle rule on `docshare-docs` whose filter matches every key"}
     - {id: retention, label: "The retention job's 20-minute delete loop, which started deleting too early"}
-    - {id: expiry, label: The presigned URLs expire sooner, so the documents look missing}
-    - {id: thumbnailer, label: The thumbnailer overwrites documents with their previews}
+    - {id: expiry, label: "The presigned URLs expire sooner, so the documents look missing"}
+    - {id: thumbnailer, label: "The thumbnailer overwrites documents with their previews"}
     answer: lifecycle
     explanation: >-
       The rule `expire-scratch` was meant for `tmp/` manifests. Its filter now

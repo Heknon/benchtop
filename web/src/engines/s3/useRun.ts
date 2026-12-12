@@ -62,7 +62,8 @@ export function useRun(lessonId: string) {
     on("output", (line) => setOutput((o) => [...o, line]));
     on("requests", (r) => setRequests(r));
     on("store", (s) => setStore(s ?? {}));
-    on("status", (s: RunSummary) => { setRun(s); if (s.status === "done" || s.status === "error") done(); });
+    // The server sends the final requests and buckets after the run is done, then `end`: close on `end` only.
+    on("status", (s: RunSummary) => setRun(s));
     source.addEventListener("end", done);
     source.onerror = () => { if (source.readyState === EventSource.CLOSED) done(); };
   }, [lessonId]);

@@ -35,9 +35,9 @@ quiz:
     prompt: What makes the reports slower?
     options:
     - {id: prefix, label: "The report lists without the tenant's prefix, so each tenant's pass pages through every key in the bucket"}
-    - {id: store, label: Each listing request got slower because the gateway is overloaded}
-    - {id: growth, label: The bucket grew tenfold this week}
-    - {id: throttle, label: The gateway throttles `reports` with 503 SlowDown}
+    - {id: store, label: "Each listing request got slower because the gateway is overloaded"}
+    - {id: growth, label: "The bucket grew tenfold this week"}
+    - {id: throttle, label: "The gateway throttles `reports` with 503 SlowDown"}
     answer: prefix
     explanation: >-
       With `Prefix=docs/<tenant>/` one page covers a tenant. Without it the
@@ -49,8 +49,8 @@ quiz:
     options:
     - {id: sorted, label: "Keys are kept sorted in the bucket index, so a prefix listing seeks to the first matching key and stops after the last one"}
     - {id: folders, label: "The store keeps a folder per tenant and a prefix listing opens only that folder"}
-    - {id: cache, label: The gateway caches listings per prefix}
-    - {id: parallel, label: Prefix listings run in parallel on several index shards and finish sooner}
+    - {id: cache, label: "The gateway caches listings per prefix"}
+    - {id: parallel, label: "Prefix listings run in parallel on several index shards and finish sooner"}
     answer: sorted
     explanation: >-
       There are no folders. The index is a sorted map of keys, so a listing

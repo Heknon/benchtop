@@ -90,6 +90,22 @@ A run's user owns only its own buckets. The tap forwards every request (requests
 The incidents' console runs as docshare's auditor, who can read the scenario's buckets
 and configuration and change nothing.
 
+## Multi-user and deployment
+
+| Requirement | How the S3 course meets it |
+|---|---|
+| Per-user isolation | each run gets its own RGW user (or IAM account) and buckets `run-<id>-<name>`; the keys handed to learner code own only those buckets |
+| Shared scenario | one docshare per deployment; lesson and incident faults go through the platform's scenario API, expire after `BENCHTOP_FAULT_TTL`, and reset re-applies the healthy configuration with read-back |
+| Arbitrary UID | docshare runs from the Benchtop image like the other scenarios; `s3store` runs the upstream Ceph image as root with every capability dropped (see `docs/openshift.md` for the SCC note) |
+| Routes | learners open Grafana and Explore through the existing Grafana route (`BENCHTOP_S3_GRAFANA_URL`); the store and the tap are in-cluster only |
+| NetworkPolicies | the runner may reach the API's port 8000 and the tap on 7481, never the store; the store is reached by the API and docshare |
+| Auth | the platform's (LDAP or local accounts); scenario control can be limited to admins |
+| Secrets | the gateway's admin keys and docshare's service secret are generated once into the `<release>-s3` Secret; nothing is baked into the image |
+| Controller RBAC | not needed: no node-level faults. Faults are docshare settings and tap-injected 503s, applied by the API |
+
+Deployed by `compose.yaml` (`s3store`, `docshare`) and the Helm chart (`templates/s3.yaml`,
+`courses.s3.*` values).
+
 ## Smoke lesson
 
 `s3-basics/first-object`: the starter stores nothing, so it fails "the object is

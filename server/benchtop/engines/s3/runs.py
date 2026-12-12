@@ -276,6 +276,9 @@ class Lifecycle:
             "AWS_EC2_METADATA_DISABLED": "true",
             "BUCKET_PREFIX": run.prefix,
             "PYTHONUNBUFFERED": "1",
+            # The runner's memory limit counts address space; glibc reserves an arena per
+            # thread, so without this a program can't start more than about 12 threads.
+            "MALLOC_ARENA_MAX": "2",
         }
         names = [b["name"] for b in (spec.get("buckets") if spec.get("buckets") is not None else [{"name": "data"}])]
         for i, name in enumerate(names):

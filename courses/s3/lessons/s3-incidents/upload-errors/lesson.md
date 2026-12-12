@@ -35,9 +35,9 @@ quiz:
     prompt: Why do the uploads fail?
     options:
     - {id: noretry, label: "The gateway answers some requests with 503 SlowDown, and the upgraded `uploads` client no longer retries them"}
-    - {id: network, label: The network drops connections under load and the uploads time out}
-    - {id: quota, label: The bucket hit its quota, so some writes are refused until space frees up}
-    - {id: bug, label: The new library corrupts the request signature when many requests run at once}
+    - {id: network, label: "The network drops connections under load and the uploads time out"}
+    - {id: quota, label: "The bucket hit its quota, so some writes are refused until space frees up"}
+    - {id: bug, label: "The new library corrupts the request signature when many requests run at once"}
     answer: noretry
     explanation: >-
       A 503 with code `SlowDown` (or `ServiceUnavailable`) is the store asking
@@ -48,10 +48,10 @@ quiz:
   - id: mechanism
     prompt: What should the client do with a 503 SlowDown?
     options:
-    - {id: backoff, label: Retry the same request a few times with exponential backoff and jitter, then give up}
-    - {id: immediate, label: Retry immediately in a tight loop until it succeeds}
+    - {id: backoff, label: "Retry the same request a few times with exponential backoff and jitter, then give up"}
+    - {id: immediate, label: "Retry immediately in a tight loop until it succeeds"}
     - {id: fail, label: "Fail at once: a 5xx means the store is broken"}
-    - {id: switch, label: Switch to multipart uploads, which aren't throttled}
+    - {id: switch, label: "Switch to multipart uploads, which aren't throttled"}
     answer: backoff
     explanation: >-
       botocore's `standard` retry mode does exactly that: it retries throttling

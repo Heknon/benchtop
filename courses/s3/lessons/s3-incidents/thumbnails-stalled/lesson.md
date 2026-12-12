@@ -34,9 +34,9 @@ quiz:
   - id: cause
     prompt: Which of the morning's changes stopped the previews?
     options:
-    - {id: policy, label: The bucket policy update on `docshare-docs`}
-    - {id: links, label: The links deploy, which changed how presigned URLs are signed}
-    - {id: reports, label: The reports deploy, which now reads every tenant's documents}
+    - {id: policy, label: "The bucket policy update on `docshare-docs`"}
+    - {id: links, label: "The links deploy, which changed how presigned URLs are signed"}
+    - {id: reports, label: "The reports deploy, which now reads every tenant's documents"}
     - {id: load, label: "None of them: the uploads outgrew the thumbnailer, whose three workers can't keep up any more"}
     answer: policy
     explanation: >-
@@ -48,9 +48,9 @@ quiz:
     prompt: The policy still has the `ThumbnailerRead` Allow for `docs/*`. Why is the thumbnailer refused?
     options:
     - {id: deny, label: "An explicit Deny that matches the request beats any Allow, wherever it appears in the policy"}
-    - {id: order, label: Statements are evaluated in order and the Deny comes last}
-    - {id: specific, label: The more specific resource wins}
-    - {id: owner, label: Only the bucket owner may read objects once a policy has a Deny}
+    - {id: order, label: "Statements are evaluated in order and the Deny comes last"}
+    - {id: specific, label: "The more specific resource wins"}
+    - {id: owner, label: "Only the bucket owner may read objects once a policy has a Deny"}
     answer: deny
     explanation: >-
       Policy evaluation collects every statement that matches the request. One
