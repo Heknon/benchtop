@@ -60,15 +60,21 @@ independent servers:
 - when both sites wrote the same key within that window, the **last writer wins**;
 - `INCRBY` and friends are merged as deltas, like a CRDT counter.
 
-Redis Enterprise's rules are richer than this (per data type, with vector clocks), but the
-point of this lesson holds for any active-active system: **a lock taken on one site is not
-seen by the other until it has replicated.**
+This is one rule per key, decided by when the agent saw each write. Redis Enterprise's
+Active-Active is documented as resolving conflicts per data type with CRDTs: counters merge
+increments, sets and hashes merge members and fields, strings fall back to last writer wins,
+and the order of writes is tracked with vector clocks rather than wall-clock time. The lab
+does not run Redis Enterprise, so nothing here measures it. The point of this lesson holds
+for any active-active system: **a lock taken on one site is not seen by the other until it
+has replicated.**
 
 ```text
-t=0 ms    site A: SET seat:7 office-a NX PX 30000  -> OK
-t=40 ms   site B: SET seat:7 office-b NX PX 30000  -> OK      (A's hold has not arrived)
-t=300 ms  A's hold reaches B, B's reaches A; last writer wins: seat:7 = office-b on both
-          but office-a already sold seat 7 too
+t=0 ms    site A: SET seat:7 office-a NX PX 30000 -> OK
+t=40 ms   site B: SET seat:7 office-b NX PX 30000 -> OK
+          (A's hold has not reached B yet)
+t=300 ms  the holds cross; last writer wins:
+          seat:7 = office-b on both sites,
+          but office-a has already sold seat 7 too
 ```
 
 | Environment variable | What it is |
@@ -88,8 +94,8 @@ booked.
 
 ### What to notice in the results
 
-In **Topology** the sync agent's counters show writes shipped between the sites and the
-conflicts it resolved. With home sites, conflicts on `seat:*` keys drop to zero: no two
-sites ever write the same seat. That is the usual answer for anything lock-like in an
-active-active design: give each lock one owner site (or keep locks out of the
-active-active data entirely).
+In **Topology** the sync agent's counters show the writes it shipped between the sites. In
+**Commands**, every `SET seat:N` that succeeded is on that seat's home site: no two sites
+ever write the same seat key, so last-writer-wins never has to choose between two holds.
+That is the usual answer for anything lock-like in an active-active design: give each lock
+one owner site (or keep locks out of the active-active data entirely).

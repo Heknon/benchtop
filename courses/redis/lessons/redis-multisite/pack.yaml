@@ -8,11 +8,19 @@ description: 'Two sites, one primary; losing a region; active-active and what it
 order: 60
 icon: globe
 modules:
-- id: active
-  title: Both sites take writes
-  description: Conflicts, locks and counters under last-writer-wins replication.
+- id: sites
+  title: Two sites
+  description: A replica in another region, losing a region, failing over from the client, and
+    what locks and counters do when both sites take writes.
   assumes:
+  - Stale reads from a replica
   - Holding a seat with a lock
-  skip_if: you have designed lock and counter keys for an active-active database
+  skip_if: you have designed a cross-region Redis and know what each site loses
   lessons:
+  - two-sites
+  - lose-a-region
+  - client-failover
   - active-locks
+  - counters
+  - redlock
+  - topology

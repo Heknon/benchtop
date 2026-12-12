@@ -365,10 +365,12 @@ async def commands(c: dict, run, ctx: dict) -> dict:
         label += f" to {'a node matching ' if str(node).startswith('~') else ''}`{str(node).lstrip('~')}`"
     if c.get("err") == "none":
         label += " that succeeded"
+    elif c.get("err") not in (None, "any"):
+        label += f" refused with `{str(c['err']).lstrip('^')}`"
     if not ok:
         if not got:
             msg = f"Your program sent no {label}" + (f" from client `{c['client']}`" if c.get("client") else "") + "."
-            if node or c.get("err") == "none":
+            if node or c.get("err") not in (None, "any"):
                 anywhere = _filter(ctx, {k: v for k, v in c.items() if k not in ("node", "err")})
                 if anywhere:
                     where = sorted({r["node"] for r in anywhere})

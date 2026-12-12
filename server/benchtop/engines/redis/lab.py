@@ -251,7 +251,8 @@ class SyncAgent:
         self.cut = False
         self.tasks: list[asyncio.Task] = []
         self.last_local: dict[str, dict[str, float]] = {"site-a": {}, "site-b": {}}
-        self.echo: dict[str, dict[str, float]] = {"site-a": {}, "site-b": {}}  # keys we just wrote there
+        self.echo: dict[str, dict[str, list[float]]] = {"site-a": {}, "site-b": {}}  # writes we just applied there, per key
+        self.local_writer: dict[str, dict[str, bool]] = {"site-a": {}, "site-b": {}}  # was the last write a client's on that site?
         self.known: dict[str, dict[str, float]] = {"site-a": {}, "site-b": {}}  # last counter value seen
         self.backlog: dict[str, list] = {"site-a": [], "site-b": []}  # held while the WAN is cut
         self.queues: dict[str, asyncio.Queue] = {"site-a": asyncio.Queue(), "site-b": asyncio.Queue()}
@@ -304,12 +305,15 @@ class SyncAgent:
 
     async def _observe(self, site: str, event: str, key: str, c: aioredis.Redis) -> None:
         now = time.time()
-        echo_t = self.echo[site].get(key)
-        if echo_t and now - echo_t < 2.0 and event not in self.COUNTER_EVENTS:
-            self.echo[site].pop(key, None)
-            return  # the agent's own write arriving back
         if event in ("new",):
             return
+        pending = self.echo[site].get(key)
+        if pending and event not in self.COUNTER_EVENTS:
+            while pending and now - pending[0] > 2.0:
+                pending.pop(0)  # an apply that produced no notification
+            if pending:
+                pending.pop(0)
+                return  # the agent's own write arriving back
         item: dict[str, Any] = {"origin": site, "key": key, "event": event, "t": now}
         if event in self.COUNTER_EVENTS and self.counters == "merge":
             raw = await c.get(key)
@@ -327,6 +331,7 @@ class SyncAgent:
         else:
             item.update(kind="value")  # the value itself is read below with a binary client (DUMP)
         self.last_local[site][key] = now
+        self.local_writer[site][key] = True
         self.stats["shipped"] += 1
         if item.get("kind") == "value":
             rc = aioredis.Redis(host="127.0.0.1", port=self.sb.nodes[site].port, password=self.sb.password, socket_timeout=3)
@@ -383,6 +388,8 @@ class SyncAgent:
                 self.stats["applied"] += 1
                 return
             local_t = self.last_local[dest].get(key, 0.0)
+            if not self.local_writer[dest].get(key):
+                local_t = 0.0  # the destination's last write was a copy from the origin: no conflict
             if local_t > item["t"]:
                 # The destination wrote this key after the origin did: its write wins here,
                 # and it is on its way to the origin too.
@@ -395,9 +402,10 @@ class SyncAgent:
                 self.stats["conflicts"] += 1
                 if len(self.conflicts) < 200:
                     self.conflicts.append({"key": key, "t": item["t"], "kept": item["origin"], "dropped": dest, "event": item["event"]})
-            self.echo[dest][key] = time.time()
+            self.echo[dest].setdefault(key, []).append(time.time())
             if item.get("kind") == "delete":
-                await rc.delete(key)
+                if not await rc.delete(key):
+                    self.echo[dest][key].pop()  # nothing deleted, so no notification will come back
             else:
                 ttl = item.get("pttl") or 0
                 await rc.restore(key, max(0, ttl) if ttl and ttl > 0 else 0, item["dump"], replace=True)
@@ -406,6 +414,7 @@ class SyncAgent:
                     with contextlib.suppress(Exception):
                         self.known[dest][key] = float(v)
             self.last_local[dest][key] = item["t"]
+            self.local_writer[dest][key] = False
             self.stats["applied"] += 1
         finally:
             await rc.aclose()

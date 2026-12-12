@@ -16,7 +16,20 @@ modules:
   skip_if: you have picked an eviction policy for a mixed workload and hunted big
     keys
   lessons:
+  - sizing
   - eviction
+  - full
+  - big-keys
+- id: durability
+  title: Persistence
+  description: What a restart keeps, what each fsync policy costs, and when Redis is a cache rather than a database.
+  assumes:
+  - Your first keys
+  skip_if: you can say what an RDB-only, AOF everysec and no-persistence Redis lose on a crash
+  lessons:
+  - restart
+  - aof
+  - durability-quiz
 - id: clients
   title: Timeouts, retries, pools and users
   description: Client settings you choose on purpose.
@@ -26,3 +39,5 @@ modules:
     one ACL user per service
   lessons:
   - timeouts
+  - pools
+  - acl

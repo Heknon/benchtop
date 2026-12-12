@@ -15,6 +15,7 @@ start = threading.Barrier(len(sites))
 
 def box_office(name: str) -> None:
     r = sites[name]  # the office's own site
+    # TODO: decide which site may grant each seat's hold, so only one site ever can.
     start.wait()
     for seat in range(1, SEATS + 1):
         if r.set(f"seat:{seat}", name, nx=True, px=30000):

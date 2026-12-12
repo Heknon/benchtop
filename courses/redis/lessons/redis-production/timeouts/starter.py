@@ -10,6 +10,7 @@ print(f"socket_timeout={TIMEOUT}")
 
 
 def charge(payment_id: str, amount: int) -> bool:
+    # TODO: a timeout doesn't mean the INCRBY didn't run, and this client retries it.
     try:
         r.incrby("wallet:spent", amount)
         return True
