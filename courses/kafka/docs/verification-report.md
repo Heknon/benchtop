@@ -19,7 +19,7 @@
 | Mistakes | `python3 courses/kafka/scripts/test_mistakes.py` | 66/68 mistakes fail with a message naming them; 4/4 alternatives pass. The 2 that pass are listed under Not verified. |
 | Quiz facts | checked by the authors against the lab while writing (notes per question below) | every number in a question or explanation was measured on this lab; see "Measured facts" |
 | Incidents | `python3 courses/kafka/scripts/test_incidents.py` | {{INCIDENTS}} |
-| Experiments | `python3 courses/kafka/scripts/test_experiments.py` | {{EXPERIMENTS}} |
+| Experiments | `python3 courses/kafka/scripts/test_experiments.py` | 12/12 PASS after two fixes to cooperative-rebalancing: 3 full passes, the same outcome and the same band for every value in every run; cooperative-rebalancing then passed 4/4 more runs. Details under Experiments. |
 | Multi-user | `BENCHTOP_AUTH=accounts python3 courses/kafka/scripts/test_multiuser.py` | {{MULTIUSER}} |
 | Platform tests | `cd server && python3 -m pytest -q` | 126 passed |
 | Packaging | `docker compose config -q`; `helm lint deploy/helm/benchtop` (default and `ci/kubernetes-values.yaml`); `helm template` | PASS for config, lint and render (109 objects, the Kafka nodes, Connect, registry, orders and controller included). Image build and start: not verified (no Docker daemon here). |
@@ -167,7 +167,22 @@ Full run after the last lesson change: `72 case(s), 2 unexpected`.
 
 ## Experiments
 
-{{EXPERIMENT_ROWS}}
+Three full passes of the suite (12 experiments each), then the fixed experiment four more times. Each measured value is listed per run with the band it graded into; every value landed in exactly one band, the same band in every run, and every outcome question accepted exactly one outcome.
+
+| Experiment | Outcome (3 runs) | Measured values (band) |
+|---|---|---|
+| kafka-basics/retention | rejected, rejected, rejected | skipped: 201, 222, 242 (hundreds) |
+| kafka-basics/adding-partitions | rejected, rejected, rejected | moved: 55.5%, 55.5%, 55.5% (half) |
+| kafka-basics/broker-loss | rejected, rejected, rejected | stall: 8.09 s, 8.09 s, 10.99 s (long) |
+| kafka-producing/linger-and-batching | rejected, rejected, rejected | at-twenty: 21 records, 16.25 records, 21 records (twenty); growth: 50.50×, 54.00×, 50.50× (huge) |
+| kafka-producing/retries-that-reorder | rejected, rejected, rejected | plain: 47 records, 46 records, 49 records (few); idempotent: 0 records, 0 records, 0 records (none) |
+| kafka-consuming/scaling-a-group | rejected, rejected, rejected | idle: 2, 2, 2 (two) |
+| kafka-consuming/cooperative-rebalancing | held, rejected, rejected before the fix; rejected ×4 after | before: eager 6.741 ms, 1339 ms, 1337 ms (none/mid), cooperative ungraded (no samples in its window). After the two fixes below: eager 679, 665, 672.5, 673.4 ms (mid); cooperative 0 ms ×4 (none) |
+| kafka-eos/dual-writes | rejected, rejected, rejected | dbfirst: 2, 2, 1 (few); producefirst: 11, 13, 11 (some) |
+| kafka-streams/record-cache | rejected, rejected, rejected | cached: 2.5, 2.5, 2.5 (few); uncached: 100, 100, 100 (all) |
+| kafka-streams/restoring-state | rejected, rejected, rejected | no-standby: 13.79, 13.83, 13.59 (long); standby: 3.873, 3.816, 3.847 (short) |
+| kafka-production/measuring-clients | rejected, rejected, rejected | default: 6.246, 9.899, 8.691 (low); min-bytes: 400.1, 508.1, 497.2 (very-high); short-wait: 50.11, 52.5, 52.51 (mid) |
+| kafka-production/throttled | rejected, rejected, rejected | delivered: 551.9, 541.2, 563.6 (more) |
 
 ## Incidents
 
@@ -177,6 +192,9 @@ Full run after the last lesson change: `72 case(s), 2 unexpected`.
 
 | What failed | Cause | Fix |
 |---|---|---|
+| cooperative-rebalancing: the `cooperative` question had no samples in its window in every run | The trial published each scene's result only after its four members had closed (up to 15 s each), so the second value arrived after the 80 s inject phase ended and the trial's series went stale | Each scene publishes as soon as its window closes, before the members leave; inject lengthened to 100 s and the window moved to 105–128 s |
+| cooperative-rebalancing: the eager pause measured 0, 0.67 or 1.33 s, and the outcome came out `held` in 3 of 8 runs | Members assigned at the same instant processed full two-second batches in lockstep, so the pause depended on whether all three noticed the rebalance on the same beat (traced per member with a standalone copy of the scene) | Halfway through the settle time each member pauses once for its index times a third of a batch, as independent consumers are out of step; four runs measured 665 to 679 ms. Prose updated |
+| Experiment harness: every lab-trial experiment reported "no samples in baseline/recovery" | A trial's series exists only while the trial runs, so a trial experiment has samples during inject only; the harness required all phases | The harness requires samples only in inject for experiments whose inject or steps start a lab trial (all 12). Not a course defect |
 | A restarted broker rejected the admin SCRAM login (17:39–17:58); checks failed with "checker could not read the cluster" | Unknown; the metadata log held the correct 8192-iteration credential | The controller logs in on each restarted broker alone and upserts the credential if that fails (`heal_scram`), in a background thread. Every lesson that ran in that window was rerun. |
 | Kafka Connect stopped after logging 1 GB of SCRAM errors | Same broker fault | Log trimmed, Connect restarted; the controller fix prevents the cause |
 | Topics deleted by a lesson reappeared ("ghost topics") | The engine's admin asked for metadata by topic name, which auto-creates the topic, and about 30 spawn workers left over from API restarts kept refreshing it | Full metadata requests only; pool workers exit when their parent does. 41 ghosts deleted; none returned in 90 s. Lessons rerun. |
