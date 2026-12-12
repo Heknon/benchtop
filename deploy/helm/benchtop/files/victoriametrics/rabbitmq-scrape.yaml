@@ -1,0 +1,49 @@
+# VictoriaMetrics scrapes the RabbitMQ course's cluster and order pipeline.
+# PIPELINE_TARGETS and PIPELINE_PREFIX are filled in by the chart.
+global:
+  scrape_interval: 5s
+scrape_configs:
+  # Aggregated metrics (what most dashboards use): one series per metric per node.
+  - job_name: rabbitmq
+    static_configs:
+      - targets: [rmq1:15692, rmq2:15692, rmq3:15692]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):.*"
+        target_label: node
+  # Per-queue, per-vhost metrics: what you need to find *which* queue is backing up.
+  - job_name: rabbitmq-detailed
+    metrics_path: /metrics/detailed
+    params:
+      family: [queue_coarse_metrics, queue_consumer_count, queue_metrics, channel_queue_metrics]
+      vhost: [pipeline]
+    static_configs:
+      - targets: [rmq1:15692, rmq2:15692, rmq3:15692]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):.*"
+        target_label: node
+  - job_name: pipeline
+    static_configs:
+      - targets: PIPELINE_TARGETS
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "PIPELINE_PREFIX([^:]+):.*"
+        target_label: service
+  # Every object in every vhost, one series per queue/channel/connection: what a naive setup scrapes.
+  # Only rmq1, every 15 s, so the scrape-cost lesson can measure it.
+  - job_name: rabbitmq-per-object
+    scrape_interval: 15s
+    scrape_timeout: 14s
+    metrics_path: /metrics/per-object
+    static_configs:
+      - targets: [rmq1:15692]
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^:]+):.*"
+        target_label: node
+    metric_relabel_configs:
+      # Keep only the scrape's own cost (VictoriaMetrics adds scrape_* series itself); drop the per-object samples.
+      - source_labels: [__name__]
+        regex: "rabbitmq_.*"
+        action: drop

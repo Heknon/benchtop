@@ -1,0 +1,40 @@
+# OpenShift with Active Directory sign-in, a fixed Route host and a CA bundle.
+route:
+  host: benchtop.apps.example.com
+api:
+  auth:
+    mode: ldap
+    signup: closed
+    scenarioControl: admins
+    admin:
+      username: breakglass
+      existingSecret: benchtop-admin
+  ldap:
+    url: ldaps://ad.example.com:636
+    caBundle:
+      name: corp-ca
+      kind: configMap
+      key: ca-bundle.crt
+    bindDn: CN=svc-benchtop,OU=Service Accounts,DC=example,DC=com
+    existingSecret: benchtop-ldap
+    existingSecretKey: password
+    userBase: OU=People,DC=example,DC=com
+    userFilter: (sAMAccountName={username})
+    usernameAttr: sAMAccountName
+    displayNameAttr: displayName
+    adminGroup: CN=benchtop-admins,OU=Groups,DC=example,DC=com
+    requiredGroup: CN=engineering,OU=Groups,DC=example,DC=com
+    label: Sign in with your ACME account
+    allowLocal: true
+backendRoutes:
+  hosts:
+    grafana: grafana-benchtop.apps.example.com
+    jaeger: jaeger-benchtop.apps.example.com
+courses:
+  rabbitmq:
+    publicManagementUrl: https://rmq-benchtop.apps.example.com
+rabbitmq:
+  management:
+    route:
+      enabled: true
+      host: rmq-benchtop.apps.example.com

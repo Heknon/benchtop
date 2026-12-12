@@ -427,9 +427,9 @@ rabbitmq:
     digest: ""
     # -- Image pull policy.
     pullPolicy: IfNotPresent
-  # -- Registry prefix for the images the controller starts (sandbox nodes, upgrades,
-  # PerfTest), e.g. `mirror.example.com/dockerhub` (`BENCHTOP_RABBITMQ_IMAGE_PREFIX`).
-  # Defaults to `global.imageRegistry` when that is set.
+  # -- Prefix put before the RabbitMQ images the controller starts (sandbox nodes, upgrade
+  # lessons), including the trailing slash, e.g. `mirror.example.com/dockerhub/library/`
+  # (`BENCHTOP_RABBITMQ_IMAGE_PREFIX`). Defaults to `<global.imageRegistry>/library/` when that is set.
   imagePrefix: ""
   # -- PerfTest image for the sizing lessons (`BENCHTOP_RABBITMQ_PERFTEST_IMAGE`).
   perfTestImage: pivotalrabbitmq/perf-test:latest
@@ -756,9 +756,9 @@ backends:
         digest: ""
         # -- Image pull policy.
         pullPolicy: IfNotPresent
-      # -- Anonymous users are Grafana admins and the login form is hidden, as in the compose stack.
-      # Convenient for a personal lab; turn off for anything shared.
-      anonymousAdmin: true
+      # -- `true`: anonymous users are Grafana admins and the login form is hidden (a personal lab).
+      # `false`: anonymous users are viewers who may use Explore, which is what the lessons need on a shared site.
+      anonymousAdmin: false
       # -- Extra `GF_*` settings as a map, e.g. `{GF_SERVER_ROOT_URL: https://grafana.example.com}`.
       env: {}
       # -- Browser URL of Grafana. Defaults to the `ingress.hosts.grafana` host, else `http://localhost:3000`.

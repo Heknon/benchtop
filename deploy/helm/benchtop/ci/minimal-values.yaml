@@ -1,21 +1,25 @@
-# No backends, no scenario: only the lab's live inspector. Exposed through a host-less Ingress.
-backends:
-  victoriametrics:
+# Smallest install: the observability course only, no backends, no scenario,
+# code runs off, in-memory state. Plain Kubernetes with a host-less Ingress.
+courses:
+  observability:
+    backends: []
+    scenario:
+      enabled: false
+  rabbitmq:
     enabled: false
-  jaeger:
-    enabled: false
-  victorialogs:
-    enabled: false
-  elastic:
-    enabled: false
-scenario:
-  enabled: false
-lab:
+api:
+  auth:
+    mode: open
+    cookieSecure: false
   runs:
     enabled: false
-  service:
-    type: NodePort
+postgres:
+  enabled: false
+route:
+  enabled: false
+backendRoutes:
+  enabled: false
 ingress:
   enabled: true
   hosts:
-    lab: ""
+    site: ""

@@ -1,0 +1,122 @@
+{{- $instance := include "benchtop.instance" . }}
+{{- $np := .Values.runner.networkPolicy }}
+{{- if $np.enabled }}
+# The runner executes untrusted learner code. Only the API may call it, and it may
+# only reach the Collector, the API (Collector tap, RabbitMQ ledger), the Signal
+# Shop, RabbitMQ's AMQP port (shared nodes and sandboxes) and DNS.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "runner") | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "runner") | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "api") | nindent 14 }}
+      ports:
+        - port: {{ .Values.runner.service.port }}
+          protocol: TCP
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "api") | nindent 14 }}
+      ports:
+        - port: 8000
+          protocol: TCP
+    {{- if include "benchtop.otelOn" . }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "collector") | nindent 14 }}
+      ports:
+        - port: 4317
+          protocol: TCP
+        - port: 4318
+          protocol: TCP
+    {{- if .Values.courses.observability.scenario.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "shop") | nindent 14 }}
+      ports:
+        - port: 8080
+          protocol: TCP
+    {{- end }}
+    {{- end }}
+    {{- if include "benchtop.rabbitOn" . }}
+    - to:
+        - podSelector:
+            matchLabels:
+              benchtop.dev/instance: {{ $instance | quote }}
+            matchExpressions:
+              - {key: benchtop.dev/role, operator: In, values: [rmq, sandbox]}
+      ports:
+        - port: 5672
+          protocol: TCP
+    {{- end }}
+    {{- include "benchtop.dnsEgress" . | nindent 4 }}
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- if and (include "benchtop.rabbitOn" .) .Values.rabbitmq.networkPolicy.enabled }}
+---
+# RabbitMQ nodes (shared and sandbox): only this release's pods may connect, and
+# never from or to a pod the controller has disconnected. Isolated pods are not
+# selected here (NotIn), so only the deny-all policy below applies to them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "rabbitmq" "name" (printf "%s-rabbitmq-nodes" (include "benchtop.fullname" .))) | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      benchtop.dev/instance: {{ $instance | quote }}
+    matchExpressions:
+      - {key: benchtop.dev/role, operator: In, values: [rmq, sandbox]}
+      - {key: benchtop.dev/net, operator: NotIn, values: [isolated]}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # Chart pods (API, runner, pipeline, VictoriaMetrics, ...).
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name | quote }}
+            matchExpressions:
+              - {key: benchtop.dev/net, operator: NotIn, values: [isolated]}
+        # Pods the controller starts: other nodes, sandbox nodes, PerfTest.
+        - podSelector:
+            matchLabels:
+              benchtop.dev/instance: {{ $instance | quote }}
+            matchExpressions:
+              - {key: benchtop.dev/net, operator: NotIn, values: [isolated]}
+    {{- if .Values.rabbitmq.management.route.enabled }}
+    # The OpenShift router, for the management UI Route.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+      ports:
+        - port: 15672
+          protocol: TCP
+    {{- end }}
+---
+# The "disconnect" fault: the controller labels a node pod benchtop.dev/net=isolated.
+# No rules: nothing in, nothing out, until the label is removed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "rabbitmq" "name" (printf "%s-isolated" (include "benchtop.fullname" .))) | nindent 2 }}
+spec:
+  podSelector:
+    matchLabels:
+      benchtop.dev/instance: {{ $instance | quote }}
+      benchtop.dev/net: isolated
+  policyTypes: [Ingress, Egress]
+{{- end }}

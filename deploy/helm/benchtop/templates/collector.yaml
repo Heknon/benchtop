@@ -1,3 +1,4 @@
+{{- if include "benchtop.otelOn" . }}
 {{- $c := .Values.collector }}
 {{- $confDir := include "benchtop.collectorConfDir" . }}
 apiVersion: apps/v1
@@ -104,3 +105,4 @@ spec:
       port: 13133
       targetPort: health
       protocol: TCP
+{{- end }}

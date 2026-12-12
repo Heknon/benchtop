@@ -1,102 +1,79 @@
-Signal Lab {{ .Chart.AppVersion }} is deploying as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+Benchtop {{ .Chart.AppVersion }} is deploying as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+{{- $api := include "benchtop.componentName" (dict "ctx" $ "component" "api") }}
+{{- $c := .Values.courses }}
 
-{{- $lab := include "benchtop.componentName" (dict "ctx" $ "component" "lab") }}
-
-1. Open the lab
-{{- if .Values.ingress.enabled }}
-{{- if .Values.ingress.hosts.lab }}
-   {{ include "benchtop.publicUrl" (dict "ctx" $ "override" "" "host" "lab" "port" .Values.lab.service.port) }}
+1. Open the site
+{{- if .Values.route.enabled }}
+{{- if .Values.route.host }}
+   {{ ternary "https" "http" (ne .Values.route.tls.termination "") }}://{{ .Values.route.host }}
 {{- else }}
-   The Ingress rule for the lab matches any host: open your ingress controller's address.
+   oc -n {{ .Release.Namespace }} get route {{ $api }} -o jsonpath='{.spec.host}{"\n"}'
 {{- end }}
-{{- else if eq .Values.lab.service.type "LoadBalancer" }}
-   kubectl -n {{ .Release.Namespace }} get svc {{ $lab }} -w   # wait for EXTERNAL-IP, then open http://<EXTERNAL-IP>:{{ .Values.lab.service.port }}
-{{- else if eq .Values.lab.service.type "NodePort" }}
-   echo http://$(kubectl -n {{ .Release.Namespace }} get nodes -o jsonpath='{.items[0].status.addresses[0].address}'):$(kubectl -n {{ .Release.Namespace }} get svc {{ $lab }} -o jsonpath='{.spec.ports[0].nodePort}')
+{{- else if .Values.ingress.enabled }}
+{{- if .Values.ingress.hosts.site }}
+   {{ include "benchtop.publicUrl" (dict "ctx" $ "override" "" "host" "site" "port" .Values.api.service.port) }}
 {{- else }}
-   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $lab }} 8000:{{ .Values.lab.service.port }}
+   The Ingress rule matches any host: open your ingress controller's address.
+{{- end }}
+{{- else }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $api }} 8000:{{ .Values.api.service.port }}
    then open http://localhost:8000
 {{- end }}
 
-2. Backends
-{{- $enabled := include "benchtop.enabledBackends" . }}
-{{- if not $enabled }}
-   No backend is enabled: telemetry only reaches the lab's live inspector.
-   Enable one with e.g. --set backends.jaeger.enabled=true
+2. Sign-in
+{{- $a := .Values.api.auth }}
+{{- if eq $a.mode "open" }}
+   Open mode: no sign-in, everyone shares one account. Only for a personal lab.
+{{- else if or (eq $a.mode "ldap") (and (eq $a.mode "auto") .Values.api.ldap.url) }}
+   LDAP: people sign in with their directory account ({{ .Values.api.ldap.url }}).
+{{- with .Values.api.ldap.adminGroup }}
+   Members of {{ . }} are admins.
 {{- end }}
-{{- $vm := .Values.backends.victoriametrics }}
-{{- if $vm.enabled }}
-   * victoriametrics ({{ $vm.mode }})
+{{- if .Values.api.ldap.allowLocal }}
+   Local accounts (e.g. a bootstrap admin) can still sign in.
+{{- end }}
+{{- else }}
+   Local accounts{{ if eq $a.signup "closed" }}; signup is closed, admins add people on the People page{{ end }}.
+{{- if not $a.admin.username }}
+   The first account created is an admin.
+{{- end }}
+{{- end }}
+{{- if not .Values.postgres.enabled }}
+   WARNING: postgres.enabled=false - accounts and progress live in memory and are lost on restart.
+{{- end }}
+
+3. Courses
+{{- $list := include "benchtop.coursesList" . }}
+   Serving: {{ $list | default "every course in the image" }}
+{{- if $c.observability.enabled }}
+   * OpenTelemetry & Observability: backends {{ join ", " $c.observability.backends | default "none (live inspector only)" }}
 {{- if include "benchtop.grafanaBundled" . }}
-{{- if and .Values.ingress.enabled .Values.ingress.hosts.grafana }}
-       Grafana: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" $vm.grafana.publicUrl "host" "grafana" "port" 3000) }}
-{{- else }}
-       Grafana: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "benchtop.componentName" (dict "ctx" $ "component" "grafana") }} 3000:3000
+       Grafana: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" .Values.backends.victoriametrics.grafana.publicUrl "host" "grafana" "port" 3000) }}
 {{- end }}
-{{- end }}
-{{- if eq $vm.mode "external" }}
-       VictoriaMetrics: {{ $vm.external.publicUrl | default $vm.external.url }}
-{{- with $vm.external.grafanaUrl }}
-       Grafana: {{ $vm.external.grafanaPublicUrl | default . }}
-{{- end }}
-{{- end }}
-{{- if eq $vm.mode "bundled" }}
-       VMUI:    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "benchtop.componentName" (dict "ctx" $ "component" "victoriametrics") }} 8428:8428
-{{- end }}
-{{- end }}
-{{- $j := .Values.backends.jaeger }}
-{{- if $j.enabled }}
-   * jaeger ({{ $j.mode }})
-{{- if eq $j.mode "bundled" }}
-{{- if and .Values.ingress.enabled .Values.ingress.hosts.jaeger }}
-       Jaeger UI: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" $j.publicUrl "host" "jaeger" "port" 16686) }}
-{{- else }}
-       Jaeger UI: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "benchtop.componentName" (dict "ctx" $ "component" "jaeger") }} 16686:16686
-{{- end }}
-{{- else }}
-       Jaeger UI: {{ $j.external.publicUrl | default $j.external.url }}
-{{- end }}
-{{- end }}
-{{- $vl := .Values.backends.victorialogs }}
-{{- if $vl.enabled }}
-   * victorialogs ({{ $vl.mode }})
-{{- if eq $vl.mode "bundled" }}
-{{- if and .Values.ingress.enabled .Values.ingress.hosts.victorialogs }}
-       VMUI:    {{ include "benchtop.publicUrl" (dict "ctx" $ "override" $vl.publicUrl "host" "victorialogs" "port" 9428) }}/select/vmui/
-{{- else }}
-       VMUI:    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "benchtop.componentName" (dict "ctx" $ "component" "victorialogs") }} 9428:9428
-{{- end }}
-{{- else }}
-       VMUI:    {{ $vl.external.publicUrl | default $vl.external.url }}/select/vmui/
-{{- end }}
-{{- if and (include "benchtop.grafanaBundled" .) $vl.grafanaPlugin }}
-       Grafana installs the {{ $vl.grafanaPlugin }} plugin at startup (needs access to grafana.com).
-{{- end }}
-{{- end }}
-{{- $e := .Values.backends.elastic }}
-{{- if $e.enabled }}
-   * elastic ({{ $e.mode }})
-{{- if eq $e.mode "bundled" }}
-{{- if and .Values.ingress.enabled .Values.ingress.hosts.kibana }}
-       Kibana: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" $e.kibana.publicUrl "host" "kibana" "port" 5601) }}
-{{- else }}
-       Kibana: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "benchtop.componentName" (dict "ctx" $ "component" "kibana") }} 5601:5601
-{{- end }}
+{{- if include "benchtop.bundled" (dict "ctx" $ "id" "elastic") }}
        WARNING: the bundled Elastic stack has security disabled. Keep it off untrusted networks.
-       Kibana can take a few minutes to become ready.
-{{- else }}
-       Kibana: {{ $e.external.kibanaPublicUrl | default $e.external.kibanaUrl }}
 {{- end }}
 {{- end }}
-{{- if and (not .Values.ingress.enabled) (or (include "benchtop.bundled" (dict "ctx" $ "id" "victoriametrics")) (include "benchtop.bundled" (dict "ctx" $ "id" "jaeger")) (include "benchtop.bundled" (dict "ctx" $ "id" "victorialogs")) (include "benchtop.bundled" (dict "ctx" $ "id" "elastic"))) }}
+{{- if $c.rabbitmq.enabled }}
+   * RabbitMQ: nodes rmq1..rmq3, controller {{ include "benchtop.componentName" (dict "ctx" $ "component" "controller") }}
+       Management UI: oc -n {{ .Release.Namespace }} port-forward svc/rmq1 15672:15672
+       Up to {{ $c.rabbitmq.maxSandboxes }} sandbox clusters of 1-3 pods ({{ .Values.controller.sandbox.memory }} each) may run at once.
+{{- end }}
+{{- if and (not .Values.route.enabled) (not .Values.ingress.enabled) }}
 
-   Backend links in the lab point at localhost ports, so run the port-forwards above
-   (or set the *.publicUrl values / enable the Ingress).
+   Backend links point at localhost ports: port-forward them, or set backendRoutes.hosts / *.publicUrl.
+{{- else if and .Values.backendRoutes.enabled (not (or .Values.backendRoutes.hosts.grafana .Values.backends.victoriametrics.grafana.publicUrl)) (include "benchtop.grafanaBundled" .) }}
+
+   Lessons link to Grafana: set backendRoutes.hosts.grafana (and .jaeger) so the links use
+   the Route hosts instead of localhost.
 {{- end }}
 
-3. Learner code runs in {{ include "benchtop.componentName" (dict "ctx" $ "component" "runner") }} (ClusterIP only).
+4. Learner code runs in {{ include "benchtop.componentName" (dict "ctx" $ "component" "runner") }} (ClusterIP only, no API token).
 {{- if .Values.runner.networkPolicy.enabled }}
-   Its NetworkPolicy only takes effect if your CNI enforces NetworkPolicy.
+   Its NetworkPolicy limits it to the Collector, the API, the scenario services and RabbitMQ AMQP.
 {{- else }}
    WARNING: runner.networkPolicy.enabled=false - learner code can reach anything the pod can.
+{{- end }}
+{{- if and $c.rabbitmq.enabled (not .Values.rabbitmq.networkPolicy.enabled) }}
+   WARNING: rabbitmq.networkPolicy.enabled=false - the "disconnect a node" lessons will not partition anything.
 {{- end }}

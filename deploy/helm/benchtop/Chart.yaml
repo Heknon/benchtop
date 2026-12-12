@@ -1,28 +1,29 @@
 apiVersion: v2
-name: signal-lab
+name: benchtop
 description: >-
-  Signal Lab, an interactive OpenTelemetry course: the lab UI/API, an isolated
-  code runner, an OpenTelemetry Collector, the Signal Shop demo scenario and
-  pluggable observability backends (VictoriaMetrics + Grafana, Jaeger, Elastic).
+  Benchtop, one site for hands-on infrastructure courses: the UI/API with local or
+  LDAP accounts, an isolated code runner, and each live course's lab — an
+  OpenTelemetry Collector, the Signal Shop and observability backends for the
+  observability course; a three-node RabbitMQ cluster, its controller and the
+  order pipeline for the RabbitMQ course. Built for OpenShift.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 1.0.0
+appVersion: "1.0.0"
 kubeVersion: ">=1.25.0-0"
-home: https://github.com/Heknon/Signal-Lab
+home: https://github.com/heknon/benchtop
 sources:
-  - https://github.com/Heknon/Signal-Lab
+  - https://github.com/heknon/benchtop
 keywords:
-  - opentelemetry
-  - otel
-  - observability
-  - tracing
-  - metrics
-  - logging
   - course
   - training
+  - openshift
+  - opentelemetry
+  - observability
+  - rabbitmq
   - victoriametrics
   - grafana
   - jaeger
-  - elastic
+  - ldap
 annotations:
   category: Education
+  openshift.io/display-name: Benchtop

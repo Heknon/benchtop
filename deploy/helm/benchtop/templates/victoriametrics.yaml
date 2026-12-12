@@ -1,6 +1,25 @@
 {{- if include "benchtop.bundled" (dict "ctx" $ "id" "victoriametrics") }}
 {{- $vm := .Values.backends.victoriametrics }}
 {{- $name := include "benchtop.componentName" (dict "ctx" $ "component" "victoriametrics") }}
+{{- $scrape := "" }}
+{{- if include "benchtop.rabbitOn" . }}
+{{- $prefix := printf "%s-" (include "benchtop.fullname" .) }}
+{{- $targets := list }}
+{{- if .Values.courses.rabbitmq.pipeline.enabled }}
+{{- range .Values.courses.rabbitmq.pipeline.services }}
+{{- $targets = append $targets (printf "%s%s:8080" $prefix .name) }}
+{{- end }}
+{{- end }}
+{{- $scrape = .Files.Get "files/victoriametrics/rabbitmq-scrape.yaml" | replace "PIPELINE_TARGETS" (printf "[%s]" (join ", " $targets)) | replace "PIPELINE_PREFIX" $prefix }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "victoriametrics") | nindent 2 }}
+data:
+  scrape.yaml: |
+    {{- $scrape | nindent 4 }}
+---
+{{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -15,6 +34,10 @@ spec:
     metadata:
       labels:
         {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "victoriametrics") | nindent 8 }}
+      {{- if $scrape }}
+      annotations:
+        checksum/scrape: {{ $scrape | sha256sum }}
+      {{- end }}
     spec:
       {{- with include "benchtop.imagePullSecrets" . }}{{- . | trim | nindent 6 }}{{- end }}
       serviceAccountName: {{ include "benchtop.serviceAccountName" . }}
@@ -34,6 +57,10 @@ spec:
             # OTLP names like http.server.request.duration become
             # http_server_request_duration_seconds, as Prometheus users expect.
             - -opentelemetry.usePrometheusNaming
+            {{- if $scrape }}
+            # The RabbitMQ course: scrape the nodes and the order pipeline.
+            - -promscrape.config=/etc/vm/scrape.yaml
+            {{- end }}
             {{- with $vm.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -65,9 +92,19 @@ spec:
               mountPath: /victoria-metrics-data
             - name: tmp
               mountPath: /tmp
+            {{- if $scrape }}
+            - name: scrape
+              mountPath: /etc/vm
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if $scrape }}
+        - name: scrape
+          configMap:
+            name: {{ $name }}
+        {{- end }}
         {{- if not $vm.persistence.enabled }}
         - name: data
           emptyDir: {}

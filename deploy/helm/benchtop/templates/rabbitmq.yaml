@@ -1,0 +1,186 @@
+{{- /*
+The RabbitMQ course's shared cluster: three single-replica StatefulSets (one per
+node, so the controller can stop each on its own), each behind a headless Service
+named after the node. The Erlang node names are rabbit@rmq1..3, as the lessons and
+the pipeline expect, so the Service names are fixed: one release per namespace.
+*/}}
+{{- if include "benchtop.rabbitOn" . }}
+{{- $r := .Values.rabbitmq }}
+{{- $name := include "benchtop.componentName" (dict "ctx" $ "component" "rabbitmq") }}
+{{- $instance := include "benchtop.instance" . }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{- $cookie := $r.erlangCookie.value | default (and $existing (index $existing.data "cookie" | default "" | b64dec)) | default (randAlphaNum 40) }}
+{{- $conf := printf "%s\n# Set by the chart from rabbitmq.memory: the pod limit, not the node's RAM.\ntotal_memory_available_override_value = %s\n%s" (.Files.Get "files/rabbitmq/rabbitmq.conf" | trim) (include "benchtop.rabbitMemory" .) ($r.extraConfig | default "") }}
+apiVersion: v1
+kind: Secret
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "rabbitmq") | nindent 2 }}
+type: Opaque
+data:
+  {{- if not $r.erlangCookie.existingSecret }}
+  cookie: {{ $cookie | b64enc | quote }}
+  {{- end }}
+  management-password: {{ $r.management.password | toString | b64enc | quote }}
+  # conf.d drop-in: the management user the API and the pipeline sign in with.
+  20-benchtop-user.conf: {{ printf "default_user = %s\ndefault_pass = %s\n" $r.management.username ($r.management.password | toString) | b64enc | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "rabbitmq") | nindent 2 }}
+data:
+  rabbitmq.conf: |
+    {{- $conf | nindent 4 }}
+  enabled_plugins: |
+    {{- .Files.Get "files/rabbitmq/enabled_plugins" | trim | nindent 4 }}
+  advanced.config: |
+    {{- .Files.Get "files/rabbitmq/advanced.config" | trim | nindent 4 }}
+{{- range $i := until 3 }}
+{{- $node := printf "rmq%d" (add1 $i) }}
+{{- $nodeLabels := dict "benchtop.dev/instance" $instance "benchtop.dev/role" "rmq" "benchtop.dev/node" $node }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $node }}
+  labels:
+    {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "rabbitmq") | nindent 4 }}
+    {{- toYaml $nodeLabels | nindent 4 }}
+spec:
+  clusterIP: None
+  # The node must resolve its own name (and its peers theirs) before it is ready.
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "rabbitmq") | nindent 4 }}
+    benchtop.dev/node: {{ $node }}
+  ports:
+    - {name: amqp, port: 5672, targetPort: amqp}
+    - {name: http, port: 15672, targetPort: http}
+    - {name: prometheus, port: 15692, targetPort: prometheus}
+    - {name: epmd, port: 4369, targetPort: epmd}
+    - {name: dist, port: 25672, targetPort: dist}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "rabbitmq" "name" (printf "%s-%s" (include "benchtop.fullname" $) $node) "extraLabels" $nodeLabels) | nindent 2 }}
+spec:
+  replicas: 1
+  serviceName: {{ $node }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "rabbitmq") | nindent 6 }}
+      benchtop.dev/node: {{ $node }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "rabbitmq") | nindent 8 }}
+        {{- toYaml $nodeLabels | nindent 8 }}
+      annotations:
+        checksum/config: {{ printf "%s%s" $conf ($r.management.password | toString) | sha256sum }}
+        {{- with $r.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The controller pauses a node by SIGSTOPping its Erlang VM through `exec`;
+      # with a shared process namespace the pause outlives the exec session.
+      shareProcessNamespace: true
+      terminationGracePeriodSeconds: 60
+      {{- with $r.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: rabbitmq
+          image: {{ include "benchtop.image" (dict "image" $r.image "global" $.Values.global "defaultTag" "3.13-management") | quote }}
+          imagePullPolicy: {{ $r.image.pullPolicy }}
+          # Wait until our own name resolves (headless Service, published before
+          # readiness), else RabbitMQ refuses to start with an nxdomain for rmqN.
+          command: ["sh", "-c", "until getent hosts {{ $node }} >/dev/null; do sleep 1; done; exec docker-entrypoint.sh rabbitmq-server"]
+          env:
+            - name: BT_ERLANG_COOKIE
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "benchtop.cookieSecretName" $ }}
+                  key: {{ include "benchtop.cookieSecretKey" $ }}
+            - name: RABBITMQ_NODENAME
+              value: rabbit@{{ $node }}
+            - name: RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS
+              value: "-setcookie $(BT_ERLANG_COOKIE)"
+            - name: RABBITMQ_CTL_ERL_ARGS
+              value: "-setcookie $(BT_ERLANG_COOKIE)"
+            - name: RABBITMQ_LOGS
+              value: "-"
+            - name: HOME
+              value: /var/lib/rabbitmq
+          ports:
+            - {name: amqp, containerPort: 5672, protocol: TCP}
+            - {name: http, containerPort: 15672, protocol: TCP}
+            - {name: prometheus, containerPort: 15692, protocol: TCP}
+            - {name: epmd, containerPort: 4369, protocol: TCP}
+            - {name: dist, containerPort: 25672, protocol: TCP}
+          # Readiness only, no liveness: a paused or partitioned node must stay as it is.
+          readinessProbe:
+            exec:
+              command: ["rabbitmq-diagnostics", "-q", "check_running"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 10
+          resources:
+            {{- with $r.resources.requests }}
+            requests:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+            limits:
+              {{- with $r.resources.limits }}
+              {{- toYaml . | nindent 14 }}
+              {{- end }}
+              memory: {{ $r.memory }}
+          {{- with $r.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+            # One file at a time (subPath) so the image's conf.d defaults stay.
+            - {name: config, mountPath: /etc/rabbitmq/rabbitmq.conf, subPath: rabbitmq.conf, readOnly: true}
+            - {name: config, mountPath: /etc/rabbitmq/enabled_plugins, subPath: enabled_plugins, readOnly: true}
+            - {name: config, mountPath: /etc/rabbitmq/advanced.config, subPath: advanced.config, readOnly: true}
+            - {name: user, mountPath: /etc/rabbitmq/conf.d/20-benchtop-user.conf, subPath: 20-benchtop-user.conf, readOnly: true}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: user
+          secret:
+            secretName: {{ $name }}
+            items:
+              - {key: 20-benchtop-user.conf, path: 20-benchtop-user.conf}
+        {{- if not $r.persistence.enabled }}
+        - name: data
+          emptyDir: {}
+        {{- end }}
+      {{- with include "benchtop.scheduling" $r }}{{- . | trim | nindent 6 }}{{- end }}
+  {{- if $r.persistence.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "rabbitmq") | nindent 10 }}
+          benchtop.dev/node: {{ $node }}
+      spec:
+        accessModes:
+          {{- toYaml $r.persistence.accessModes | nindent 10 }}
+        {{- with include "benchtop.storageClass" $r.persistence }}{{- . | trim | nindent 8 }}{{- end }}
+        resources:
+          requests:
+            storage: {{ $r.persistence.size }}
+  {{- end }}
+{{- end }}
+{{- end }}

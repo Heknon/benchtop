@@ -498,7 +498,7 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 {{- if ne (len $names) (len (uniq $names)) }}
 {{- fail "scenario and pipeline service names must be unique" }}
 {{- end }}
-{{- if and (gt (int .Values.api.replicaCount) 1) }}
+{{- if gt (int .Values.api.replicaCount) 1 }}
 {{- fail "api.replicaCount must be 1: run state and the game-day board live in memory" }}
 {{- end }}
 {{- $a := .Values.api.auth }}
@@ -507,7 +507,6 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 {{- end }}
 {{- if and (eq $a.mode "ldap") (or (not .Values.api.ldap.url) (not .Values.api.ldap.userBase)) }}
 {{- fail "api.auth.mode=ldap needs api.ldap.url and api.ldap.userBase" }}
-{{- end }}
 {{- end }}
 {{- end }}
 
@@ -550,9 +549,14 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 {{- if .Values.rabbitmq.erlangCookie.existingSecret }}{{ .Values.rabbitmq.erlangCookie.existingSecretKey }}{{ else }}cookie{{ end }}
 {{- end }}
 
-{{/* Registry prefix for images the controller starts. */}}
+{{/* Prefix the controller puts before the RabbitMQ images it starts (sandboxes, upgrades), e.g.
+"mirror.example.com/library/". Defaults to "<global.imageRegistry>/library/". */}}
 {{- define "benchtop.rabbitImagePrefix" -}}
-{{- .Values.rabbitmq.imagePrefix | default .Values.global.imageRegistry | default "" | trimSuffix "/" }}
+{{- if .Values.rabbitmq.imagePrefix }}
+{{- .Values.rabbitmq.imagePrefix }}
+{{- else if .Values.global.imageRegistry }}
+{{- printf "%s/library/" (trimSuffix "/" .Values.global.imageRegistry) }}
+{{- end }}
 {{- end }}
 
 {{/* RabbitMQ node memory for total_memory_available_override_value (1Gi -> 1GB, 768Mi -> 768MB). */}}

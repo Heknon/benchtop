@@ -1,8 +1,17 @@
 {{- if include "benchtop.grafanaBundled" . }}
 {{- $g := .Values.backends.victoriametrics.grafana }}
 {{- $name := include "benchtop.componentName" (dict "ctx" $ "component" "grafana") }}
-{{- $dashboards := .Files.Glob "files/grafana/dashboards/*.json" }}
+{{- $courses := list }}
+{{- if include "benchtop.otelOn" . }}{{ $courses = append $courses "observability" }}{{ end }}
+{{- if include "benchtop.rabbitOn" . }}{{ $courses = append $courses "rabbitmq" }}{{ end }}
+{{- $dashboards := dict }}
+{{- range $c := $courses }}
+{{- range $path, $_ := $.Files.Glob (printf "files/grafana/dashboards/%s/*.json" $c) }}
+{{- $_ := set $dashboards $path $c }}
+{{- end }}
+{{- end }}
 {{- $vl := .Values.backends.victorialogs }}
+{{- $vlOn := include "benchtop.backendOn" (dict "ctx" $ "id" "victorialogs") }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -20,7 +29,7 @@ data:
         jsonData:
           prometheusType: Prometheus
           timeInterval: 5s
-      {{- if $vl.enabled }}
+      {{- if $vlOn }}
       # Needs the victoriametrics-logs-datasource plugin (see GF_PLUGINS_PREINSTALL).
       - name: VictoriaLogs
         uid: victorialogs
@@ -34,13 +43,15 @@ data:
   dashboards.yaml: |
     apiVersion: 1
     providers:
-      - name: signal-lab
-        folder: Signal Lab
+      {{- range $c := $courses }}
+      - name: {{ $c }}
+        folder: {{ ternary "OpenTelemetry & Observability" "RabbitMQ" (eq $c "observability") }}
         type: file
         disableDeletion: true
         allowUiUpdates: false
         options:
-          path: /var/lib/grafana/dashboards/signal-lab
+          path: /var/lib/grafana/dashboards/{{ $c }}
+      {{- end }}
   {{- end }}
 {{- if $dashboards }}
 ---
@@ -49,8 +60,8 @@ kind: ConfigMap
 metadata:
   {{- include "benchtop.metadata" (dict "ctx" $ "component" "grafana" "name" (printf "%s-dashboards" $name)) | nindent 2 }}
 data:
-  {{- range $path, $_ := $dashboards }}
-  {{ base $path }}: |
+  {{- range $path, $c := $dashboards }}
+  {{ printf "%s--%s" $c (base $path) }}: |
     {{- $.Files.Get $path | nindent 4 }}
   {{- end }}
 {{- end }}
@@ -69,7 +80,7 @@ spec:
       labels:
         {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "grafana") | nindent 8 }}
       annotations:
-        checksum/provisioning: {{ printf "%s%s%s" (toYaml $dashboards) (include "benchtop.svcUrl" (dict "ctx" $ "component" "victoriametrics" "port" 8428)) (ternary (include "benchtop.victorialogsUrl" .) "" $vl.enabled) | sha256sum }}
+        checksum/provisioning: {{ printf "%s%s%s" (toYaml $dashboards) (include "benchtop.svcUrl" (dict "ctx" $ "component" "victoriametrics" "port" 8428)) (ternary (include "benchtop.victorialogsUrl" .) "" (eq $vlOn "true")) | sha256sum }}
     spec:
       {{- with include "benchtop.imagePullSecrets" . }}{{- . | trim | nindent 6 }}{{- end }}
       serviceAccountName: {{ include "benchtop.serviceAccountName" . }}
@@ -84,13 +95,19 @@ spec:
           image: {{ include "benchtop.image" (dict "image" $g.image "global" .Values.global "defaultTag" "latest") | quote }}
           imagePullPolicy: {{ $g.image.pullPolicy }}
           env:
-            {{- if $g.anonymousAdmin }}
-            # Anonymous admin, no login form: fine for a personal lab, not for a shared one.
             - name: GF_AUTH_ANONYMOUS_ENABLED
               value: "true"
+            {{- if $g.anonymousAdmin }}
+            # Anonymous admin, no login form: fine for a personal lab, not for a shared one.
             - name: GF_AUTH_ANONYMOUS_ORG_ROLE
               value: Admin
             - name: GF_AUTH_DISABLE_LOGIN_FORM
+              value: "true"
+            {{- else }}
+            # Anonymous viewers who may use Explore (the lessons link there); sign in to change anything.
+            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
+              value: Viewer
+            - name: GF_USERS_VIEWERS_CAN_EDIT
               value: "true"
             {{- end }}
             - name: GF_SECURITY_ALLOW_EMBEDDING
@@ -105,7 +122,7 @@ spec:
               value: "false"
             - name: GF_SERVER_ROOT_URL
               value: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" $g.publicUrl "host" "grafana" "port" 3000) | quote }}
-            {{- if and $vl.enabled $vl.grafanaPlugin }}
+            {{- if and $vlOn $vl.grafanaPlugin }}
             # Downloaded from grafana.com in the background at startup; Grafana
             # starts either way. Bake it into the image for offline clusters.
             - name: GF_PLUGINS_PREINSTALL
@@ -149,9 +166,12 @@ spec:
             - name: dashboard-providers
               mountPath: /etc/grafana/provisioning/dashboards
               readOnly: true
+            {{- range $c := $courses }}
             - name: dashboards
-              mountPath: /var/lib/grafana/dashboards/signal-lab
+              mountPath: /var/lib/grafana/dashboards/{{ $c }}
+              subPath: {{ $c }}
               readOnly: true
+            {{- end }}
             {{- end }}
       volumes:
         - name: storage
@@ -172,6 +192,11 @@ spec:
         - name: dashboards
           configMap:
             name: {{ $name }}-dashboards
+            items:
+              {{- range $path, $c := $dashboards }}
+              - key: {{ printf "%s--%s" $c (base $path) }}
+                path: {{ printf "%s/%s" $c (base $path) }}
+              {{- end }}
         {{- end }}
       {{- with include "benchtop.scheduling" $g }}{{- . | trim | nindent 6 }}{{- end }}
 ---

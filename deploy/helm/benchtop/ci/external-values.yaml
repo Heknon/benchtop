@@ -1,9 +1,13 @@
-# Every backend external: the chart deploys only the lab, runner, Collector and shop.
+# Every backend external and a mirror registry: the chart deploys Benchtop, the
+# runner, the Collector, the Signal Shop and the RabbitMQ lab.
 global:
   imageRegistry: mirror.example.com
+  imagePullSecrets: [{name: mirror-pull}]
+courses:
+  observability:
+    backends: [victoriametrics, jaeger, victorialogs, elastic]
 backends:
   victoriametrics:
-    enabled: true
     mode: external
     external:
       url: http://vmsingle.monitoring:8428
@@ -14,20 +18,17 @@ backends:
       grafanaToken:
         existingSecret: grafana-token
   jaeger:
-    enabled: true
     mode: external
     external:
       url: http://jaeger-query.tracing:16686
       publicUrl: https://jaeger.example.com
       otlpEndpoint: jaeger-collector.tracing:4317
   victorialogs:
-    enabled: true
     mode: external
     external:
       url: http://victorialogs.logging:9428
       publicUrl: https://logs.example.com
   elastic:
-    enabled: true
     mode: external
     external:
       elasticsearchUrl: https://es.example.com:443
@@ -45,9 +46,16 @@ collector:
       otlp/elastic:
         tls:
           insecure: false
+postgres:
+  mode: external
+  external:
+    existingSecret: benchtop-db
+rabbitmq:
+  erlangCookie:
+    existingSecret: rabbit-cookie
+controller:
+  sandbox:
+    storage: emptydir
 serviceAccount:
   create: false
-  name: signal-lab
-runner:
-  networkPolicy:
-    enabled: false
+  name: benchtop

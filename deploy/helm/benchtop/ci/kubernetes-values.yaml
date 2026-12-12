@@ -1,0 +1,36 @@
+# Plain Kubernetes: fixed UIDs, an Ingress instead of Routes, Elastic bundled.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 0
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+rabbitmq:
+  podSecurityContext:
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    runAsNonRoot: true
+controller:
+  sandbox:
+    runAsUser: 999
+    fsGroup: 999
+route:
+  enabled: false
+backendRoutes:
+  enabled: false
+courses:
+  observability:
+    backends: [victoriametrics, jaeger, victorialogs, elastic]
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  hosts:
+    site: benchtop.example.com
+    grafana: grafana.example.com
+  tls:
+    - secretName: benchtop-tls
+      hosts: [benchtop.example.com, grafana.example.com]
