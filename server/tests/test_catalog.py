@@ -150,3 +150,17 @@ def test_scenarios_are_per_course(make_client):
     assert c.get("/api/courses/observability/scenario").status_code == 200
     assert c.get("/api/courses/rabbitmq/scenario").status_code == 200
     assert c.get("/api/courses/terraform/scenario").status_code == 404
+
+
+def test_planned_outline_ids_cannot_reuse_pack_ids(tmp_path):
+    import shutil
+    from benchtop.catalog import Catalog
+
+    shutil.copytree(ROOT / "courses" / "rabbitmq", tmp_path / "rabbitmq")
+    (tmp_path / "later").mkdir()
+    (tmp_path / "later" / "course.yaml").write_text(
+        "id: later\ntitle: Later\nstatus: planned\noutline:\n  - {id: amqp, title: Clash}\n  - {id: fine, title: Fine}\n"
+    )
+    cat = Catalog.load(tmp_path)
+    assert any("outline item 'amqp'" in e for e in cat.errors)
+    assert not any("'fine'" in e for e in cat.errors)

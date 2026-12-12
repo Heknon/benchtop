@@ -15,5 +15,5 @@ outline:
   - {id: data, title: Data structures, summary: "The types and the commands that make them fast."}
   - {id: patterns, title: Patterns, summary: "Caching, rate limiting, queues and leaderboards."}
   - {id: durability, title: Durability, summary: "RDB, AOF and what you lose when."}
-  - {id: scale, title: Replication and Cluster, summary: "Replicas, Sentinel failover, hash slots."}
-  - {id: incidents, title: Incidents, summary: "Stampedes, hot keys, evictions and memory blow-ups."}
+  - {id: redis-scale, title: Replication and Cluster, summary: "Replicas, Sentinel failover, hash slots."}
+  - {id: redis-incidents, title: Incidents, summary: "Stampedes, hot keys, evictions and memory blow-ups."}

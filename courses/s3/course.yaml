@@ -13,7 +13,7 @@ color: "#569a31"
 topics: [S3 API, multipart, versioning, lifecycle, policies, presigned URLs, performance]
 outline:
   - {id: api, title: The S3 API, summary: "Buckets, objects, keys, listing and metadata."}
-  - {id: data, title: Moving data, summary: "Multipart uploads, ranges, checksums."}
+  - {id: s3-data, title: Moving data, summary: "Multipart uploads, ranges, checksums."}
   - {id: lifecycle, title: Versioning and lifecycle, summary: "Versions, delete markers, expiry and tiers."}
-  - {id: security, title: Access, summary: "Bucket policies, IAM, presigned URLs and encryption."}
-  - {id: scale, title: Performance and cost, summary: "Prefix design, request rates and the bill."}
+  - {id: s3-security, title: Access, summary: "Bucket policies, IAM, presigned URLs and encryption."}
+  - {id: s3-scale, title: Performance and cost, summary: "Prefix design, request rates and the bill."}

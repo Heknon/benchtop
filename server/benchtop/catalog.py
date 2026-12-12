@@ -398,6 +398,16 @@ class Catalog:
                     cat.pack_course[pack_id] = course.id
             cat.courses[course.id] = course
             cat.errors += course.errors
+        # A planned course's outline items become its packs, so claim their ids now.
+        claimed = dict(cat.pack_course)
+        for course in cat.courses.values():
+            for item in course.manifest.get("outline") or []:
+                oid = item.get("id") if isinstance(item, dict) else None
+                if not oid:
+                    continue
+                owner = claimed.setdefault(oid, course.id)
+                if owner != course.id:
+                    cat.errors.append(f"course {course.id}: outline item {oid!r} is already a pack or outline id in course {owner!r}; rename it before its lessons are written")
         for e in cat.errors:
             log.error("catalog: %s", e)
         return cat
