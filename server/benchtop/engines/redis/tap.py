@@ -47,7 +47,7 @@ _conn_ids = itertools.count(1)
 
 def summarize_args(argv: list) -> list[str]:
     """The first arguments of a command, shortened, with passwords masked."""
-    args = [text(a) for a in argv[1:6]]
+    args = [text(a) for a in argv[1:9]]
     name = text(argv[0]).upper() if argv else ""
     secret: set[int] = set()
     if name == "AUTH" and args:
@@ -58,7 +58,7 @@ def summarize_args(argv: list) -> list[str]:
         secret |= {i for i, a in enumerate(args) if a[:1] in (">", "#")}
     elif name == "CONFIG" and len(args) > 1 and args[1].lower() in ("requirepass", "masterauth"):
         secret.add(2)
-    return [("***" if i in secret else s if len(s) <= 60 else s[:57] + "...") for i, s in enumerate(args[:4])]
+    return [("***" if i in secret else s if len(s) <= 60 else s[:57] + "...") for i, s in enumerate(args[:8])]
 
 
 @dataclass

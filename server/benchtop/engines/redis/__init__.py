@@ -238,7 +238,7 @@ class RedisEngine(Engine):
         names = ", ".join(n["name"] for n in state["nodes"])
         self.say(run, f"{state['topology']} ready in {time.monotonic() - t0:.1f} s: {names}")
         run.emit("topology", topology_view(state, None))
-        env_ = run_env(state) | {"BENCHTOP_RUN_ID": run.id} | {k: str(v) for k, v in (rt.get("env") or {}).items()}
+        env_ = run_env(state) | {"BENCHTOP_RUN_ID": run.id, "MALLOC_ARENA_MAX": "2"} | {k: str(v) for k, v in (rt.get("env") or {}).items()}
         # Faults with no trigger apply before the program starts (for example a reply-hold rule).
         for ev in [e for e in events if "at" not in e and "after" not in e]:
             await self.apply(run, ev)

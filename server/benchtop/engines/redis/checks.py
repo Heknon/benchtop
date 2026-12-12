@@ -91,6 +91,8 @@ def _bound(spec: Any) -> str:
 
 
 def _subset(actual: Any, expected: Any) -> bool:
+    if expected == {}:
+        return isinstance(actual, dict)
     if isinstance(expected, dict) and not set(expected) <= {"gt", "gte", "lt", "lte", "min", "max", "eq"}:
         return isinstance(actual, dict) and all(k in actual and _subset(actual[k], v) for k, v in expected.items())
     return _match(actual, expected)
@@ -237,7 +239,7 @@ def _filter(ctx: dict, c: dict) -> list[dict]:
         err = c.get("err")
         if err == "none" and r.get("err"):
             continue
-        if err not in (None, "none", "any") and not re.search(str(err), r.get("err") or "", re.I):
+        if err not in (None, "none", "any") and not re.search(str(err).removeprefix("~"), r.get("err") or "", re.I):
             continue
         if err == "any" and not r.get("err"):
             continue
