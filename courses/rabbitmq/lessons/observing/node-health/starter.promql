@@ -1,0 +1,2 @@
+# TODO: memory headroom per node, as a fraction of the watermark limit.
+rabbitmq_process_resident_memory_bytes{job="rabbitmq"}

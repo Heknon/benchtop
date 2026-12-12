@@ -1,0 +1,32 @@
+18:02:27
+disconnecting rmq3
+18:02:37 rmq3 running=true rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:02:59 rmq3 running=true rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:03:20 rmq3 running=true rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:03:41 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:03:52 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:04:03 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:04:14 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:04:26 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:04:37 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:04:48 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:04:59 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+18:05:11 rmq3 running=false rmq1 sees: [rabbit@rmq2,rabbit@rmq1]
+reconnecting
+18:05:22 rmq3 running=true partitions: []
+18:05:33 rmq3 running=true partitions: []
+18:05:44 rmq3 running=true partitions: []
+18:05:56 rmq3 running=true partitions: []
+18:06:07 rmq3 running=true partitions: []
+18:06:18 rmq3 running=true partitions: []
+18:06:29 rmq3 running=true partitions: []
+18:06:40 rmq3 running=true partitions: []
+18:06:52 rmq3 running=true partitions: []
+rmq3-1  | 2026-12-11 17:56:01.403297+00:00 [info] <0.602.0> Starting rabbit_node_monitor (in pause_minority mode)[0m
+rmq3-1  | 2026-12-11 18:00:36.553112+00:00 [info] <0.2119.0> Starting rabbit_node_monitor (in pause_minority mode)[0m
+rmq3-1  | 2026-12-11 18:02:09.888381+00:00 [info] <0.4770.0> Starting rabbit_node_monitor (in pause_minority mode)[0m
+rmq3-1  | [38;5;214m2026-12-11 18:03:40.959616+00:00 [warning] <0.4770.0> Cluster minority/secondary status detected - awaiting recovery[0m
+rmq3-1  | [38;5;214m2026-12-11 18:03:40.963426+00:00 [warning] <0.4770.0> Cluster minority/secondary status detected - awaiting recovery[0m
+rmq3-1  | [38;5;160m2026-12-11 18:05:13.159092+00:00 [error] <0.5473.0> Mnesia(rabbit@rmq3): ** ERROR ** mnesia_event got {inconsistent_database, starting_partitioned_network, rabbit@rmq1}[0m
+rmq3-1  | [38;5;160m2026-12-11 18:05:13.159279+00:00 [error] <0.5473.0> Mnesia(rabbit@rmq3): ** ERROR ** mnesia_event got {inconsistent_database, starting_partitioned_network, rabbit@rmq2}[0m
+rmq3-1  | 2026-12-11 18:05:13.276016+00:00 [info] <0.5647.0> Starting rabbit_node_monitor (in pause_minority mode)[0m

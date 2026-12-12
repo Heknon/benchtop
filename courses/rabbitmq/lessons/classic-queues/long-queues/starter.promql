@@ -1,0 +1,3 @@
+# TODO: find the queue holding the most messages in the pipeline vhost.
+# Per-queue series come from /metrics/detailed (rabbitmq_detailed_queue_*).
+rabbitmq_detailed_queue_messages{vhost="pipeline"}

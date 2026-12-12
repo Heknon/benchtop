@@ -1,0 +1,21 @@
+id: reliability
+title: Not losing messages
+description: >
+  Where messages go when things fail: dead-letter exchanges, TTLs and length
+  limits; poison messages, retries with a delay, duplicates, slow handlers,
+  dropped connections and ordering. Every lesson runs your Python against the
+  real cluster and a downstream "ledger" that records each side effect, so the
+  checks see exactly what was lost, retried or applied twice.
+order: 20
+icon: shield
+modules:
+  - id: dead-letters
+    title: Dead letters, TTLs and limits
+    description: What happens to a message that is rejected, expires or doesn't fit.
+    assumes: [Manual acks survive a crash, Publisher confirms]
+    lessons: [dead-letter-exchange, ttl, max-length, policies-vs-arguments]
+  - id: failures
+    title: When processing fails
+    description: Consumers that cap retries, park poison messages, dedupe, reconnect and keep order.
+    assumes: [Dead-letter exchanges]
+    lessons: [poison-messages, delayed-retries, idempotent-consumers, consumer-timeout, client-recovery, single-active-consumer, guarantees]

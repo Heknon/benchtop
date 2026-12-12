@@ -1,0 +1,44 @@
+id: amqp
+title: AMQP from zero
+description: 'The model every RabbitMQ conversation assumes: exchanges, bindings and queues; acks, prefetch
+  and redelivery; publishing with confirms. Every lesson runs your Python against a real three-node cluster
+  and checks what the broker actually did.
+
+  '
+order: 10
+icon: route
+modules:
+- id: model
+  title: Exchanges, bindings and queues
+  description: Why a publisher never names a queue, and how a message finds its way.
+  assumes:
+  - Python basics
+  lessons:
+  - first-message
+  - exchanges-and-bindings
+  - topic-routing
+  - fanout-and-headers
+  - message-properties
+  - connections-and-channels
+  - permissions
+  - choosing-exchanges
+- id: consuming
+  title: Acks, prefetch and redelivery
+  description: What happens to a message between delivery and ack, and when a consumer dies.
+  assumes:
+  - The AMQP model
+  lessons:
+  - manual-acks
+  - prefetch
+  - nack-and-requeue
+  - redelivery
+- id: publishing
+  title: Publishing safely
+  description: Confirms, persistence, unroutable messages and channel errors.
+  assumes:
+  - The AMQP model
+  lessons:
+  - publisher-confirms
+  - persistence
+  - unroutable
+  - declare-and-channel-errors

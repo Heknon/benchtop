@@ -1,0 +1,2 @@
+# TODO: what fraction of deliveries are redeliveries? Divide two rates.
+sum(rate(rabbitmq_global_messages_redelivered_total[5m]))

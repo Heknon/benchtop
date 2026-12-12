@@ -1,0 +1,1 @@
+topk(1, sum by (queue) (rabbitmq_detailed_queue_messages{vhost="pipeline"}))

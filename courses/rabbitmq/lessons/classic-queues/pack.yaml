@@ -1,0 +1,20 @@
+id: classic-queues
+title: Classic queues and mirroring
+description: >
+  How a 3.x classic queue really works: one Erlang process on one node,
+  its storage and paging, why one queue tops out at one core, and classic
+  mirrored queues: policies, failover, synchronisation, promotion and what
+  mirroring costs. The queues your team runs today.
+order: 30
+icon: layers
+modules:
+  - id: internals
+    title: How a classic queue works
+    description: One process on one node, its storage, and why long queues hurt.
+    assumes: [The AMQP model]
+    lessons: [home-node, storage-and-paging, one-queue-one-core, sharding, long-queues]
+  - id: mirroring
+    title: Mirrored queues (3.x HA)
+    description: Policies, failover, synchronisation, promotion, placement and cost.
+    assumes: [A queue lives on one node]
+    lessons: [mirroring-policy, failover, mirror-sync, promotion, leader-placement, mirroring-cost]

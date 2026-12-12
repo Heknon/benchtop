@@ -1,0 +1,19 @@
+id: redis
+title: Redis
+tagline: Data structures, caching patterns, persistence and replication on a real Redis.
+description: >
+  Strings, hashes, lists, sets, sorted sets and streams; caching and expiry;
+  transactions and Lua; persistence; replication, Sentinel and Cluster; memory and
+  eviction; and the incidents caches cause.
+engine: static
+status: planned
+order: 50
+icon: database
+color: "#dc382d"
+topics: [data structures, caching, streams, persistence, replication, Sentinel, Cluster, eviction]
+outline:
+  - {id: data, title: Data structures, summary: "The types and the commands that make them fast."}
+  - {id: patterns, title: Patterns, summary: "Caching, rate limiting, queues and leaderboards."}
+  - {id: durability, title: Durability, summary: "RDB, AOF and what you lose when."}
+  - {id: scale, title: Replication and Cluster, summary: "Replicas, Sentinel failover, hash slots."}
+  - {id: incidents, title: Incidents, summary: "Stampedes, hot keys, evictions and memory blow-ups."}

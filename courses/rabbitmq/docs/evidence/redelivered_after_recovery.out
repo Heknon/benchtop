@@ -1,0 +1,24 @@
+# RabbitMQ 3.13.7: `redelivered` flag after a classic queue recovers from a node restart
+# Reproduced 2026-12-11 with scripts in the session scratchpad (repro.py), vhost rtest2.
+#
+# Setup: a durable classic queue homed on rmq2, no mirroring policy, N transient
+# messages published (delivery_mode=1). Then `docker restart rabbitmq-lab-rmq2-1`.
+# After the restart the queue is empty (transient messages are not recovered).
+# Publish 4 new messages, consume with prefetch 1, nack(requeue=true) each, read again.
+#
+# case                                       flags seen on 4 redeliveries
+# no restart (control)                       [False, True, True, True]
+# empty queue at restart (control)           [False, True, True, True]
+# 50 transient msgs at restart, x-queue-version=1   [False, False, False, False]
+# 50 transient msgs at restart, x-queue-version=2   [False, False, False, False]
+# same, mirrored again with ha-mode exactly 2 after   [False, False, False, False]
+#
+# Management API on the affected `billing` queue during a requeue loop:
+#   deliver ~10980/s, redeliver 0/s; application redelivered counter 0, failed 750k.
+#
+# Consequence for the lab: the pipeline reset recreates any consumer queue that the
+# previous drill left unmirrored (plugins/scenarios/pipeline/app.py, recreate_queue),
+# so a drill that restarts a node (lost-after-patch) cannot break redelivery metrics
+# for the next one (poison-pill).
+# Lesson for operators: on 3.13 the redelivered flag and rabbitmq_*_redelivered_total
+# are hints, not proof. Count attempts yourself (a header, or x-death on a DLX loop).

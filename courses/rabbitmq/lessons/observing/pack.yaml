@@ -1,0 +1,18 @@
+id: observing
+title: Observing RabbitMQ
+description: >
+  What to measure on a RabbitMQ cluster and how: the Prometheus endpoints
+  and what they cost, the handful of metrics that tell you the cluster is
+  healthy, node logs, and the dashboards and alerts an on-call team needs.
+  Queries run against VictoriaMetrics, scraping the lab's three nodes and the
+  order pipeline.
+order: 50
+icon: activity
+requires:
+  backends: [victoriametrics]
+modules:
+  - id: metrics
+    title: The metrics that matter
+    description: Endpoints, message rates, queue and node health, logs, silent drops, and the cost of it all.
+    assumes: [The AMQP model]
+    lessons: [prometheus-endpoints, message-rates, queue-health, node-health, logs, silent-drops, scrape-cost, management-stats, dashboard, alerts]

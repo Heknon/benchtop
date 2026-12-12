@@ -1,0 +1,160 @@
+# Recommended paths through the RabbitMQ course.
+#
+# Each step names a lesson pack and, optionally, the modules or lessons (slugs)
+# to take from it, or the lessons to skip. Steps marked `optional` are counted
+# apart from a path's core hours. Hours are computed from each lesson's
+# `minutes`, so they stay true as lessons change. Every reference is checked when
+# the course loads, and `python -m benchtop validate` fails on a broken one.
+
+paths:
+  - id: app-dev-new
+    title: App developer, new to RabbitMQ
+    icon: code
+    featured: true
+    level: beginner
+    audience: You write services that will publish and consume, and you have not used RabbitMQ before.
+    summary: >
+      The AMQP model from the first message onward, then everything an application
+      has to do so that messages are neither lost nor processed twice: acks and
+      prefetch, confirms, dead-lettering, retries, idempotency and recovering from
+      a lost connection. Ends with the client-side habits that keep a cluster
+      healthy, and two incidents caused by application code.
+    prerequisites: [Python basics]
+    outcomes:
+      - Choose an exchange type and bindings for a routing problem
+      - Consume with manual acks and a prefetch that fits the work
+      - Publish with confirms, persistence and mandatory routing
+      - Dead-letter, retry with delay and make consumers idempotent
+      - Recover from connection loss without losing or duplicating work
+    steps:
+      - pack: amqp
+      - pack: reliability
+      - pack: scale
+        lessons: [confirm-windows, prefetch-and-acks, connection-churn, channel-leaks, spreading-connections]
+        note: The client-side half of throughput; leave PerfTest and capacity to operators.
+      - pack: operations
+        lessons: [heartbeats]
+      - pack: observing
+        lessons: [message-rates, queue-health]
+        optional: true
+        note: Read your own queues' health in Grafana.
+      - pack: incidents
+        lessons: [poison-pill, missing-emails]
+        note: Two incidents an application team causes, and fixes.
+
+  - id: app-dev-experienced
+    title: App developer who already knows RabbitMQ
+    icon: rocket
+    level: intermediate
+    audience: You have shipped services on RabbitMQ and want to know where they can still lose, duplicate or stall messages.
+    summary: >
+      Skips the basics. Starts at the edges of the model (confirms, unroutable
+      messages, channel errors), goes deep on failure handling, then covers what
+      a queue really is on a 3.x cluster, flow control, connection hygiene and the
+      move to quorum queues. Finishes on four incidents rooted in client code.
+    prerequisites: [Declared exchanges, queues and bindings, Consumed with manual acks]
+    outcomes:
+      - Find the places your services can still lose or duplicate messages
+      - Explain why one queue is one core, and shard when it matters
+      - Recognise credit flow and size confirm windows and prefetch
+      - Plan an application's move from mirrored classic queues to quorum queues
+    steps:
+      - pack: amqp
+        lessons: [choosing-exchanges, redelivery, publisher-confirms, unroutable, declare-and-channel-errors]
+        note: A fast check of the edges; the rest of the model is assumed.
+      - pack: reliability
+        modules: [failures]
+        lessons: [policies-vs-arguments]
+      - pack: classic-queues
+        lessons: [home-node, one-queue-one-core, sharding, long-queues]
+      - pack: scale
+        lessons: [confirm-windows, prefetch-and-acks, credit-flow, message-size]
+      - pack: scale
+        modules: [connections]
+      - pack: operations
+        lessons: [heartbeats, migrating-to-quorum]
+      - pack: incidents
+        lessons: [poison-pill, publishers-hang, missing-emails, backlog-wont-drain]
+
+  - id: cluster-operator
+    title: Cluster operator
+    icon: server
+    featured: true
+    level: intermediate
+    audience: You run RabbitMQ clusters on VMs (or will), and you are the one paged when they misbehave.
+    summary: >
+      A short grounding in the model, then the work of the people on call:
+      forming and repairing a cluster, partitions, resource alarms, health checks,
+      feature flags, rolling upgrades and the road to 4.x; mirrored classic
+      queues and how they fail; measuring a cluster and alerting on it; load
+      testing and capacity. Ends with the incidents operators get paged for.
+    prerequisites: [Linux command line, Basic networking]
+    outcomes:
+      - Form, inspect and repair a cluster with rabbitmqctl and rabbitmq-diagnostics
+      - Handle partitions and memory, disk and file-descriptor alarms
+      - Run a rolling upgrade with feature flags and drain a node safely
+      - Build the dashboard and alerts a RabbitMQ cluster needs
+      - Load test with PerfTest and write a capacity plan
+    steps:
+      - pack: amqp
+        lessons: [first-message, exchanges-and-bindings, connections-and-channels, permissions, manual-acks, publisher-confirms]
+        note: Just enough of the model to read what applications do to your cluster.
+      - pack: operations
+      - pack: classic-queues
+      - pack: reliability
+        lessons: [policies-vs-arguments, max-length, consumer-timeout]
+      - pack: observing
+      - pack: scale
+        lessons: [perf-test, credit-flow, spreading-connections, backlog-headroom, capacity-plan]
+      - pack: incidents
+        lessons: [publishers-hang, hot-node, lost-after-patch, periodic-reconnects, minute-of-not-found]
+      - pack: incidents
+        lessons: [poison-pill, missing-emails, backlog-wont-drain]
+        optional: true
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: siren
+    level: advanced
+    audience: You already know RabbitMQ and want to get fast at diagnosing a cluster under pressure, alone or as a team on a game day.
+    summary: >
+      The minimum of observing and operations you need to read a sick cluster,
+      then all eight capstone incidents. Each starts with a message from a team
+      channel; you investigate with the same tools you would use at work and
+      answer timed questions about cause and fix. Works well as a facilitated
+      game day.
+    prerequisites: [Operated or built on RabbitMQ before]
+    outcomes:
+      - Go from a vague report to the cause using metrics, logs and the CLI
+      - Tell a client problem from a broker problem within minutes
+      - Pick the least risky fix while traffic is flowing
+    steps:
+      - pack: observing
+        lessons: [queue-health, node-health, logs, silent-drops]
+      - pack: operations
+        lessons: [cli-inspection, partitions, memory-alarm, disk-alarm, health-checks]
+      - pack: reliability
+        lessons: [poison-messages, consumer-timeout]
+        optional: true
+        note: Read these first if the poison-pill or backlog incidents stump you.
+      - pack: incidents
+
+  - id: full
+    title: The full course
+    icon: map
+    level: mixed
+    audience: You want all of it, in the order the lessons build on each other.
+    summary: >
+      Every lesson: the AMQP model, not losing messages, classic queues and
+      mirroring, throughput and capacity, observing a cluster, running it, and
+      the incident capstone.
+    outcomes:
+      - Everything in the other paths, and the reasons that connect them
+    steps:
+      - amqp
+      - reliability
+      - classic-queues
+      - scale
+      - observing
+      - operations
+      - incidents

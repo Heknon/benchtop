@@ -1,0 +1,20 @@
+id: kubernetes
+title: OpenShift & Kubernetes
+tagline: Deploy, debug and operate workloads on a real cluster, the way a platform team does.
+description: >
+  Pods, deployments and services; config, secrets and storage; routes and ingress;
+  security contexts and SCCs; requests, limits and scheduling; operators; and
+  debugging broken workloads under time pressure.
+engine: static
+status: planned
+order: 40
+icon: ship
+color: "#ee0000"
+topics: [Pods, Deployments, Services, Routes, SCCs, RBAC, storage, scheduling, operators, troubleshooting]
+outline:
+  - {id: workloads, title: Workloads, summary: "Pods, deployments, rollouts and probes."}
+  - {id: networking, title: Networking, summary: "Services, routes, ingress and network policies."}
+  - {id: config, title: Config and storage, summary: "ConfigMaps, secrets, PVCs and StatefulSets."}
+  - {id: security, title: Security, summary: "RBAC, security contexts and OpenShift SCCs."}
+  - {id: operations, title: Operating a cluster, summary: "Scheduling, quotas, operators, upgrades."}
+  - {id: incidents, title: Incidents, summary: "CrashLoopBackOff, pending pods, DNS and certificate failures."}

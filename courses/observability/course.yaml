@@ -1,0 +1,23 @@
+id: observability
+title: OpenTelemetry & Observability
+tagline: Instrument with the real OpenTelemetry SDK, run a real Collector, investigate with real backends.
+description: >
+  Write Python against the OpenTelemetry SDK and watch every span, metric and log
+  arrive through a real Collector in VictoriaMetrics, VictoriaLogs, Jaeger and Elastic.
+  Then learn the judgment: what to emit, what it costs, SLOs, chaos experiments and
+  incidents investigated from telemetry alone. Formerly Signal Lab.
+engine: otel
+status: live
+order: 10
+icon: activity
+color: "#7c5cff"
+level: beginner to advanced
+topics: [OpenTelemetry, Collector, MetricsQL, LogsQL, Jaeger, Elastic, SLOs, chaos engineering]
+backends:
+  # Overridden per deployment with BENCHTOP_OBSERVABILITY_BACKENDS.
+  enabled: [victoriametrics, jaeger, victorialogs]
+scenarios: [shop]
+scenario:
+  reset_loadgen: false   # a reset clears faults but keeps traffic flowing
+  default_rps: 2
+  max_rps: 50

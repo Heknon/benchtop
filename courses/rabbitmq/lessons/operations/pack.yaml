@@ -1,0 +1,47 @@
+id: operations
+title: Running the cluster on VMs
+description: 'The work of the people on call: forming and repairing a cluster, the resource alarms that block publishers,
+  maintenance, upgrades, and the path from 3.x mirrored queues to 4.x quorum queues. Most lessons give you a throwaway
+  sandbox cluster you are allowed to break.
+
+  '
+order: 40
+icon: server
+modules:
+- id: cluster
+  title: The cluster
+  description: Forming, inspecting and repairing a cluster, what it replicates, partitions and honest health checks.
+  assumes:
+  - A queue lives on one node
+  lessons:
+  - cluster-formation
+  - cli-inspection
+  - what-is-replicated
+  - node-wont-join
+  - partitions
+  - health-checks
+- id: resources
+  title: Memory, disk and file descriptors
+  description: The alarms that stop publishers, how to size the limits, and clients that survive them.
+  assumes:
+  - Publishing safely
+  lessons:
+  - memory-watermark
+  - memory-alarm
+  - memory-breakdown
+  - disk-alarm
+  - file-descriptors
+  - heartbeats
+- id: maintenance
+  title: Maintenance and upgrades
+  description: Feature flags, backups, safe restarts, minor upgrades, and the road to 4.x and quorum queues.
+  assumes:
+  - Mirrored queues
+  - The cluster
+  lessons:
+  - feature-flags
+  - definitions
+  - drain-and-restart
+  - rolling-upgrade
+  - whats-different-in-4
+  - migrating-to-quorum

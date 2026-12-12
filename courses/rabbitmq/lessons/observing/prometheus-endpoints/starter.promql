@@ -1,0 +1,2 @@
+# TODO: messages received per second across the whole cluster.
+rabbitmq_global_messages_received_total

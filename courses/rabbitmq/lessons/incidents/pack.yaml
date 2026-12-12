@@ -1,0 +1,16 @@
+id: incidents
+title: Incidents
+description: >
+  The capstone. Each incident starts with a message from a team channel, the
+  way real ones do. The order pipeline runs normally for a few minutes, then
+  a hidden fault starts. Find when it started, where the cause is and what is
+  happening, using the management UI, Grafana and MetricsQL, then prove it
+  with a query.
+order: 70
+icon: siren
+modules:
+  - id: capstone
+    title: Incidents
+    description: Eight faults from real RabbitMQ rotations, each with a misleading first symptom.
+    assumes: [The metrics that matter]
+    lessons: [poison-pill, publishers-hang, missing-emails, backlog-wont-drain, hot-node, lost-after-patch, periodic-reconnects, minute-of-not-found]

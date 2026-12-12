@@ -1,0 +1,13 @@
+processors:
+  batch:
+    timeout: 200ms
+  # TODO: define an attributes processor (e.g. attributes/scrub)
+  #       to delete app.card.number and hash user.email
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      # TODO: add your attributes processor here, before batch
+      processors: [batch]
+      exporters: [otlphttp/lab]

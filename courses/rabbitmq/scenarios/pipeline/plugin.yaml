@@ -1,0 +1,47 @@
+id: pipeline
+title: The order pipeline
+description: >
+  A small production system on the lab's cluster: an order publisher, three
+  consumers (billing, shipping, email) and a reporting batch job, in vhost
+  `pipeline`, with mirrored classic queues. Inject faults into any part of it,
+  or into the cluster itself.
+
+settings:
+  orders:    {env: PIPELINE_ORDERS_URL,    default: "http://orders:8080"}
+  billing:   {env: PIPELINE_BILLING_URL,   default: "http://billing:8080"}
+  shipping:  {env: PIPELINE_SHIPPING_URL,  default: "http://shipping:8080"}
+  email:     {env: PIPELINE_EMAIL_URL,     default: "http://email:8080"}
+  reporting: {env: PIPELINE_REPORTING_URL, default: "http://reporting:8080"}
+  cluster:   {env: BENCHTOP_RABBITMQ_CONTROLLER_URL, default: "http://controller:8002"}
+
+services:
+  - id: orders
+    title: orders
+    description: Publishes orders to the `orders` topic exchange with confirms, 40 a second.
+    url: "{orders}"
+    role: loadgen
+    calls: [billing, shipping, email, reporting]
+  - id: billing
+    title: billing
+    description: Charges each order. Queue `billing`, home node rmq2, two workers.
+    url: "{billing}"
+  - id: shipping
+    title: shipping
+    description: Books a courier. Queue `shipping`, home node rmq3.
+    url: "{shipping}"
+  - id: email
+    title: email
+    description: Sends the confirmation email. Queue `email`, home node rmq1.
+    url: "{email}"
+  - id: reporting
+    title: reporting
+    description: A batch job that drains `reporting` every 30 seconds.
+    url: "{reporting}"
+  - id: cluster
+    title: cluster
+    description: The three RabbitMQ nodes. Stop, kill or partition a node; lower a watermark.
+    url: "{cluster}"
+    role: cluster
+
+runner_env:
+  PIPELINE_VHOST: pipeline

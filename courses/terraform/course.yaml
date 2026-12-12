@@ -1,0 +1,19 @@
+id: terraform
+title: Terraform on OpenShift
+tagline: Plan, apply and refactor real infrastructure on OpenShift without breaking it.
+description: >
+  Terraform from zero, state and teamwork, managing projects, RBAC and Helm releases
+  on OpenShift, structuring Terraform for a platform team, and incidents on a shared
+  platform. The outline and concept map are done; lessons are being written.
+engine: static
+status: planned
+order: 30
+icon: blocks
+color: "#7b42bc"
+topics: [Terraform, state, modules, terraform test, OpenShift provider, Helm provider, import, drift]
+outline:
+  - {id: core, title: Terraform from zero, summary: "The plan/apply loop, variables, for_each vs count, conditions, modules and terraform test."}
+  - {id: state, title: "State, refactoring and teams", summary: "State surgery, drift, lost state, import and removed blocks, remote state and locking."}
+  - {id: openshift, title: Terraform on OpenShift, summary: "Projects, apps, config and secrets, RBAC, Helm releases, and fields the cluster writes too."}
+  - {id: design, title: Judgment, summary: "How a team should structure and run Terraform for OpenShift."}
+  - {id: incidents, title: Incidents, summary: "Capstone investigations on acme's platform."}

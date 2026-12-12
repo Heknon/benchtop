@@ -1,0 +1,1 @@
+sum by (node) (rate(rabbitmq_global_messages_unroutable_dropped_total[2m]))

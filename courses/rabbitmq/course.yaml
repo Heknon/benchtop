@@ -1,0 +1,22 @@
+id: rabbitmq
+title: RabbitMQ
+tagline: From your first message to running a cluster through incidents, on a real three-node RabbitMQ 3.13.
+description: >
+  The AMQP model, reliable publishing and consuming, classic queues and mirroring,
+  operating and observing a cluster, sizing it, and investigating incidents on a live
+  order pipeline. Every exercise runs against a real three-node cluster and is graded
+  on what the broker actually did. Formerly RabbitMQ Lab.
+engine: rabbitmq
+status: live
+order: 20
+icon: rabbit
+color: "#ff6600"
+level: beginner to advanced
+topics: [AMQP, pika, reliability, mirroring, quorum queues, cluster operations, PromQL, capacity, incidents]
+backends:
+  enabled: [victoriametrics]   # BENCHTOP_RABBITMQ_BACKENDS
+scenarios: [pipeline]
+scenario:
+  reset_loadgen: true    # in the pipeline, `orders` is both the load generator and a fault target
+  default_rps: 40
+  max_rps: 50

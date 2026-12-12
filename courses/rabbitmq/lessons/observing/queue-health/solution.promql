@@ -1,0 +1,1 @@
+sum by (queue) (max_over_time(rabbitmq_detailed_queue_messages_ready{vhost="pipeline"}[2m])) > 0 unless sum by (queue) (rabbitmq_detailed_queue_consumers{vhost="pipeline"}) > 0

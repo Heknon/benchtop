@@ -1,0 +1,16 @@
+=== mirrored: ha-mode exactly 2, automatic sync
+leader: rabbit@rmq2 mirrors: ['rabbit@rmq3'] synced: ['rabbit@rmq3'] messages 1000
+killing leader (docker kill, unclean): [' Container cluster-rmq2-1 Killed']
+after kill: leader rabbit@rmq3 state running messages 1000 mirrors ['rabbit@rmq1']
+[' Container cluster-rmq2-1 Started']
+after rejoin: leader rabbit@rmq3 mirrors ['rabbit@rmq1'] synced ['rabbit@rmq1']
+
+=== manual sync: a rejoined mirror starts empty and stays unsynchronised
+leader rabbit@rmq3 mirrors ['rabbit@rmq1'] synced ['rabbit@rmq1']
+restart mirror rmq1 [' Container cluster-rmq1-1 Started']
+mirror back: mirrors ['rabbit@rmq2'] synced []
+now stop the leader CLEANLY (rabbitmqctl stop_app); ha-promote-on-shutdown defaults to when-synced
+['Stopping rabbit application on node rabbit@rmq3 ...']
+after clean leader stop: state running leader rabbit@rmq3 messages None
+['Starting node rabbit@rmq3 ...']
+leader back: state running node rabbit@rmq3 messages 1000

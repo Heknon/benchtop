@@ -1,0 +1,25 @@
+id: scale
+title: Throughput and capacity
+description: >
+  What it takes to move tens of thousands of messages a second: confirms
+  that don't wait, consumers that don't stall, connections and channels that
+  don't churn or leak, and a cluster sized to survive a consumer outage.
+  Every lesson measures what your code actually did on the broker.
+order: 60
+icon: gauge
+modules:
+  - id: throughput
+    title: Throughput
+    description: Confirms, prefetch and acks tuned for rate, not just correctness.
+    assumes: [Publisher confirms, Prefetch and fair dispatch]
+    lessons: [perf-test, confirm-windows, prefetch-and-acks, credit-flow, message-size]
+  - id: connections
+    title: Connections and channels at scale
+    description: Long-lived connections, closed channels, and spreading clients over the nodes.
+    assumes: [One connection, many channels]
+    lessons: [connection-churn, channel-leaks, spreading-connections]
+  - id: capacity
+    title: Capacity
+    description: Sizing memory and disk for the backlog a consumer outage leaves behind.
+    assumes: [The memory watermark on a VM]
+    lessons: [backlog-headroom, capacity-plan]

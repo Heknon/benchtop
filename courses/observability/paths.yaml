@@ -1,0 +1,161 @@
+# Recommended paths through the Observability course (OpenTelemetry, the
+# Collector, VictoriaMetrics, VictoriaLogs, Jaeger and Elastic).
+#
+# Each step names a lesson pack and, optionally, the modules or lessons (slugs)
+# to take from it, or the lessons to skip. `optional` steps are counted apart
+# from a path's core hours. Hours come from each lesson's `minutes`. References
+# are checked when the course loads; `python -m benchtop validate` fails on a broken one.
+
+paths:
+  - id: instrumenting-services
+    title: Developer instrumenting a service
+    icon: code
+    featured: true
+    level: beginner
+    audience: You write services and need them to emit traces, metrics and logs that someone can actually use.
+    summary: >
+      OpenTelemetry from first principles with the real Python SDK: spans and
+      their attributes, errors and semantic conventions, context propagation over
+      HTTP and queues, the metric instruments and cardinality, structured logs
+      correlated with traces, and the SDK knobs. Then you query what you emitted
+      and review real instrumentation for what is missing and what is noise.
+    prerequisites: [Python basics]
+    outcomes:
+      - Instrument a service with traces, metrics and logs that correlate
+      - Propagate context across HTTP calls and message queues
+      - Pick the right metric instrument and keep cardinality in check
+      - Query your own telemetry with MetricsQL and LogsQL
+      - Review instrumentation for gaps and waste
+    steps:
+      - pack: otel-core
+      - pack: metrics-victoriametrics
+        modules: [metricsql]
+      - pack: logs-victorialogs
+        lessons: [word-filters, field-filters, trace-logs]
+      - pack: practice
+        modules: [signals]
+
+  - id: sre-on-call
+    title: SRE and on-call investigator
+    icon: siren
+    featured: true
+    level: intermediate
+    audience: You get paged, and you need to find what is wrong with a system you did not write, fast.
+    summary: >
+      Enough OpenTelemetry to read any service's telemetry, then query fluency in
+      MetricsQL and LogsQL, Grafana dashboards, and the methods teams use to
+      watch systems: RED, USE, golden signals, SLOs, error budgets and burn-rate
+      alerts. Finishes with chaos experiments and seven incidents on the Signal
+      Shop.
+    prerequisites: [Read a dashboard before, Comfortable with a terminal]
+    outcomes:
+      - Answer "what is broken and since when" from metrics, logs and traces
+      - Write SLOs and burn-rate alerts that page for the right reasons
+      - Run a chaos experiment with a hypothesis and abort conditions
+      - Work an incident from symptom to cause
+    steps:
+      - pack: otel-core
+        modules: [orientation]
+        lessons: [first-span, attributes-events, errors-status, propagation-http, counters, histograms, log-correlation]
+        note: Just enough to know what each signal can and cannot tell you.
+      - pack: metrics-victoriametrics
+      - pack: logs-victorialogs
+      - pack: practice
+        modules: [methods, chaos, incidents]
+
+  - id: platform-collector
+    title: Platform team running the telemetry pipeline
+    icon: workflow
+    level: intermediate
+    audience: You run the Collector and the backends for other teams, and you own the bill.
+    summary: >
+      How SDKs hand telemetry to a pipeline, then real Collector configs: filtering
+      noise, redacting attributes, OTTL transforms, tail sampling and span metrics.
+      Adds cardinality, sampling and views at the SDK end, and the economics of
+      telemetry, so you can say no to the right things.
+    prerequisites: [YAML, Basic OpenTelemetry vocabulary]
+    outcomes:
+      - Build Collector pipelines that filter, redact, transform and sample
+      - Derive metrics from spans instead of paying for both
+      - Control cardinality and volume at the SDK and in the pipeline
+      - Estimate and cut the cost of telemetry
+    steps:
+      - pack: otel-core
+        modules: [orientation, context, sdk]
+        lessons: [first-span, semantic-conventions, cardinality, exemplars]
+      - pack: collector
+      - pack: metrics-victoriametrics
+        lessons: [select-series, rate-counters, metric-types, explore-labels]
+      - pack: practice
+        lessons: [cost-of-telemetry, review-overinstrumented]
+      - pack: logs-victorialogs
+        lessons: [log-volume]
+        optional: true
+
+  - id: elastic-teams
+    title: Teams on Elastic Observability
+    icon: search
+    level: beginner
+    audience: Your organisation sends OpenTelemetry to Elastic, and you want to find your way around Kibana APM, Discover and ES|QL.
+    summary: >
+      A short OpenTelemetry grounding, then Kibana's APM UI (services, service
+      map, waterfalls, failing services, logs in context), ES|QL for counts,
+      latency and failure rates, and a dashboard and alert rule. Needs the Elastic
+      backend enabled on this deployment.
+    prerequisites: [The Elastic backend enabled by your administrator]
+    outcomes:
+      - Navigate services, the service map and trace waterfalls in Kibana
+      - Answer latency and failure questions with ES|QL
+      - Build a dashboard and a latency alert rule
+    steps:
+      - pack: otel-core
+        modules: [orientation]
+        lessons: [first-span, attributes-events, errors-status, log-correlation]
+      - pack: elastic-guide
+      - pack: practice
+        lessons: [red-method, sli-slo, incident-bad-deploy, incident-silent-failure]
+        optional: true
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: zap
+    level: advanced
+    audience: You already query metrics and logs every day and want practice under pressure, alone or as a facilitated game day.
+    summary: >
+      Quick refreshers on the queries an investigation leans on, then chaos
+      experiments and every Signal Shop incident: tail latency, retry storms,
+      saturation, a bad deploy, silent failures, a memory leak and a cardinality
+      explosion. Each one is timed and graded on cause and fix.
+    prerequisites: [MetricsQL or PromQL, Reading traces]
+    outcomes:
+      - Narrow a symptom to one service and one cause in minutes
+      - Spot retry amplification and saturation in the signals
+      - Run a game day for your team
+    steps:
+      - pack: metrics-victoriametrics
+        lessons: [latency-percentiles, error-ratio, find-slow-service]
+      - pack: logs-victorialogs
+        lessons: [trace-logs, error-ratio, find-failing-service]
+      - pack: practice
+        modules: [chaos, incidents]
+
+  - id: full
+    title: The full course
+    icon: map
+    level: mixed
+    audience: You want all of it, in the order the lessons build on each other.
+    summary: >
+      Every lesson: OpenTelemetry foundations, the Collector, metrics with
+      VictoriaMetrics and Grafana, logs with VictoriaLogs, observability in
+      practice, and the Elastic guide as an optional track.
+    outcomes:
+      - Everything in the other paths, and the reasons that connect them
+    steps:
+      - otel-core
+      - collector
+      - metrics-victoriametrics
+      - logs-victorialogs
+      - practice
+      - pack: elastic-guide
+        optional: true
+        note: Needs the Elastic backend; skip it if your deployment does not run Elastic.

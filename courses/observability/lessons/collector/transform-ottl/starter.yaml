@@ -1,0 +1,13 @@
+processors:
+  batch:
+    timeout: 200ms
+  # TODO: define a transform processor (e.g. transform/legacy) with
+  #       trace_statements for context: span and context: resource
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      # TODO: add your transform processor here, before batch
+      processors: [batch]
+      exporters: [otlphttp/lab]

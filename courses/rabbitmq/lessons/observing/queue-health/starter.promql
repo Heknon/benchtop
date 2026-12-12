@@ -1,0 +1,2 @@
+# TODO: queues with ready messages and no consumers.
+sum by (queue) (rabbitmq_detailed_queue_messages_ready{vhost="pipeline"})

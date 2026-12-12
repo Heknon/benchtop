@@ -1,0 +1,16 @@
+processors:
+  batch:
+    timeout: 200ms
+
+# TODO: define a top-level `connectors:` section with `spanmetrics`
+#       (set metrics_flush_interval: 1s and explicit histogram buckets)
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      # TODO: keep otlphttp/lab AND add spanmetrics here
+      exporters: [otlphttp/lab]
+    # TODO: add a metrics pipeline (e.g. metrics/red) receiving from
+    #       [spanmetrics] and exporting to [otlphttp/lab]

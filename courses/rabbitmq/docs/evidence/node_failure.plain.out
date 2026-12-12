@@ -1,0 +1,11 @@
+=== unmirrored classic queue, home node stopped
+home node: rabbit@rmq2 messages: None
+[' Container cluster-rmq2-1 Stopped']
+publish while down: NackError 0 message(s) NACKed
+declare while down: (404, "NOT_FOUND - queue 'plain.q' in vhost '/' process is stopped by supervisor")
+consume while down: (404, "NOT_FOUND - queue 'plain.q' in vhost '/' process is stopped by supervisor")
+API state: stopped
+transient queue while down: 404
+[' Container cluster-rmq2-1 Started']
+after restart state running messages None (5 persistent + 5 transient published)
+transient queue after restart: 404

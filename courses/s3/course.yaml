@@ -1,0 +1,19 @@
+id: s3
+title: S3 & Object Storage
+tagline: Buckets, objects and policies against a real S3-compatible store.
+description: >
+  The S3 API from the SDK; keys, prefixes and listing; multipart uploads;
+  versioning and lifecycle; bucket policies, IAM and presigned URLs; consistency;
+  and cost and performance at scale.
+engine: static
+status: planned
+order: 60
+icon: archive
+color: "#569a31"
+topics: [S3 API, multipart, versioning, lifecycle, policies, presigned URLs, performance]
+outline:
+  - {id: api, title: The S3 API, summary: "Buckets, objects, keys, listing and metadata."}
+  - {id: data, title: Moving data, summary: "Multipart uploads, ranges, checksums."}
+  - {id: lifecycle, title: Versioning and lifecycle, summary: "Versions, delete markers, expiry and tiers."}
+  - {id: security, title: Access, summary: "Bucket policies, IAM, presigned URLs and encryption."}
+  - {id: scale, title: Performance and cost, summary: "Prefix design, request rates and the bill."}
