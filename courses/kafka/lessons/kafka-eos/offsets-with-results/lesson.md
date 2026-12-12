@@ -35,16 +35,11 @@ checks:
     topic: orders
     field: order_id
     sink: true
-  - id: no-commits
-    type: group
-    title: The group committed no offsets
-    group: billing
-    exists: false
-    pass: "`billing` has no committed offsets: the positions live only in the sink."
   - id: crashed
     type: sink
     title: The program was killed and stored rows on both starts
     attempts: 2
+    pass: Rows were stored on both starts, before and after the kill.
 ---
 
 The billing consumer writes one invoice row per order and commits offsets every

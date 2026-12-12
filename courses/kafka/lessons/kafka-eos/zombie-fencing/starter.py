@@ -12,6 +12,7 @@ consumer = Consumer(kafkalab.client_config(
     auto_offset_reset="earliest",
     enable_auto_commit=False,
     isolation_level="read_committed",
+    session_timeout_ms=10000,
 ))
 # Both pods were deployed as slot "a" by mistake, so they share one transactional id.
 producer = Producer(kafkalab.client_config(transactional_id=kafkalab.PREFIX + "invoicer-a"))

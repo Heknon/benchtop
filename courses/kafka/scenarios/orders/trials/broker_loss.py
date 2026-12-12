@@ -98,7 +98,7 @@ def broker_loss(t: Trial, rate: int = 1000, before_s: float = 8, down_s: float =
     try:
         if not write(before_s if not throttle_bps else round(before_s / (burst_s + pause_s)) * (burst_s + pause_s) + burst_s * 0.9):
             return
-        md = t.admin.list_topics(topic, timeout=10)
+        md = t.admin.list_topics(timeout=10)  # a named request may auto-create; a full one never does
         killed = md.topics[topic].partitions[0].leader
         killed_at[0] = time.time()
         t.broker("kill", killed)

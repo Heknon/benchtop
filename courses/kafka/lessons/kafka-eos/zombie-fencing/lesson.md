@@ -36,9 +36,8 @@ checks:
   - id: zombie-stopped
     type: output
     title: Pod 1 reported the fencing and stopped
-    stream: all
-    regex: "(?i)^\\[1\\] .*fenc"
-    fail: "Pod 1 printed nothing about being fenced."
+    regex: "^\\[1\\] .*fenced.*exiting"
+    fail: "Pod 1 did not print that it was fenced and exiting."
   - id: takeover
     type: records
     title: Pod 2 wrote committed invoices
@@ -68,9 +67,13 @@ pod 2:                  init (epoch 1): aborts pod 1's open txn
 
 The error is `PRODUCER_FENCED`: "There is a newer producer with the same
 transactionalId which fences the current one." Java's `TransactionManager`
-moves to `FATAL_ERROR` on it; librdkafka raises a `KafkaException` whose
-`KafkaError.fatal()` is `True`. A fatal producer cannot be used again: every
-later call fails too.
+moves to `FATAL_ERROR` on it. librdkafka logs `Fatal error: Local: This
+instance has been fenced by a newer instance`, and the next call raises: in
+this lab's runs that was `produce()`, with `KafkaError{code=_FATAL,...,
+str="Unable to produce message: Local: Fatal error"}`, an error whose
+`fatal()` is `False`; the transactional calls raise errors with `fatal()`
+`True`. Check for both. A fatal producer cannot be used again: every later
+call fails too.
 
 ## What the zombie must do
 
@@ -78,8 +81,10 @@ Exit, quickly, without committing anything:
 
 ```python
 except KafkaException as e:
-    if not e.args[0].fatal():
+    err = e.args[0]
+    if not (err.fatal() or err.code() == KafkaError._FATAL):
         raise
+    print(f"pod {pod}: fenced by a newer instance, exiting")
     consumer.close()   # leave the group now, so the partitions move
     sys.exit(1)
 ```
@@ -104,8 +109,8 @@ were never committed; the next owner reprocesses those records.
 
 Two pods run your program; pod 2 starts 5 seconds after pod 1, with the same
 transactional id. The starter catches the error, makes a new producer with a
-fresh id, and carries on. Make pod 1 recognise the fatal error, close its
-consumer and exit with a non-zero code, so that pod 2 takes over and every
+fresh id, and carries on. Make pod 1 recognise the fatal error, print that it
+was fenced and is exiting, close its consumer and exit with a non-zero code, so that pod 2 takes over and every
 order gets exactly one committed invoice.
 
 ### What to look for

@@ -14,6 +14,7 @@ import json
 import logging
 import multiprocessing
 import os
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -162,7 +163,9 @@ class Ops:
     def _offsets(self, topic: str, spec: str = "latest", at_ms: int | None = None, committed: bool = False) -> dict[int, int]:
         """Per partition: ``latest`` (high watermark), ``earliest`` (log start), ``time``;
         ``committed=True`` asks with read_committed, so ``latest`` is the last stable offset."""
-        md = self.admin.list_topics(topic, timeout=10)
+        # Not list_topics(topic): a named metadata request may auto-create the topic, and the
+        # client then keeps refreshing it, so a deleted topic would come back. A full request never creates.
+        md = self.admin.list_topics(timeout=10)
         parts = list(md.topics[topic].partitions) if topic in md.topics else []
         if not parts:
             return {}
@@ -322,6 +325,16 @@ def _init(conf: dict) -> None:
     import signal
 
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    # Exit with the API: an orphaned worker keeps its admin client, which keeps refreshing
+    # metadata for every topic it ever touched (and can bring deleted ones back).
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
     _OPS = Ops(conf)
 
 

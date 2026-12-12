@@ -1,0 +1,23 @@
+id: kafka-production
+title: Kafka in production
+description: Running Kafka clients for real, from TLS, SASL and ACLs to client statistics, throughput, quotas, unit tests without a cluster, asyncio services and failovers.
+order: 70
+modules:
+  - id: security
+    title: Security from the client side
+    description: Connecting with TLS and SASL, a client that hangs on a protocol mismatch, and reading authorization errors.
+    assumes: [your first records]
+    skip_if: your clients connect with SASL_SSL and you can read an authorization error
+    lessons: [connecting-securely, hanging-connections, authorization-errors]
+  - id: performance
+    title: Performance and observability
+    description: Client statistics, measuring throughput and latency, finding a hot partition, and what a throttled client sees.
+    assumes: [delivery reports, the poll loop]
+    skip_if: you measure client throughput and read client statistics
+    lessons: [client-statistics, measuring-clients, hot-partitions, throttled]
+  - id: engineering
+    title: Testing, async and failover
+    description: Unit tests on librdkafka's mock cluster, producing from asyncio, consuming after a cluster failover, and a production readiness review.
+    assumes: [delivery reports]
+    skip_if: you unit-test Kafka code without a cluster and run clients in asyncio services
+    lessons: [mock-cluster, asyncio, after-a-failover, readiness-review]

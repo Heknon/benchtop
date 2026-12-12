@@ -3,7 +3,7 @@ import os
 import sys
 import time
 
-from confluent_kafka import Consumer, KafkaException, Producer
+from confluent_kafka import Consumer, KafkaError, KafkaException, Producer
 
 import kafkalab
 
@@ -13,6 +13,7 @@ consumer = Consumer(kafkalab.client_config(
     auto_offset_reset="earliest",
     enable_auto_commit=False,
     isolation_level="read_committed",
+    session_timeout_ms=10000,
 ))
 # Both pods were deployed as slot "a" by mistake, so they share one transactional id.
 producer = Producer(kafkalab.client_config(transactional_id=kafkalab.PREFIX + "invoicer-a"))
@@ -58,11 +59,12 @@ try:
             commit_batch()
 except KafkaException as e:
     err = e.args[0]
-    if not err.fatal():
+    # produce() reports a fenced producer as _FATAL; the transactional calls set fatal().
+    if not (err.fatal() or err.code() == KafkaError._FATAL):
         raise
     # Fenced: another instance owns this transactional id now. Nothing this process holds can be
     # committed any more; stop at once and let the group give the partitions to the new owner.
-    print(f"pod {pod}: fatal producer error, exiting: {err}")
+    print(f"pod {pod}: fenced by a newer instance, exiting: {err}")
     consumer.close()
     sys.exit(1)
 consumer.close()

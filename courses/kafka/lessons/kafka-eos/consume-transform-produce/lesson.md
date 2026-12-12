@@ -45,6 +45,7 @@ checks:
     title: The pipeline was killed and started again
     where: {event: start}
     attempts: 2
+    pass: The pipeline was killed after 4 s and started again.
 ---
 
 The invoicer reads `orders`, computes totals, writes `invoices`, and commits
