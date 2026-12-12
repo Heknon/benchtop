@@ -150,7 +150,7 @@ class LearningPath:
 
     def summary_public(self, registry: Registry) -> dict:
         full = self.public(registry)
-        return {k: full[k] for k in ("id", "title", "audience", "summary", "level", "icon", "featured", "hours", "optional_hours", "minutes")} | {"lessons": len(full["lessons"])}
+        return {k: full[k] for k in ("id", "title", "audience", "summary", "level", "icon", "featured", "hours", "optional_hours", "minutes")} | {"lessons": len(full["required"]), "optional_lessons": len(full["optional"])}
 
 
 def _strs(value: Any, where: str) -> list[str]:
@@ -307,6 +307,7 @@ class Course:
             "topics": m.get("topics", []),
             "level": m.get("level"),
             "packs": len(self.registry.packs),
+            "pack_ids": list(self.registry.packs),
             "lessons": len(self.lessons()),
             "minutes": mins,
             "hours": hours(mins),

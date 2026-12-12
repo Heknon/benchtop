@@ -11,7 +11,7 @@ query_languages: [esql]
 components:
   - {id: elasticsearch, title: Elasticsearch, role: Storage & search}
   - {id: apm-server, title: APM Server, role: OTLP intake}
-  - {id: kibana, title: Kibana, role: APM UI, Discover, ES|QL}
+  - {id: kibana, title: Kibana, role: "APM UI, Discover, ES|QL"}
 
 settings:
   elasticsearch_url: {env: ELASTICSEARCH_URL, default: "http://elasticsearch:9200"}

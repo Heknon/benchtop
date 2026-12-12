@@ -194,10 +194,15 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
         out = {}
         for course in catalog.ordered():
             reg = course.registry
+            root = course.path
+            rel = lambda path: str(path.relative_to(root)) if path.is_relative_to(root) else path.name  # noqa: E731
+            engine = engines.get(course.id)
             out[course.id] = {
-                "backends": [b.public() for b in reg.backends.values()],
-                "packs": [{"id": p.id, "title": p.manifest.get("title", p.id), "lessons": len(p.lessons)} for p in reg.packs.values()],
-                "scenarios": [s.public() for s in reg.scenarios.values()],
+                "backends": [b.public() | {"path": rel(b.path)} for b in reg.backends.values()],
+                "packs": [{"id": p.id, "title": p.manifest.get("title", p.id), "description": p.manifest.get("description", ""),
+                           "lessons": len(p.lessons), "path": rel(p.path), "requires": p.manifest.get("requires", {})} for p in reg.packs.values()],
+                "scenarios": [s.public() | {"path": rel(s.path)} for s in reg.scenarios.values()],
+                "check_types": sorted(engine.checks.CHECKS) if engine and getattr(engine, "checks", None) else [],
                 "errors": course.errors,
             }
         return {"courses": out, "errors": catalog.errors}

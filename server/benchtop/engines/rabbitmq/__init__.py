@@ -464,8 +464,11 @@ class RabbitEngine(Engine):
         # Broker inspector (shared cluster).
         @app.get(f"/api/courses/{cid}/cluster")
         async def cluster_state() -> dict:
-            nodes = await broker.nodes()
-            overview = await broker.get("/overview") or {}
+            try:
+                nodes = await broker.nodes()
+                overview = await broker.get("/overview") or {}
+            except Exception as e:  # management API down: say so rather than 500
+                raise HTTPException(503, f"RabbitMQ management API unreachable ({type(e).__name__})") from None
             return {"nodes": nodes, "cluster_name": overview.get("cluster_name"), "version": overview.get("rabbitmq_version"), "erlang": overview.get("erlang_version"),
                     "totals": overview.get("queue_totals", {}), "rates": {k: (v or {}).get("rate") for k, v in (overview.get("message_stats") or {}).items() if k.endswith("_details")},
                     "object_totals": overview.get("object_totals", {})}
