@@ -5,6 +5,12 @@ kind: quiz
 minutes: 10
 concepts: [USE method, utilization, saturation, connection pool, queueing, RED vs USE]
 assumes: [MetricsQL basics, The RED method]
+sources:
+  - "scenarios/shop/app.py:349"
+  - "scenarios/shop/app.py:354"
+  - "scenarios/shop/app.py:215"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ["victoriametrics:explore", "victoriametrics:vmui"]
 quiz:
   questions:

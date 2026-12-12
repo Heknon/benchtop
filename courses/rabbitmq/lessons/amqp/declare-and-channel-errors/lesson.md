@@ -4,7 +4,7 @@ summary: Survive an existing queue with different arguments, and a channel the b
 kind: code
 minutes: 8
 sources:
-- "course/evidence/amqp_basics.py"
+- "docs/evidence/amqp_basics.py"
 concepts: [declare-equivalence, channel-errors]
 assumes: [Your first message]
 runtime: {timeout: 20}

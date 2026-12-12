@@ -5,6 +5,9 @@ kind: code
 minutes: 6
 concepts: [context, parent span, waterfall]
 assumes: [Creating a span]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
 runtime:
   service: order-worker
 checks:

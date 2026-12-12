@@ -5,6 +5,9 @@ kind: query
 minutes: 6
 concepts: [LogsQL, word filter, phrase filter, _time, _msg]
 assumes: [What a log record is]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 query:
   backend: victorialogs
   language: logsql

@@ -83,8 +83,8 @@ is redelivered to another consumer, and the work runs **twice**.
   Main:   [recv]──[render 8s: NO I/O!]──► X broker drops conn
 
   Fixed (worker thread + I/O loop):
-  Main:   [recv]──[process_data_events: ♥ ♥]──[ack]──►
-             │                                  ▲
+  Main:   [recv]──[process_data_events: beats]──[ack]──►
+             │                                    ▲
   Worker:    └──────[render 8s]──add_callback_threadsafe()
 ```
 

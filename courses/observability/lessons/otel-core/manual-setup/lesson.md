@@ -5,6 +5,12 @@ kind: code
 minutes: 8
 concepts: [TracerProvider, BatchSpanProcessor, OTLPSpanExporter, Resource]
 assumes: [Creating a span]
+sources:
+  - "target/opentelemetry-python/exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/trace_exporter/__init__.py#OTLPSpanExporter"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/resources/__init__.py#Resource"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/__init__.py#TracerProvider"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/export/__init__.py#BatchSpanProcessor"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#set_tracer_provider"
 runtime:
   service: billing-job
   auto_instrument: false

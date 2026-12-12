@@ -5,6 +5,9 @@ kind: query
 minutes: 7
 concepts: [conditional stats, count() if, math pipe, ratio]
 assumes: [LogsQL stats by]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 query:
   backend: victorialogs
   language: logsql

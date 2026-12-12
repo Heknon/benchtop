@@ -5,6 +5,9 @@ kind: code
 minutes: 6
 concepts: [auto-instrumentation, client spans, distributed trace]
 assumes: [Nested spans]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
 runtime:
   service: catalog-browser
 checks:

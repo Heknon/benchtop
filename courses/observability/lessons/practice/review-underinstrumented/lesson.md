@@ -5,6 +5,12 @@ kind: code
 minutes: 12
 concepts: [telemetry review, swallowed exceptions, client spans, span status, low-cardinality metrics, telemetry budget]
 assumes: [Spans, Metrics, Span status and exceptions]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#SpanKind"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#Status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#StatusCode"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#create_counter"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#record_exception"
 runtime: {service: shipping-service}
 checks:
 - id: failed-status

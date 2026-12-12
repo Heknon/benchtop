@@ -5,6 +5,13 @@ kind: experiment
 minutes: 8
 concepts: [abort conditions, saturation, connection pools]
 assumes: [Your first experiment]
+sources:
+  - "scenarios/shop/app.py#_observe_pool"
+  - "scenarios/shop/app.py#set_chaos"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ["victoriametrics:explore"]
 experiment:
   hypothesis: Storefront p95 stays under 1 s when the inventory database pool shrinks to 1 connection under 12 requests per second.

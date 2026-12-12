@@ -5,6 +5,12 @@ kind: query
 minutes: 7
 concepts: [ratio, vector matching, status code regex]
 assumes: [rate() on counters, sum by]
+sources:
+  - "scenarios/shop/app.py:238"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 query:
   backend: victoriametrics
   language: metricsql

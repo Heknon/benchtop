@@ -60,7 +60,9 @@ disk. Find out which; don't assume.
    - **Evidence for phase 1:** git history depth; docs, tests and changelog
      present. For a product (a broker, a database) with no repository: extract
      its install from the image into `target/` (not committed) so citations
-     can be checked. Code held in Sourcegraph or internal Git is cloned into
+     can be checked, with a `scripts/extract-target.sh` that rebuilds it at the
+     pinned version (Docker if a daemon answers, otherwise
+     `tools/extract_image.py` from the registry or its internal mirror). Code held in Sourcegraph or internal Git is cloned into
      `target/` with its history, so citations resolve to local files.
    - **Research sources:** which of the public web, internal resources and
      connectors phase 1 will use, and for what (vendor docs, internal runbooks,

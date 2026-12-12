@@ -4,7 +4,7 @@ summary: Decide which combination of confirms, persistence, mirroring and acks a
 kind: quiz
 minutes: 6
 sources:
-- "course/evidence/node_failure.plain.out"
+- "docs/evidence/node_failure.plain.out"
 concepts: [at-least-once, publisher-confirms, manual-acks, persistence]
 assumes: [Publisher confirms]
 quiz:

@@ -4,7 +4,7 @@ summary: Make a queue and its messages survive a broker restart; it takes two se
 kind: code
 minutes: 8
 sources:
-- "course/evidence/node_failure.plain.out"
+- "docs/evidence/node_failure.plain.out"
 - "metric:rabbitmq_queue_messages_persistent"
 concepts: [persistence, queue-flags]
 assumes: [Your first message]

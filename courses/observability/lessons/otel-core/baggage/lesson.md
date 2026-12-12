@@ -5,6 +5,12 @@ kind: code
 minutes: 6
 concepts: [baggage, context]
 assumes: [Context propagation]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/context/__init__.py#attach"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/baggage/__init__.py#get_baggage"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/baggage/__init__.py#set_baggage"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/context/__init__.py#detach"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
 runtime: {service: tenant-api}
 checks:
 - id: tagged

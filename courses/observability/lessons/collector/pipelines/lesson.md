@@ -5,6 +5,14 @@ kind: quiz
 minutes: 6
 concepts: [receiver, processor, exporter, pipeline, connector]
 assumes: [What OTLP is]
+sources:
+  - "deploy/collector/base.yaml"
+  - "target/opentelemetry-collector-contrib/processor/transformprocessor/config.go#Config"
+  - "target/opentelemetry-collector-contrib/processor/filterprocessor/config.go#Config"
+  - "target/opentelemetry-collector-contrib/processor/attributesprocessor/config.go#Config"
+  - "target/opentelemetry-collector-contrib/processor/tailsamplingprocessor/config.go#Config"
+  - "target/opentelemetry-collector-contrib/connector/spanmetricsconnector/config.go#Config"
+  - "target/opentelemetry-collector-contrib/connector/countconnector/config.go#Config"
 quiz:
   questions:
     - id: receiver

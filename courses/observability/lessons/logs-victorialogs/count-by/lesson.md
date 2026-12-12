@@ -5,6 +5,9 @@ kind: query
 minutes: 6
 concepts: [pipes, stats, count, by, sort]
 assumes: [LogsQL field filters]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 query:
   backend: victorialogs
   language: logsql

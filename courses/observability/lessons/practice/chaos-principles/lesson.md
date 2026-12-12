@@ -5,6 +5,10 @@ kind: quiz
 minutes: 5
 concepts: [steady state, hypothesis, blast radius, abort conditions]
 assumes: [SLIs]
+sources:
+  - "scenarios/shop/app.py#set_chaos"
+  - "scenarios/shop/app.py#apply_chaos"
+  - "scenarios/shop/app.py#chaos_active"
 quiz:
   questions:
     - id: steady

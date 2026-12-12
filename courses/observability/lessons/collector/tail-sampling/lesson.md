@@ -6,6 +6,9 @@ filename: collector.yaml
 minutes: 10
 concepts: [tail_sampling, decision_wait, policies]
 assumes: [Sampling, Collector pipelines]
+sources:
+  - "deploy/collector/base.yaml"
+  - "target/opentelemetry-collector-contrib/processor/tailsamplingprocessor/config.go#Config"
 runtime: {service: checkout, timeout: 30}
 collector: {settle_s: 5}
 checks:

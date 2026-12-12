@@ -72,7 +72,7 @@ quiz:
     explanation: "`rabbitmq-upgrade drain` puts the node in maintenance mode: it transfers classic mirrored queue leaders to synchronised mirrors on other nodes and closes client connections, so clients reconnect elsewhere before the stop."
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_mirror_queue_misc.beam"
-- "course/evidence/unsynced_promotion.py"
+- "docs/evidence/unsynced_promotion.py"
 ---
 
 In the failover experiment, killing the leader went smoothly because its mirror

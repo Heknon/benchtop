@@ -3,7 +3,7 @@
 ## Coverage
 
 - **Screens:** course map; a config lesson after a run (`core/variables`); a task lesson
-  (`state/surgery`); a quiz lesson (`design/boundaries`); an incident (`incidents/stuck-lock`);
+  (`state/surgery`); a quiz lesson (`design/boundaries`); an incident (`terraform-incidents/stuck-lock`);
   an experiment after a finished run (`openshift/replace-downtime`); the stack page; the
   people (admin) page. The command palette and keyboard behaviour were checked in a browser
   script (below). Sign-in exists only in accounts mode; this pass ran in open mode.

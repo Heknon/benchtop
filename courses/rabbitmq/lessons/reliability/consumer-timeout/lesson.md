@@ -5,7 +5,7 @@ kind: code
 minutes: 8
 sources:
 - "target/plugins/rabbit-3.13.7/priv/schema/rabbit.schema#consumer_timeout"
-- "course/evidence/spike2.py"
+- "docs/evidence/spike2.py"
 concepts: [consumer-timeout]
 assumes: [Manual acks survive a crash]
 runtime: {timeout: 40}

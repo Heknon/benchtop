@@ -5,6 +5,9 @@ kind: query
 minutes: 6
 concepts: [time buckets, log volume, stats by _time]
 assumes: [LogsQL stats by]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 query:
   backend: victorialogs
   language: logsql

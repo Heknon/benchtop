@@ -5,6 +5,12 @@ kind: code
 minutes: 6
 concepts: [span links, batch processing]
 assumes: [Nested spans]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#Link"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#get_span_context"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
 runtime:
   service: batch-worker
 checks:

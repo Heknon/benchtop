@@ -68,7 +68,7 @@ quiz:
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_queue_location.beam"
 - "target/plugins/rabbit-3.13.7/priv/schema/rabbit.schema#queue_master_locator"
-- "course/evidence/node_failure.py"
+- "docs/evidence/node_failure.py"
 ---
 
 Every classic queue in RabbitMQ lives on **one node**—its **home node**

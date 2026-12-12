@@ -5,6 +5,9 @@ kind: quiz
 minutes: 6
 concepts: [Grafana Explore, label browser, client vs server metrics]
 assumes: [Selecting series with label matchers]
+sources:
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ["victoriametrics:explore", "victoriametrics:grafana"]
 quiz:
   questions:

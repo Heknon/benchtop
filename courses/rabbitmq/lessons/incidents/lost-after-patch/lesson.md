@@ -74,7 +74,7 @@ quiz:
       message: You need a count over the window, so use `increase()`, not `rate()`.
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_mirror_queue_slave.beam"
-- "course/evidence/node_failure.plain.out"
+- "docs/evidence/node_failure.plain.out"
 ---
 
 **#orders, 08:05**: *"after last night's patching of rmq2, finance says some

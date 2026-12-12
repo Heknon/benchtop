@@ -5,6 +5,12 @@ kind: code
 minutes: 8
 concepts: [server span, service.name, resource, TracerProvider, context propagation, service map]
 assumes: [Publishing to a queue]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/propagate/__init__.py#inject"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/propagate/__init__.py#extract"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#SpanKind"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/resources/__init__.py#Resource"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/__init__.py#TracerProvider"
 runtime:
   service: price-fetcher
 checks:

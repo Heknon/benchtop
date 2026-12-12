@@ -5,6 +5,11 @@ kind: code
 minutes: 6
 concepts: [attributes, span events]
 assumes: [Creating a span]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#add_event"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
 runtime:
   service: cart-service
 checks:

@@ -9,6 +9,11 @@ concepts:
 assumes:
 - MetricsQL basics
 - RED method
+sources:
+  - "scenarios/shop/app.py#_observe_pool"
+  - "scenarios/shop/app.py#set_chaos"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools:
 - victoriametrics:dashboards
 - victoriametrics:explore

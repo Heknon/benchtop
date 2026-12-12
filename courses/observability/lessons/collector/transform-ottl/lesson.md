@@ -6,6 +6,9 @@ filename: collector.yaml
 minutes: 9
 concepts: [transform processor, OTTL, semantic conventions]
 assumes: [Collector pipelines, Semantic conventions]
+sources:
+  - "deploy/collector/base.yaml"
+  - "target/opentelemetry-collector-contrib/processor/transformprocessor/config.go#Config"
 runtime:
   service: legacy-api
 collector:

@@ -6,6 +6,9 @@ manual_solution: true
 minutes: 7
 concepts: [trace.id, logs-apm, log correlation, KEEP]
 assumes: [ES|QL FROM, WHERE and STATS]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 query:
   backend: elastic
   language: esql

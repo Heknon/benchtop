@@ -5,6 +5,9 @@ kind: code
 minutes: 7
 concepts: [cardinality, time series, attributes]
 assumes: [Counters]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#get_meter"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#create_counter"
 runtime: {service: api-gateway}
 checks:
 - id: no-user

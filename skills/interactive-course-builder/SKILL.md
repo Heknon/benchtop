@@ -138,10 +138,11 @@ Each prints one line per problem and exits non-zero on any error.
 | `tools/check_sources.py courses/<course> [--repo <target>]` | every cited path exists (default root: the course folder, so extract a product's install into `target/`); `path#Symbol` defines the symbol; `path:N` has N lines |
 | `tools/lint_lessons.py courses/<course>` | check types are ones `docs/adapter.md` defines; front matter, `assumes`, `sources`, checks or questions, hints, starter and solution; no slop or emoji; quiz giveaways (answer in the prompt, longest option, `Answer:` hints), YAML-boolean ids, fixed incident fault offsets, one-sided evidence bounds, gapped or overlapping bands, diagrams over 62 columns; pack ids unique site-wide; kinds the engine can run; `paths.yaml` against real lessons, with hours |
 | `tools/coverage.py courses/<course>` | every concept with priority ≥ 9 is taught; every blast ≥ 3 concept has a `failure` or `capstone` lesson; the rest are taught or deliberate gaps; outline and lesson folders match (`--allow-missing` while lessons are still being written) |
+| `tools/extract_image.py <image> <path> <dest>` | copies a folder out of a container image straight from its registry (Docker Hub, ghcr, an internal mirror), no Docker daemon; builds `target/` for a product |
 | `tools/screenshots.py --base <url> --page name=/path ... --course courses/<course>` | screenshots at every width and theme into `docs/screenshots`, and horizontal overflow per page; uses a local Playwright or Chromium, never downloads one |
 
 The tools themselves need no network (only `preflight.py --online/--resource`
-makes connections, to test reachability). `tools/` was verified by running every tool inside
+makes connections, to test reachability, and `extract_image.py` pulls from the registry you name). `tools/` was verified by running every tool inside
 a network namespace with no interfaces (`unshare -rn`).
 
 ## Worked examples

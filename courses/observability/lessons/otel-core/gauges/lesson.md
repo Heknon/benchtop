@@ -5,6 +5,11 @@ kind: code
 minutes: 6
 concepts: [up-down counter, observable gauge, callbacks]
 assumes: [Counters]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#create_up_down_counter"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#create_observable_gauge"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/observation.py#Observation"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#get_meter"
 runtime: {service: job-runner}
 checks:
 - {id: active, type: metric, title: '`jobs.active` is an up-down counter that is back at 0 when the queue is empty', name: jobs.active,

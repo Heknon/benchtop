@@ -19,6 +19,14 @@ class Engine:
     name = "base"
     #: Lesson kinds that run code through POST /api/runs.
     run_kinds: tuple[str, ...] = ()
+    #: Lesson kinds whose learner work this engine executes against a live system, by any
+    #: route (POST /api/runs or the engine's own jobs). Defaults to ``run_kinds``. The
+    #: course builder's lint_lessons.py reads it to reject kinds an engine cannot run.
+    code_kinds: tuple[str, ...] | None = None
+
+    @classmethod
+    def executes(cls) -> tuple[str, ...]:
+        return cls.run_kinds if cls.code_kinds is None else cls.code_kinds
     #: The engine's check module (result, PASS, FAIL, evaluate, DEFERRED, ...).
     checks: Any = None
 

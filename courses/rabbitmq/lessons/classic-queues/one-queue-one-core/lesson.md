@@ -68,7 +68,7 @@ quiz:
     explanation: Node CPU is the average over all cores. A queue pinned at one core shows as a fraction of the total. Look at the queue's own reductions, or try a second queue.
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_amqqueue_process.beam"
-- "course/evidence/spike.out"
+- "docs/evidence/spike.out"
 ---
 
 Every classic queue in RabbitMQ is backed by **one Erlang process**

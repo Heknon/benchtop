@@ -5,7 +5,7 @@ kind: code
 minutes: 8
 sources:
 - "metric:rabbitmq_global_messages_dead_lettered_maxlen_total"
-- "course/evidence/amqp_basics.py"
+- "docs/evidence/amqp_basics.py"
 concepts: [max-length]
 assumes: [Publisher confirms]
 runtime: {timeout: 45}

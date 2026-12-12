@@ -5,7 +5,7 @@ kind: code
 minutes: 8
 sources:
 - "metric:rabbitmq_channel_prefetch"
-- "course/evidence/amqp_basics.py"
+- "docs/evidence/amqp_basics.py"
 concepts: [prefetch, consumer-utilisation]
 assumes: [Manual acks survive a crash]
 runtime: {timeout: 30}

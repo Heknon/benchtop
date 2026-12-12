@@ -5,6 +5,12 @@ kind: code
 minutes: 12
 concepts: [telemetry review, duplicate signals, span granularity, PII, cardinality, telemetry budget]
 assumes: [Spans, Metrics, Structured logs, Span status and exceptions]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#record_exception"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#Status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#get_meter"
 runtime: {service: checkout-service}
 checks:
 - id: checkout-span

@@ -6,6 +6,9 @@ filename: collector.yaml
 minutes: 7
 concepts: [filter processor, OTTL conditions]
 assumes: [Collector pipelines]
+sources:
+  - "deploy/collector/base.yaml"
+  - "target/opentelemetry-collector-contrib/processor/filterprocessor/config.go#Config"
 runtime: {service: web-api}
 collector: {settle_s: 2}
 checks:

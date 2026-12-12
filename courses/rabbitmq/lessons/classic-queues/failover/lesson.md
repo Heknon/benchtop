@@ -65,8 +65,8 @@ quiz:
     explanation: A consumer can ask for a `basic.cancel` notification on failover so it re-consumes deliberately. Either way, expect redelivered messages after a failover and make the handler idempotent.
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_mirror_queue_slave.beam"
-- "course/evidence/node_failure.mirror.out"
-- "course/evidence/node_failure.plain.out"
+- "docs/evidence/node_failure.mirror.out"
+- "docs/evidence/node_failure.plain.out"
 ---
 
 When a mirrored queue's leader node crashes abruptly (like a VM crash or

@@ -5,6 +5,9 @@ kind: task
 minutes: 12
 concepts: [Kibana dashboard, ES|QL visualization, Lens]
 assumes: [ES|QL STATS and EVAL]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 tools: ["elastic:esql", "elastic:discover"]
 checks:
   - id: dashboard

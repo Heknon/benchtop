@@ -6,6 +6,9 @@ filename: collector.yaml
 minutes: 7
 concepts: [attributes processor, PII, hashing]
 assumes: [Collector pipelines]
+sources:
+  - "deploy/collector/base.yaml"
+  - "target/opentelemetry-collector-contrib/processor/attributesprocessor/config.go#Config"
 runtime:
   service: payments
 collector:

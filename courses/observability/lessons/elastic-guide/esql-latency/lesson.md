@@ -5,6 +5,9 @@ kind: query
 minutes: 7
 concepts: [AVG, PERCENTILE, EVAL, transaction.duration.us]
 assumes: [ES|QL FROM, WHERE and STATS]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 query:
   backend: elastic
   language: esql

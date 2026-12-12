@@ -5,6 +5,9 @@ kind: query
 minutes: 6
 concepts: [ES|QL, FROM, WHERE, STATS ... BY, SORT, processor.event]
 assumes: [Kibana APM transactions]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 query:
   backend: elastic
   language: esql

@@ -5,6 +5,12 @@ kind: code
 minutes: 8
 concepts: [View, MeterProvider, aggregation]
 assumes: [Histograms, Cardinality]
+sources:
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/__init__.py#MeterProvider"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/aggregation.py#ExplicitBucketHistogramAggregation"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/view.py#View"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/instrument.py#record"
+  - "target/opentelemetry-python/exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/metric_exporter/__init__.py#OTLPMetricExporter"
 runtime: {service: api-gateway, auto_instrument: false}
 checks:
 - id: dropped

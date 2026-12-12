@@ -5,6 +5,12 @@ kind: code
 minutes: 6
 concepts: [span status, record_exception]
 assumes: [Creating a span]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#Status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#StatusCode"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#record_exception"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
 runtime: {service: payments-worker}
 checks:
 - {id: clean-exit, type: exit, title: The program handles the failure and exits cleanly}

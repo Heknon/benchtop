@@ -64,7 +64,7 @@ quiz:
       message: That's a counter; take its `rate()`.
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_queue_location.beam"
-- "plugins/scenarios/pipeline/app.py"
+- "scenarios/pipeline/app.py"
 ---
 
 **#infra, 09:30**: *"rmq1 is pegged at 100% CPU, rmq2 and rmq3 are idle. Do we

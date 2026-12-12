@@ -54,7 +54,7 @@ hints:
 - "Publish with `routing_key=f'customer-{c}'`. A routing key that's the same for every message sends everything to one queue."
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_amqqueue_process.beam"
-- "course/evidence/spike2.py"
+- "docs/evidence/spike2.py"
 ---
 
 When a single classic queue hits its one-core ceiling, the standard fix is

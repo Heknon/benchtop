@@ -5,6 +5,9 @@ kind: task
 minutes: 8
 concepts: [alerting rule, latency threshold, rule type]
 assumes: [Kibana APM, Percentiles]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 tools: ["elastic:apm"]
 checks:
   - id: rule

@@ -9,6 +9,14 @@ concepts:
 assumes:
 - MetricsQL basics
 - RED method
+sources:
+  - "scenarios/shop/app.py#apply_chaos"
+  - "scenarios/shop/app.py#checkout"
+  - "scenarios/shop/app.py#set_chaos"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools:
 - victoriametrics:dashboards
 - victoriametrics:explore

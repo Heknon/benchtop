@@ -70,7 +70,7 @@ quiz:
 sources:
 - "metric:rabbitmq_global_messages_redelivered_total"
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_dead_letter.beam"
-- course/evidence/redelivered_after_recovery.out
+- docs/evidence/redelivered_after_recovery.out
 ---
 
 **#billing-oncall, 10:42**: *"billing workers are at 100% CPU but the queue
@@ -114,4 +114,4 @@ Compare what is delivered with what is acknowledged.
 > classic queue that lost transient messages in a node restart stops marking
 > requeued messages as redelivered, so its redelivery rate reads zero during a
 > loop like this one. Deliveries far above acks is the signal that survives.
-> Reproduced in this lab: `course/evidence/redelivered_after_recovery.out`.
+> Reproduced in this lab: `docs/evidence/redelivered_after_recovery.out`.

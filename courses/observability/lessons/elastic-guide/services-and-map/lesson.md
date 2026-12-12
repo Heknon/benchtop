@@ -5,6 +5,9 @@ kind: quiz
 minutes: 7
 concepts: [service inventory, transaction, transaction group, service map]
 assumes: [What a trace and a span are]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 tools: ["elastic:apm", "elastic:service-map"]
 quiz:
   questions:
