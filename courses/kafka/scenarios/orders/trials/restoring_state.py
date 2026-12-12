@@ -93,8 +93,9 @@ def _drop_internal(t: Trial, app_id: str) -> None:
             for f in t.admin.delete_topics(names).values():
                 f.result(30)
         t.admin.delete_consumer_groups([app_id])[app_id].result(30)
-    except Exception:
-        pass
+    except Exception as e:  # leave a trace; the platform's cleanup still deletes t.topics
+        with open(LOG, "a") as log:
+            log.write(f"cleanup of {app_id}: {e!r}\n")
 
 
 @trial("restoring-state")
