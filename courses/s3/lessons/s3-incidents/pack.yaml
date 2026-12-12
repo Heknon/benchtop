@@ -1,0 +1,23 @@
+id: s3-incidents
+title: Incidents
+description: 'Six incidents on a live document platform built on S3: documents that vanish, storage that grows while
+  objects stay flat, a stalled pipeline, slow reports, a bucket that keeps growing and upload errors. Investigate
+  with request metrics, bucket stats and a read-only S3 console.
+
+  '
+order: 60
+icon: siren
+modules:
+- id: oncall
+  title: Incidents on the document platform
+  description: Investigate live incidents on the docshare platform with metrics, bucket stats and the S3 API.
+  assumes:
+  - the tracks the incident names
+  skip_if: 'never: this is the capstone'
+  lessons:
+  - vanishing-documents
+  - bill-without-objects
+  - thumbnails-stalled
+  - slow-reports
+  - growing-bucket
+  - upload-errors

@@ -1,0 +1,38 @@
+id: s3-access
+title: Access control
+description: 'Bucket and identity policies, explicit denies and conditions, buckets that went public, presigned
+  URLs and POST policies for browsers, and encryption at rest. The checker tries every access as another user, anonymously
+  or with the URL you printed.
+
+  '
+order: 40
+icon: compass
+modules:
+- id: policies
+  title: Policies
+  description: Bucket and identity policies, denies, tenants and conditions, tested by trying them.
+  assumes:
+  - the object model
+  - JSON
+  skip_if: you write bucket and identity policies with conditions and can explain why a request was denied
+  lessons:
+  - bucket-policy
+  - identity-policies
+  - list-and-get
+  - explicit-deny
+  - tenant-prefixes
+  - conditions
+  - public-by-accident
+- id: sharing
+  title: Sharing without sharing keys
+  description: Presigned URLs, POST policies for browsers, CORS, and encryption at rest.
+  assumes:
+  - policies
+  skip_if: you hand out presigned URLs and POST policies with tight limits, and browsers upload straight to your
+    store
+  lessons:
+  - presigned-get
+  - presigned-put
+  - presigned-post
+  - encryption
+  - access-quiz

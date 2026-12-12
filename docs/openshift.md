@@ -38,8 +38,9 @@ See [auth.md](auth.md).
 - **Arbitrary UIDs.** No `runAsUser` or `fsGroup` is set, so the `restricted-v2` SCC
   applies. The image keeps writable paths group-0 writable.
 - **The runner** runs learner code without a service-account token. NetworkPolicies
-  let it reach only the api (8000), the Collector (4317/4318), the shop (8080) and
-  RabbitMQ (5672).
+  let it reach only the api (8000, and 7481 for the S3 request tap), the Collector
+  (4317/4318), the shop (8080) and RabbitMQ (5672). Learner S3 code reaches the object
+  store only through the tap.
 - **The controller** is the only pod with API access: a namespaced Role for pods,
   exec, logs, StatefulSet scale, Services, ConfigMaps and PVCs. Faults use scaling,
   signals and labels; a deny-all NetworkPolicy matches `benchtop.dev/net=isolated`
@@ -62,7 +63,15 @@ See [auth.md](auth.md).
   adds an ImageTagMirrorSet redirecting the `localhost/kestrel/web` pulls there. The
   Machine Config Operator rolls a mirror set out to every node, draining them, so it
   is off by default: turn it on for a lab cluster, or mirror by hand.
-- **Shared scenarios** (the shop and the order pipeline) are shared by everyone.
+- **The S3 course** runs `s3store`, a single-node Ceph cluster from the upstream
+  `quay.io/ceph/ceph` image, with every capability dropped and no privilege escalation.
+  The lab has only been run as root inside the container; under the default
+  `restricted-v2` SCC it gets an arbitrary UID instead, which is untested. If it fails
+  to start there, grant the pod's ServiceAccount `anyuid`. Its data is in a memory
+  `emptyDir` sized by `courses.s3.store.memstoreBytes` and is lost when the pod restarts;
+  runs and docshare recreate what they need. The gateway's admin keys are generated once
+  into the `<release>-s3` Secret.
+- **Shared scenarios** (the shop, the order pipeline and docshare) are shared by everyone.
   Faults expire after `BENCHTOP_FAULT_TTL`, and `api.auth.scenarioControl=admins` limits
   who can inject them.
 - **Postgres** holds users, progress and chosen paths: bundled or external
@@ -70,7 +79,7 @@ See [auth.md](auth.md).
 
 ## Choosing what to run
 
-- `courses.observability.enabled` / `courses.rabbitmq.enabled` / `courses.terraform.enabled`:
+- `courses.observability.enabled` / `courses.rabbitmq.enabled` / `courses.terraform.enabled` / `courses.s3.enabled`:
   turn a course and its infrastructure on or off. Planned courses cost nothing.
 - `courses.terraform.workspaces`: the workspaces PVC. It needs `ReadWriteMany` storage
   when the api and terraform-runner pods can land on different nodes.
@@ -87,6 +96,8 @@ See [auth.md](auth.md).
   ServiceAccount, in-cluster image builds, the mirror set, the router URL) renders and
   lints but has not yet been run on a full OpenShift cluster: try it on a lab cluster first.
 - One release per namespace: the RabbitMQ node names `rmq1..3` are fixed by the course.
+- The S3 lab was built and verified against Ceph 19.2.3 in a container on one machine.
+  Its compose and Helm paths render but have not yet been run end to end on a cluster.
 - The bundled RabbitMQ uses `guest`/`guest` inside the namespace; it is not exposed.
 - On some network plugins, connections already open when a node is "disconnected"
   can survive the NetworkPolicy change.

@@ -109,7 +109,8 @@ class Lifecycle:
     async def new_identity(self, run: Run, name: str, uid: str, account_id: str | None = None, account_root: bool = False) -> Identity:
         ak = f"RUN{run.id.upper()}{name.upper()[:6]}{secrets.token_hex(2).upper()}"
         sk = secrets.token_urlsafe(30)
-        await self.admin.create_user(uid, f"benchtop run {run.id} {name}", ak, sk, account_id=account_id, account_root=account_root)
+        # Account users may not have spaces in their display name (RGW answers 400 InvalidArgument).
+        await self.admin.create_user(uid, f"benchtop-run-{run.id}-{name}", ak, sk, account_id=account_id, account_root=account_root)
         ident = Identity(name=name, uid=uid, access_key=ak, secret_key=sk, account_id=account_id)
         run.identities[name] = ident
         self.tap.register(ak, run.id, name)
@@ -373,7 +374,10 @@ class Lifecycle:
             except Exception as e:
                 log.warning("could not delete user %s: %s", uid, e)
         if run and run.account_id:
-            await self.admin.delete_account(run.account_id)
+            try:
+                await self.admin.delete_account(run.account_id)
+            except Exception as e:
+                log.warning("could not delete account %s: %s", run.account_id, e)
 
     async def sweep(self) -> None:
         """Purge runs past their grace period, and users no live run owns (left by a restart)."""

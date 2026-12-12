@@ -87,6 +87,8 @@ radosgw-admin zone placement add --rgw-zone default --placement-id default-place
 radosgw-admin user create --uid labadmin --display-name "Benchtop lab admin" \
   --access-key "${RGW_ADMIN_KEY:-LABADMIN}" --secret "${RGW_ADMIN_SECRET:-LABADMINSECRET}" \
   --caps "users=*;buckets=*;usage=read;metadata=*;info=read;accounts=*;roles=*;user-policy=*;ratelimit=*" >/dev/null
+# Caps cover users and buckets; reading and deleting accounts over the Admin Ops API also needs the admin flag.
+radosgw-admin user modify --uid labadmin --admin >/dev/null
 pkill -x radosgw || kill "$(cat "$D/run/client.rgw.pid" 2>/dev/null)" 2>/dev/null || true
 while curl -fs "localhost:$PORT" >/dev/null 2>&1; do sleep 0.5; done
 radosgw -n client.rgw

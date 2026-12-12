@@ -22,14 +22,16 @@ One image runs every role, chosen by its first argument:
 
 | Role | Port | What it does |
 |---|---|---|
-| `api` (default) | 8000 | the site: React UI, API, sign-in, catalog, paths, every course engine, the OTLP tap (`/tap/`) and the RabbitMQ ledger (`/ledger/`) |
+| `api` (default) | 8000 (and 7481) | the site: React UI, API, sign-in, catalog, paths, every course engine, the OTLP tap (`/tap/`), the RabbitMQ ledger (`/ledger/`) and, on 7481, the S3 request tap |
 | `runner` | 8001 | runs learner code with CPU, memory and time limits; holds no credentials |
 | `controller` | 8002 | operates the RabbitMQ nodes: stop, kill, pause, partition, rabbitmqctl, PerfTest, sandbox clusters |
 | `terraform-runner` | 8003 | runs learners' terraform and oc commands in their workspace directories, with that workspace's kubeconfig only |
 | `validate` | | checks every course and exits 1 on errors (run during the image build) |
 
-The scenario services (the shop and the order pipeline) run from the same image too:
-`courses/<id>/scenarios/<id>/app.py`.
+The scenario services (the shop, the order pipeline and docshare) run from the same
+image too: `courses/<id>/scenarios/<id>/app.py`. The S3 course's object store,
+`s3store`, is the upstream Ceph image running `courses/s3/deploy/store/ceph-lab.sh`: one
+monitor, one RAM-backed OSD and the object gateway (RGW) on 7480.
 
 ## Courses, engines and the catalog
 
@@ -49,6 +51,13 @@ The scenario services (the shop and the order pipeline) run from the same image 
     stream over SSE, and grades what Terraform planned, what it recorded in state and
     what the cluster holds. It runs the kestrel incident platform and its read-only
     investigation console. Its routes live under `/api/courses/terraform/`.
+  - `s3`: gives each run an RGW user and buckets of its own (`run-<id>-<name>`), seeded
+    from the lesson, and sends the run's boto3 traffic through the **request tap**, a
+    small proxy in the api process (port 7481) that attributes every request to its run
+    or scenario service by access key, can inject 503 SlowDown, and exports
+    `s3tap_*` metrics plus `s3_bucket_*` gauges for docshare's buckets. It grades what
+    the store holds, what the program sent and what other identities may do, and runs
+    the incidents' read-only console as docshare's auditor.
   - `static`: reading, quizzes, queries and verifications only. Planned courses use
     no engine.
 

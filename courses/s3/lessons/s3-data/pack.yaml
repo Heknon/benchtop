@@ -1,0 +1,41 @@
+id: s3-data
+title: Moving data
+description: 'Large objects, efficient reads, integrity and retries: multipart uploads by hand and with the transfer
+  manager, uploads nobody finished, ranged and streamed reads, checksums, server-side copies and retrying throttling.
+  Every lesson runs your Python against a real Ceph object gateway.
+
+  '
+order: 20
+icon: zap
+modules:
+- id: large
+  title: Large objects
+  description: Multipart uploads, the transfer manager, and what happens to parts nobody finished.
+  assumes:
+  - the object model
+  skip_if: you have written a multipart upload by hand and know what happens to the parts when it fails
+  lessons:
+  - multipart
+  - transfer-manager
+  - abandoned-uploads
+- id: reading
+  title: Reading efficiently
+  description: Read only the bytes you need, in parallel, without holding the object in memory.
+  assumes:
+  - the object model
+  skip_if: you read only the bytes you need and never hold a large object in memory
+  lessons:
+  - ranged-reads
+  - parallel-download
+  - streaming
+- id: integrity
+  title: Integrity, copies and retries
+  description: Server-side copies instead of downloads, checksums end to end, and retries that back off.
+  assumes:
+  - the object model
+  skip_if: your uploads carry checksums, your renames never download, and your client retries 503s with backoff
+  lessons:
+  - copy-and-rename
+  - checksums
+  - retries
+  - data-quiz

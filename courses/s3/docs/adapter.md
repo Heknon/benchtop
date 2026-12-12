@@ -45,7 +45,7 @@ injects. Engine: `server/benchtop/engines/s3/`.
 
 | Type | Parameters | Passes when | Failure message example |
 |---|---|---|---|
-| objects | `bucket`, `prefix`, `where: {key, key_regex, content_type, metadata, storage_class, size, body, body_json, sha256_meta}`, `count`, `keys`, `absent` | the bucket's current objects match | "reports/ holds 3 objects, expected 0. Still there: reports/a.csv, reports/b.csv, ..." |
+| objects | `bucket`, `prefix`, `where: {key, key_regex, content_type, metadata, storage_class, size, body, body_json}`, `count`, `keys`, `absent` | the bucket's current objects match | "reports/ holds 3 objects, expected 0. Still there: reports/a.csv, reports/b.csv, ..." |
 | versions | `bucket`, `prefix`, `key`, `versions`, `current`, `noncurrent`, `delete_markers`, `original_ids` | version and delete-marker counts match; with `original_ids`, current versions are the seeded ones | "docs/a.txt has a new version (3f9a...); the original was restored by uploading again, not by removing the delete marker" |
 | bucket | `bucket`, `versioning`, `object_lock`, `lifecycle_rules`, `cors`, `policy` | the bucket's configuration reads back as expected (secondary to a behavioural check) | "versioning is Suspended, expected Enabled" |
 | uploads | `bucket`, `count` | open multipart uploads (ListMultipartUploads and `rgw.multimeta`) are within range | "2 uploads were never completed or aborted: big.bin (started 14 s into the run), ..." |
@@ -63,18 +63,23 @@ injects. Engine: `server/benchtop/engines/s3/`.
 ## Scenario
 
 - **Components:** `docshare`, one process (`scenarios/docshare/app.py`) running five services
-  with an RGW user each, all through the request tap: `uploads` (stores documents, multipart
-  above 8 MiB, rewrites each tenant's index in the `state` bucket), `thumbnailer` (reads new
+  with an RGW user each, all through the request tap: `uploads` (stores documents, 1 in 60 of
+  them 6 MiB and uploaded in 5 MiB parts, rewrites each tenant's index in the `state` bucket), `thumbnailer` (reads new
   documents, writes previews), `reports` (lists each tenant's prefix every 30 s and totals it),
-  `links` (presigns and fetches downloads of random older documents) and `retention` (applies
-  the platform's lifecycle and bucket settings). Buckets: `docshare-docs`, `docshare-state`.
-  The auditor user can read both buckets' contents and configuration (bucket policy).
+  `links` (presigns and fetches downloads of random older documents; it has `s3:ListBucket`, so
+  a missing document answers 404, not 403) and `retention` (owns the buckets, applies the
+  platform's lifecycle and bucket settings, deletes documents older than 20 minutes). Buckets:
+  `docshare-docs`, `docshare-state`. At start (and on reset) retention seeds an archive of 600
+  documents per tenant under `docs/<tenant>/2025/`, so listings and lifecycle have something
+  to act on. The auditor user can read both buckets' contents and configuration (bucket policy).
+  Tenants: fernwood, halcyon, tidewater, marlow, quarrystone, brightwell.
 - **Background traffic:** `uploads` writes about 2 documents a second across 6 tenants;
   `links` downloads 3 a second; `reports` runs every 30 s; `thumbnailer` follows uploads.
 - **Reset:** `POST /svc/<service>/_chaos {"reset": true}` for every service. The retention
   service re-applies the healthy lifecycle (`expire-scratch` on `tmp/` only), the healthy bucket
   policy, versioning off on `docshare-state` (and deletes its noncurrent versions), aborts open
-  uploads; uploads re-enables retries and its normal part size; reports restores its prefix.
+  uploads and tops up the archive; uploads re-enables retries and the baseline 3% slowdown;
+  reports restores its prefix.
   Each step reads back the configuration and reports `ok: false` with the step that failed.
 
 ## Fault catalogue

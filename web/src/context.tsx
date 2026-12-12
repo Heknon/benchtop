@@ -147,6 +147,10 @@ export function stackStatus(meta?: Meta, health?: Health) {
   if (meta.engine === "rabbitmq") {
     items.push({ id: "cluster", label: "RabbitMQ cluster", ok: health?.cluster ? health.cluster.ok : null, detail: health?.cluster?.detail ?? "checking…", group: "Lab" });
   }
+  if (meta.engine === "s3") {
+    const st = (health as { store?: { ok: boolean; detail: string } } | undefined)?.store;
+    items.push({ id: "store", label: "Object store (Ceph RGW)", ok: st ? st.ok : null, detail: st?.detail ?? "checking…", group: "Lab" });
+  }
   if (meta.engine === "terraform") {
     items.push({ id: "cluster", label: "OpenShift cluster", ok: health?.cluster ? health.cluster.ok : null, detail: health?.cluster?.detail ?? "checking…", group: "Lab" });
     const sc = (health as { scenario?: { ok: boolean; detail: string } } | undefined)?.scenario;
