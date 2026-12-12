@@ -54,20 +54,22 @@ quiz:
       Keep sessions where nothing is evicted (their own Redis with `noeviction`, or a
       database), and give the cache a bounded size, in an instance of its own.
   - id: mechanism
-    prompt: Why are sessions evicted, though they are used more recently than most cached pages?
+    prompt: Each visitor's session is renewed on every page view. Why are sessions evicted anyway?
     options:
-    - {id: sample, label: "LRU in Redis is approximate: it samples a few keys and evicts the oldest of those, so any key can go"}
-    - {id: largest, label: "Redis evicts the largest keys first, and sessions are larger than page parts"}
-    - {id: ttl, label: "allkeys-lru evicts keys with the shortest remaining TTL first, which are the sessions"}
-    - {id: fifo, label: "Redis evicts in insertion order, and sessions were written before the pages"}
-    answer: sample
+    - {id: churn, label: "Pages are written so fast that a key idle for a minute or two is among the oldest, and LRU only weighs idle time"}
+    - {id: largest, label: "Redis evicts the largest keys first, and a session with its renewals is larger than a page"}
+    - {id: ttl, label: "allkeys-lru evicts the keys with the shortest remaining TTL first, which are the sessions"}
+    - {id: fifo, label: "Redis evicts keys in the order they were written, and sessions were written before the pages"}
+    answer: churn
     explanation: >-
-      Redis does not keep a full LRU list. On each eviction it samples
-      `maxmemory-samples` keys (5 by default) and evicts the one idle longest, adding
-      candidates to a small pool. When per-visitor pages are written faster than they
-      are read, many sessions idle for a few minutes look as old as the pages around
-      them, and some are chosen. Under heavy memory pressure, recency only lowers the
-      odds; it never protects a key. `INFO stats` shows `evicted_keys` growing.
+      LRU chooses by idle time, approximately: on each eviction Redis samples
+      `maxmemory-samples` keys (5 by default) and evicts the one idle longest. Each
+      per-visitor page is about 16 KB, so 48 MB holds only a minute or two of them, and
+      the keys being evicted are a minute or two old. A visitor who reads for two
+      minutes between pages has a session idle that long, and it goes before newer
+      pages. Redis knows nothing about which keys matter; under steady memory pressure,
+      recency lowers a key's odds but never protects it. `INFO stats` shows
+      `evicted_keys` growing.
   - id: evidence
     kind: query
     backend: victoriametrics

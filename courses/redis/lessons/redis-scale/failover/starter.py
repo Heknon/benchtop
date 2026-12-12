@@ -4,6 +4,8 @@ import time
 
 import redis
 
+# TODO: REDIS_URL is the primary at the start of the run. Connect through Sentinel instead,
+# and retry each write (same order id) through the failover.
 r = redis.Redis.from_url(os.environ["REDIS_URL"], socket_timeout=0.5)
 
 acked = 0

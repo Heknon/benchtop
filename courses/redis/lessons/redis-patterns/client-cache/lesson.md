@@ -66,13 +66,13 @@ modifies one of those keys, Redis sends an **invalidation** message to the reade
 drops its copy. The next read goes to Redis again.
 
 ```text
-reader                       Redis                     box office
-GET event:7:title  ───────▶  remembers: reader
-                   ◀───────  "Velvet Static"           (cached in reader)
-GET (from memory, no trip)
-                             ◀───────  SET event:7:title "...Hall 2"
+reader                    Redis              box office
+GET event:7:title ──────▶ notes: reader
+  (cached) ◀───────────── "Velvet Static"
+GET (from memory)
+                          ◀───────────────── SET event:7:title
 invalidate event:7:title ◀──
-GET event:7:title  ───────▶  "...Hall 2"               (cached again)
+GET event:7:title ──────▶ "...Hall 2"  (cached again)
 ```
 
 In redis-py the client manages all of it. It needs RESP3, the protocol in which Redis can
@@ -80,7 +80,8 @@ push messages on a normal connection (`protocol=3`):
 
 ```python
 from redis.cache import CacheConfig
-r = redis.Redis.from_url(url, protocol=3, cache_config=CacheConfig())
+r = redis.Redis.from_url(url, protocol=3,
+                         cache_config=CacheConfig())
 ```
 
 On this lab, 100 GETs of one key with that client reached the server once

@@ -68,9 +68,9 @@ waits. A script that loops over 200,000 fields doesn't just take a while; it sto
 server for that while.
 
 ```text
-web:   GET  GET  GET  │ waiting ............ │ BUSY BUSY ... │ GET  GET
-job:              EVAL (0.4 s) ──────────────────────────────▶ done
-                      0      100 ms (busy-reply-threshold)
+web:  GET GET │ waiting ...... │ BUSY BUSY BUSY │ GET GET
+job:          EVAL (0.4 s) ─────────────────────▶ done
+              0 ms           100 ms (busy-reply-threshold)
 ```
 
 Redis doesn't interrupt a running script. After **`busy-reply-threshold`** (5 s by default;
@@ -78,7 +78,8 @@ Redis doesn't interrupt a running script. After **`busy-reply-threshold`** (5 s 
 of making them wait:
 
 ```text
-BUSY Redis is busy running a script. You can only call SCRIPT KILL or SHUTDOWN NOSAVE.
+BUSY Redis is busy running a script. You can only call
+SCRIPT KILL or SHUTDOWN NOSAVE.
 ```
 
 The script keeps running. `SCRIPT KILL` (or `FUNCTION KILL`) stops it, but only if it
@@ -95,8 +96,9 @@ takes a cursor and returns the next one; the walk is over when the cursor comes 
 Each batch can be updated by a short script, so the batch itself is still atomic:
 
 ```lua
-local res = redis.call('HSCAN', KEYS[1], ARGV[1], 'COUNT', ARGV[2])
--- res[1] is the next cursor, res[2] the fields and values of this batch
+-- res[1]: next cursor; res[2]: this batch's fields, values
+local res = redis.call('HSCAN', KEYS[1], ARGV[1],
+                       'COUNT', ARGV[2])
 ```
 
 Between two steps, other clients run. The job as a whole is no longer atomic: a reader can

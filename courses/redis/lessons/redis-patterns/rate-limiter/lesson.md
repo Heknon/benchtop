@@ -59,7 +59,7 @@ version is a counter per user that expires:
 ```python
 count = r.incr(f"rl:{user}")
 if count == 1:
-    r.expire(f"rl:{user}", 60)   # first request of the window starts the clock
+    r.expire(f"rl:{user}", 60)   # first request starts the clock
 return count <= LIMIT
 ```
 
@@ -70,7 +70,7 @@ user is refused for ever. On this lab, a limiter key whose EXPIRE never ran had 
 (`docs/evidence/client_patterns.out`).
 
 ```text
-INCR rl:u1      -> 1     (reply delayed; the handler times out)
+INCR rl:u1      -> 1     (reply late; the handler times out)
 EXPIRE rl:u1 2           never sent
 ...an hour later
 INCR rl:u1      -> 4381  refused

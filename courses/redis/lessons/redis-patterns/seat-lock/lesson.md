@@ -70,9 +70,9 @@ That is a **lock**: a key whose existence means "taken". Redis gives you the thr
 a lock needs in a single command:
 
 ```text
-SET hold:gig-7:A12 buyer-3-9f2c1a7e NX PX 300000
-                   ^ owner token    ^  ^ expires by itself after 300 s
-                                    only if nobody holds it
+SET hold:gig-7:A12 buyer-3-9f2c NX PX 300000
+                   ^ owner token ^  ^ expires after 300 s
+                                 only if nobody holds it
 ```
 
 - **`NX`** makes check-and-take atomic. `GET` followed by `SET` lets several buyers see

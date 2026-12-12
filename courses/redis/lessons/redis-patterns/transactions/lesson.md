@@ -83,7 +83,7 @@ returns an error in its slot of the EXEC reply, and every other command keeps it
 MULTI
 DECRBY stock:gig-7 1           QUEUED
 INCRBY sold:gig-7 1            QUEUED
-INCRBY revenue:gig-7 4900.0    QUEUED     (looks fine when queued)
+INCRBY revenue:gig-7 4900.0    QUEUED   (fine when queued)
 RPUSH orders:gig-7 o8          QUEUED
 EXEC  -> 1) (integer) 88
          2) (integer) 12

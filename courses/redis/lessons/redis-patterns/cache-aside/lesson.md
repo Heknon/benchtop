@@ -71,11 +71,11 @@ the cache:
 
 ```text
 get_event(7)
-  GET cache:event:7 ──hit──▶ return it              (~0.2 ms)
+  GET cache:event:7 ──hit──▶ return it         (~0.2 ms)
         │ miss (nil)
         ▼
-  query the database                                 (~50 ms)
-  SET cache:event:7 <row> EX 300                     store for next time
+  query the database                           (~50 ms)
+  SET cache:event:7 <row> EX 300               for next time
   return it
 ```
 
@@ -96,8 +96,8 @@ Three decisions make or break it:
 In redis-py:
 
 ```python
-cached = r.get("cache:event:7")                          # str, or None on a miss
-r.set("cache:event:7", json.dumps(row), ex=300)          # SET ... EX 300
+cached = r.get("cache:event:7")       # str, or None on a miss
+r.set("cache:event:7", json.dumps(row), ex=300)  # SET .. EX 300
 ```
 
 ### The lab

@@ -61,11 +61,11 @@ network stall all look the same to Redis: the TTL runs out and the next buyer ge
 hold.
 
 ```text
-       0 s        0.5 s        0.8 s     0.9 s       1.5 s
-A:  hold A3 ─── payment stalls .......................  book A3 (paid)
-                  hold expires
-B:                             hold A3 ── book A3 (paid)
-                                                      → seat sold twice
+     0 s      0.5 s      0.8 s    0.9 s      1.5 s
+A:  hold A3 ── payment stalls ...........  book A3 (paid)
+               hold expires
+B:                       hold A3 ── book A3 (paid)
+                                           seat sold twice
 ```
 
 A doesn't know it lost the hold. It checked before paying, and it would check again after,

@@ -91,10 +91,10 @@ t=3.100   200 SETs of the same 20 pages
 releases it. The others see the lock is taken, wait a little and read the cache again:
 
 ```python
-if r.set(f"rebuild:{key}", "1", nx=True, px=2000):   # only one reader gets True
+if r.set(f"rebuild:{key}", "1", nx=True, px=2000):  # 1 reader
     ...query, SET the page, DEL the lock...
 else:
-    time.sleep(0.02)                                   # then GET the page again
+    time.sleep(0.02)     # then GET the page again
 ```
 
 The lock has a TTL (`px=2000`) so that a reader that crashes mid-rebuild doesn't leave a

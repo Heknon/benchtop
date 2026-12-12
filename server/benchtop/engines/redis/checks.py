@@ -14,7 +14,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable
 
-from redis.exceptions import RedisError, ResponseError
+from redis.exceptions import AskError, MovedError, RedisError, ResponseError
 
 from .labclient import LabClient
 
@@ -157,7 +157,8 @@ async def _on_owner(admin: Admin, node: str | None, fn):
         try:
             return await fn(admin.client(n))
         except ResponseError as e:
-            if str(e).startswith(("MOVED", "ASK")):
+            # The parser strips the MOVED/ASK prefix from the message, so match by type too.
+            if isinstance(e, (MovedError, AskError)) or str(e).startswith(("MOVED", "ASK")):
                 last = e
                 continue
             raise

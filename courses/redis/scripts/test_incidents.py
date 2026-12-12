@@ -39,20 +39,23 @@ COURSE = "redis"
 LESSONS = Path(__file__).resolve().parents[1] / "lessons" / PACK
 
 # A known-good evidence query per incident, and how long after the fault it needs.
+# The two with the longest windows come first, so they don't wait for an earlier
+# incident's fault to leave their window.
 SOLUTIONS = {
-    "logged-out": ("sum(rate(redis_evicted_keys_total[2m]))", 240),
-    "stampede": ("max_over_time(sum(rate(gigtix_eventdb_queries_total[1m]))[10m:15s])", 170),
-    "double-booked": ("histogram_quantile(0.99, sum by (le) (rate(gigtix_checkout_duration_seconds_bucket[5m])))", 120),
-    "stuck-orders": ('sum(rate(gigtix_mailer_sent_total[5m])) / sum(rate(gigtix_bookings_total[5m]))', 150),
-    "latency-spikes": ('histogram_quantile(0.99, sum by (le) (rate(gigtix_redis_command_duration_seconds_bucket{service="web"}[5m])))', 150),
     "lost-bookings": ('max_over_time(sum(redis_instance_info{role="primary"})[15m:15s])', 120),
+    "stampede": ("max_over_time(sum(rate(gigtix_eventdb_queries_total[1m]))[10m:15s])", 170),
+    "logged-out": ("sum(rate(redis_evicted_keys_total[2m]))", 240),
+    "double-booked": ("histogram_quantile(0.99, sum by (le) (rate(gigtix_checkout_duration_seconds_bucket[5m])))", 120),
+    "stuck-orders": ("sum(rate(gigtix_mailer_sent_total[5m])) / sum(rate(gigtix_bookings_total[5m]))", 200),
+    "latency-spikes": ('histogram_quantile(0.99, sum by (le) (rate(gigtix_redis_command_duration_seconds_bucket{service="web"}[5m])))', 150),
     "double-charged": ("sum by (service) (increase(gigtix_redis_retries_total[5m]))", 120),
 }
 
 # Plausible wrong answers: each must be rejected while the fault is on.
 MISTAKES = {
+    "lost-bookings": ['sum(redis_instance_info{role="primary"})', 'max(count_over_time(redis_instance_info{role="primary"}[15m]))'],
+    "stampede": ["max_over_time(gigtix_eventdb_queries_total[10m])", "sum(rate(gigtix_eventdb_queries_total[10m]))"],
     "logged-out": ["sum(redis_evicted_keys_total)", "sum(rate(redis_expired_keys_total[2m]))"],
-    "stampede": ["max_over_time(gigtix_eventdb_queries_total[10m])", "max_over_time(sum(rate(gigtix_eventdb_query_seconds_count[1m]))[10m:15s]) / 100"],
     "double-booked": [
         "histogram_quantile(0.5, sum by (le) (rate(gigtix_checkout_duration_seconds_bucket[5m])))",
         "histogram_quantile(0.99, sum by (le) (gigtix_checkout_duration_seconds_bucket))",
@@ -62,7 +65,6 @@ MISTAKES = {
         'histogram_quantile(0.5, sum by (le) (rate(gigtix_redis_command_duration_seconds_bucket{service="web"}[5m])))',
         'histogram_quantile(0.99, sum by (le) (gigtix_redis_command_duration_seconds_bucket{service="web"}))',
     ],
-    "lost-bookings": ['sum(redis_instance_info{role="primary"})', 'count_over_time(redis_instance_info{role="primary"}[15m])'],
     "double-charged": ["sum by (service) (gigtix_redis_retries_total)", "sum by (service) (increase(gigtix_redis_errors_total[5m]))"],
 }
 

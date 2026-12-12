@@ -103,7 +103,10 @@ Two ways out:
   with `REPLACE` at deploy time.
 
 ```python
-r.function_load("#!lua name=gigs\nredis.register_function('take_seats', function(keys, args) ... end)", replace=True)
+r.function_load("""#!lua name=gigs
+redis.register_function('take_seats', function(keys, args)
+  ...the same body, with keys[1], keys[2], args[1], args[2]
+end)""", replace=True)
 r.fcall("take_seats", 2, "seats:gig-7", "buyers:gig-7", "fan7", 2)
 ```
 

@@ -66,8 +66,8 @@ A transfer moves tickets between two accounts, but only if the sender has enough
 ```python
 have = int(r.get("tickets:u4"))     # 1
 if have >= 1:
-    r.set("tickets:u4", have - 1)   # another thread did the same
-    ...                             # between the GET and the SET
+    r.set("tickets:u4", have - 1)   # another thread did too,
+    ...                             # between GET and SET
 ```
 
 With two threads, both read 1, both pass the check, both write 0, and u4 gave away two
@@ -86,7 +86,7 @@ GET tickets:u2            -> 1609
 MULTI
 SET tickets:u4 0          QUEUED
 SET tickets:u2 1610       QUEUED
-EXEC                      -> nil   (another client wrote tickets:u2)
+EXEC                      -> nil   (tickets:u2 was changed)
 ```
 
 In redis-py the watched read happens on a pipeline in immediate mode, and an aborted EXEC
@@ -95,10 +95,10 @@ raises `redis.WatchError`:
 ```python
 with r.pipeline() as p:
     p.watch("tickets:u4", "tickets:u2")
-    have = int(p.get("tickets:u4"))   # runs now, on the watching connection
-    p.multi()                         # from here on, commands are queued
+    have = int(p.get("tickets:u4"))   # runs now
+    p.multi()                         # from here on, queued
     p.set("tickets:u4", have - 1)
-    p.execute()                       # WatchError if a watched key changed
+    p.execute()                       # WatchError if changed
 ```
 
 `WatchError` means "nothing happened, the data moved under you". Under contention it is

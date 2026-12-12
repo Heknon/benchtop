@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import hashlib
 import json
 import logging
@@ -614,7 +615,7 @@ class Sandbox:
                     return False
                 nodes = await c.execute_command("CLUSTER", "NODES")
                 text = nodes if isinstance(nodes, str) else str(nodes)
-                if "fail" in text or "handshake" in text or text.count("slave") < 3:
+                if re.search(r"\bfail\b", text) or "handshake" in text or text.count("slave") < 3:
                     return False
             finally:
                 await c.aclose()

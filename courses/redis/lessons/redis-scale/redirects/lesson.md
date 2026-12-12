@@ -14,7 +14,8 @@ runtime: {timeout: 40}
 redis:
   topology: cluster
   seed:
-  - {gen: strings, pattern: "item:{{hot}}:{i}", value: "stock {i}", count: 200}
+  # item:{hot}:0 .. item:{hot}:199 (\x7b is "{", doubled for the generator's str.format)
+  - {gen: strings, pattern: "item:\x7b\x7bhot}}:{i}", value: "stock {i}", count: 200}
   events:
   - {op: migrate_begin, slot: 6093, at: [1, 1.5], note: "slot 6093 starts moving from node-2 to node-1"}
   - {op: migrate_keys, slot: 6093, count: 100, at: [2.5, 3], note: "100 of its 200 keys are moved"}

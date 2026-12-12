@@ -61,11 +61,11 @@ also mean the order was placed and the reply was lost. If the service can't tell
 second attempt from a new order, the customer gets two.
 
 ```text
-caller                  order service                  Redis
-place(req-008) ───────▶ XADD orders ... ─────────────▶ appended (1-8)
-                        ...reply stalls 1.5 s...
-       timeout ◀─────── TimeoutError
-place(req-008) ───────▶ XADD orders ... ─────────────▶ appended again
+caller            order service          Redis
+place(req-008) ─▶ XADD orders ... ──────▶ appended
+                  ...reply stalls 1.5 s...
+      timeout ◀── TimeoutError
+place(req-008) ─▶ XADD orders ... ──────▶ appended again
 ```
 
 Turning retries off doesn't fix it: the caller then reports an error for an order that
@@ -89,9 +89,9 @@ A Lua script runs both on the server with nothing in between, and can return the
 answer to a retry:
 
 ```lua
-local existing = redis.call('GET', KEYS[1])          -- request:<id>
-if existing then return existing end                  -- a retry: same answer
-local id = redis.call('XADD', KEYS[2], '*', ...)      -- orders
+local existing = redis.call('GET', KEYS[1])   -- request:<id>
+if existing then return existing end           -- a retry
+local id = redis.call('XADD', KEYS[2], '*', ...)   -- orders
 redis.call('SET', KEYS[1], id, 'EX', 86400)
 return id
 ```

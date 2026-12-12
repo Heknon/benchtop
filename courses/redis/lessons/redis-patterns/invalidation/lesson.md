@@ -91,7 +91,8 @@ that lags makes the window wider still.
 
   ```lua
   local newest = tonumber(redis.call('GET', KEYS[2]) or '0')
-  if tonumber(ARGV[2]) < newest then return 0 end     -- read before the update: drop it
+  -- a row read before the update: don't store it
+  if tonumber(ARGV[2]) < newest then return 0 end
   redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[3])
   return 1
   ```
