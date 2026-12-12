@@ -48,7 +48,7 @@ SOLUTIONS = {
 # Plausible wrong answers that the mistake patterns do not cover. Each must be refused
 # while the fault is live.
 WRONG = {
-    "missing-orders": ['sum by (group) (kafka_group_lag{topic="orders", group="notifications-v2"})'],
+    "missing-orders": ['max(kafka_group_lag{topic="orders"})'],
     "silent-sink": ['sum(increase(orders_warehouse_rows[5m]))'],
 }
 
@@ -57,6 +57,7 @@ MISTAKE_QUERIES = {
     "provider_latency": "max(orders_provider_latency_ms)",
     "duplicate": 'sum(increase(orders_events_total{service="payments", event="duplicate_charges"}[5m]))',
     "kafka_group_lag": 'sum(kafka_group_lag{group="dashboard"})',
+    "notifications-v2": 'sum by (group) (kafka_group_lag{topic="orders", group="notifications-v2"})',
     "log_start_offset": 'sum(kafka_partition_high_watermark{topic="ledger-entries"} - kafka_partition_log_start_offset{topic="ledger-entries"}) + 0 * sum(kafka_partition_last_stable_offset{topic="ledger-entries"})',
     "emails_sent": 'sum(rate(orders_events_total{service="notifications", event="emails_sent"}[2m])) + 0 * sum(kafka_group_lag{group="notifications"})',
     "orders_events_total": 'sum(rate(orders_events_total{service="payments", event="charged"}[2m])) + 0 * sum(kafka_group_lag{group="payments"})',
