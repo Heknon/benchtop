@@ -16,7 +16,7 @@
 |---|---|---|
 | Static | `python3 skills/interactive-course-builder/tools/{lint_artifacts,lint_lessons,check_sources,coverage}.py courses/kafka && (cd server && python3 -m benchtop validate)` | PASS. lint_lessons: 0 errors, 14 warnings (the tenant name `acme` reads as generic; JSON connector starters cannot carry a TODO comment). 589 cited source paths exist. 68/73 concepts taught, 5 deliberate gaps. |
 | Lessons | `RESULTS=… python3 courses/kafka/scripts/test_lessons.py` | 106/106 PASS: 72/72 solutions of code, config and task lessons pass every check, and 72/72 starters fail at least one; 15/15 quizzes and the static questions of 12 experiments and 7 incidents accept their keys through the API. |
-| Mistakes | `python3 courses/kafka/scripts/test_mistakes.py` | {{MISTAKES}} |
+| Mistakes | `python3 courses/kafka/scripts/test_mistakes.py` | 66/68 mistakes fail with a message naming them; 4/4 alternatives pass. The 2 that pass are listed under Not verified. |
 | Quiz facts | checked by the authors against the lab while writing (notes per question below) | every number in a question or explanation was measured on this lab; see "Measured facts" |
 | Incidents | `python3 courses/kafka/scripts/test_incidents.py` | {{INCIDENTS}} |
 | Experiments | `python3 courses/kafka/scripts/test_experiments.py` | {{EXPERIMENTS}} |
@@ -34,19 +34,136 @@ check and how many more fail.
 
 | Lesson | Kind | Solution | Starter | Notes |
 |---|---|---|---|---|
-{{LESSON_ROWS}}
+| kafka-basics/first-records | code | PASS (4.0 s) | fails: `greetings` holds the twenty records (+1) |  |
+| kafka-basics/two-groups-one-log | code | PASS (9.0 s) | fails: shipping printed each of the 30 orders once (+1) |  |
+| kafka-basics/keys-and-partitions | code | PASS (7.0 s) | fails: Every event has a key (+3) |  |
+| kafka-basics/offsets | code | PASS (2.0 s) | fails: You printed each partition's log start (+2) |  |
+| kafka-basics/where-ordering-ends | quiz | PASS (- s) | n/a |  |
+| kafka-basics/create-topics-in-code | code | PASS (3.0 s) | fails: `invoices` has 6 partitions, each with 3 replicas (+2) |  |
+| kafka-basics/accidental-topics | code | PASS (2.0 s) | fails: The run creates no topic (+1) | solution output tail: user run-2ca5d48f65 ready; topics: orders-created / $ python main.py / cannot start: KafkaError{co |
+| kafka-basics/retention | experiment | PASS (- s) | n/a |  |
+| kafka-basics/adding-partitions | experiment | PASS (- s) | n/a |  |
+| kafka-basics/choosing-partition-count | quiz | PASS (- s) | n/a |  |
+| kafka-basics/acks-and-isr | code | PASS (2.0 s) | fails: `payments` keeps 3 copies of each partition (+1) |  |
+| kafka-basics/broker-loss | experiment | PASS (- s) | n/a |  |
+| kafka-basics/durability-settings | quiz | PASS (- s) | n/a |  |
+| kafka-basics/cli-debugging | task | PASS (7.0 s) | fails: You printed `tracker`'s lag on each partition (+1) |  |
+| kafka-producing/delivery-reports | code | PASS (2.0 s) | fails: Your counts match what the broker stored and refused (+1) |  |
+| kafka-producing/lost-on-exit | code | PASS (2.0 s) | fails: All 1000 price changes are on `price-changes` |  |
+| kafka-producing/queue-full | code | PASS (2.0 s) | fails: Every click from 0 to 19999 is on `clicks` (+1) |  |
+| kafka-producing/delivery-timeout | code | PASS (16.0 s) | fails: Every event from 0 to 29 ends up on `events` (+1) |  |
+| kafka-producing/linger-and-batching | experiment | PASS (- s) | n/a |  |
+| kafka-producing/compression | code | PASS (5.4 s) | fails: The producer sends under 260 KB for the 5000 snapshots |  |
+| kafka-producing/large-messages | code | PASS (3.1 s) | fails: Every document has an event on `documents` (+3) |  |
+| kafka-producing/idempotent-producer | code | PASS (9.0 s) | fails: Each payment is on `payments` once |  |
+| kafka-producing/retries-that-reorder | experiment | PASS (- s) | n/a |  |
+| kafka-producing/partitioner-mismatch | code | PASS (3.0 s) | fails: Each key is on the partition the Java client would choose (+1) |  |
+| kafka-producing/headers | code | PASS (4.0 s) | fails: Every record carries the three headers (+2) |  |
+| kafka-producing/event-time | code | PASS (2.0 s) | fails: Each record's timestamp is its reading's time (+1) |  |
+| kafka-producing/producer-review | quiz | PASS (- s) | n/a |  |
+| kafka-consuming/poll-loop | code | PASS (10.0 s) | fails: Every order on `orders` was processed once (+2) |  |
+| kafka-consuming/scaling-a-group | experiment | PASS (- s) | n/a |  |
+| kafka-consuming/commit-after-processing | code | PASS (28.1 s) | fails: Every order on `orders` reached the sink, across the crash |  |
+| kafka-consuming/where-a-group-starts | code | PASS (18.1 s) | fails: Every order on `orders` got a confirmation, including the 60 written before the group existed |  |
+| kafka-consuming/out-of-range | quiz | PASS (- s) | n/a |  |
+| kafka-consuming/slow-processing | code | PASS (28.1 s) | fails: The consumer never exceeded the maximum poll interval (+1) |  |
+| kafka-consuming/commit-on-revoke | code | PASS (19.1 s) | fails: No order was processed twice across the rebalance (+1) |  |
+| kafka-consuming/cooperative-rebalancing | experiment | PASS (- s) | n/a |  |
+| kafka-consuming/new-group-protocol | code | PASS (22.1 s) | fails: `payments` is a group of the `consumer` type |  |
+| kafka-consuming/static-membership | code | PASS (47.2 s) | fails: Restarting `payments-1` did not change the group's assignment |  |
+| kafka-consuming/reading-lag | code | PASS (2.0 s) | fails: The lag you printed matches the cluster, partition by partition |  |
+| kafka-consuming/replay-from-time | code | PASS (8.0 s) | fails: No order written before 00:02:30 was reprocessed (+1) |  |
+| kafka-consuming/resetting-a-group | task | PASS (30.1 s) | fails: `payments` is committed at the first order of 00:02:30 on every partition (+1) |  |
+| kafka-consuming/parallel-processing | code | PASS (41.1 s) | fails: Every event reached the sink, across the crash (+2) |  |
+| kafka-consuming/poison-pill | code | PASS (49.1 s) | fails: The three unreadable records are in `orders-dlt`, each with an `error` header |  |
+| kafka-consuming/retry-topics | code | PASS (20.1 s) | fails: All 57 chargeable orders were charged, each once (+1) |  |
+| kafka-consuming/share-groups | code | PASS (16.0 s) | fails: The 6 cold-store jobs were released and redelivered up to the limit of 3 (+1) |  |
+| kafka-consuming/choosing-a-pattern | quiz | PASS (- s) | n/a |  |
+| kafka-eos/idempotent-sink | code | PASS (20.1 s) | fails: Each of the 550 payments was applied exactly once |  |
+| kafka-eos/offsets-with-results | code | PASS (19.1 s) | fails: Each of the 400 orders has exactly one row (+1) |  |
+| kafka-eos/which-guarantee | quiz | PASS (- s) | n/a |  |
+| kafka-eos/transactional-producer | code | PASS (10.0 s) | fails: A read_committed reader sees exactly the 35 valid orders (+2) |  |
+| kafka-eos/read-committed | code | PASS (7.0 s) | fails: None of the 10 aborted payments reached the ledger (+2) |  |
+| kafka-eos/consume-transform-produce | code | PASS (19.1 s) | fails: Under read_committed, invoices match orders one-to-one (+1) |  |
+| kafka-eos/zombie-fencing | code | PASS (23.1 s) | fails: Under read_committed, invoices match orders one-to-one (+1) |  |
+| kafka-eos/hanging-transactions | task | PASS (10.0 s) | fails: No open transaction holds back `orders` any more (+2) |  |
+| kafka-eos/dual-writes | experiment | PASS (- s) | n/a |  |
+| kafka-eos/transactional-outbox | code | PASS (9.0 s) | fails: `order-events` holds one event per committed order: 35 (+2) |  |
+| kafka-eos/when-exactly-once | quiz | PASS (- s) | n/a |  |
+| kafka-data/bytes-on-the-wire | code | PASS (4.0 s) | fails: Every key is the order id as UTF-8 text (+2) |  |
+| kafka-data/avro-with-registry | code | PASS (3.0 s) | fails: The registry holds the schema under `orders-value` (+1) |  |
+| kafka-data/reading-registry-records | code | PASS (8.0 s) | fails: Every order on the topic was decoded and stored once (+2) |  |
+| kafka-data/evolving-a-schema | code | PASS (8.0 s) | fails: `orders-value` has a version 2 with `currency` (+2) |  |
+| kafka-data/compatibility-modes | quiz | PASS (- s) | n/a |  |
+| kafka-data/compacted-topics | code | PASS (11.0 s) | fails: `order-status` is a compacted topic (+1) |  |
+| kafka-data/tombstones | code | PASS (7.0 s) | fails: The cache holds exactly the customers that still exist (+2) |  |
+| kafka-data/entity-order | code | PASS (4.0 s) | fails: Events are keyed by the order they belong to |  |
+| kafka-data/designing-events | quiz | PASS (- s) | n/a |  |
+| kafka-data/first-connector | config | PASS (12.0 s) | fails: `legacy-import` and its task are RUNNING (+3) |  |
+| kafka-data/converters | config | PASS (11.0 s) | fails: `to-warehouse` and its task are RUNNING (+1) |  |
+| kafka-data/transforms | config | PASS (12.0 s) | fails: Each record is keyed by its order id, as plain text (+1) |  |
+| kafka-data/connect-errors | config | PASS (12.0 s) | fails: `to-warehouse` and its task keep RUNNING (+3) |  |
+| kafka-data/cdc-or-outbox | quiz | PASS (- s) | n/a |  |
+| kafka-streams/first-topology | code | PASS (21.1 s) | fails: `paid-orders` holds exactly the paid orders (+1) |  |
+| kafka-streams/topology-test-driver | code | PASS (7.0 s) | fails: Your tests pass on your topology (+2) |  |
+| kafka-streams/serdes | code | PASS (22.1 s) | fails: The app reaches RUNNING and does not fail (+3) |  |
+| kafka-streams/application-id | quiz | PASS (- s) | n/a |  |
+| kafka-streams/aggregations | code | PASS (21.1 s) | fails: acme's revenue reaches 7340 cents (+2) |  |
+| kafka-streams/record-cache | experiment | PASS (- s) | n/a |  |
+| kafka-streams/repartitioning | code | PASS (21.1 s) | fails: `tenant-revenue` is keyed by tenant, not by order (+3) |  |
+| kafka-streams/joins | code | PASS (22.1 s) | fails: Orders from gold customers carry `tier` gold (+1) |  |
+| kafka-streams/joins-that-miss | code | PASS (22.0 s) | fails: Every order reaches `enriched-orders` exactly once (+2) |  |
+| kafka-streams/windows | code | PASS (21.1 s) | fails: acme has 8 orders in the minute from 00:00 (+4) |  |
+| kafka-streams/event-time | code | PASS (22.1 s) | fails: acme has 8 orders in the minute from 00:00 (+4) |  |
+| kafka-streams/late-records | code | PASS (24.1 s) | fails: The minute from 00:00 is billed once, with the late order (+1) |  |
+| kafka-streams/session-windows | code | PASS (21.0 s) | fails: u-1's first session: 3 clicks from 00:00:00 to 00:00:20 (+2) |  |
+| kafka-streams/bad-records | code | PASS (22.1 s) | fails: The app is still RUNNING at the end (+2) |  |
+| kafka-streams/exactly-once | code | PASS (51.1 s) | fails: No committed count on `click-counts` goes past 200 (+1) |  |
+| kafka-streams/restoring-state | experiment | PASS (- s) | n/a |  |
+| kafka-streams/interactive-queries | code | PASS (6.0 s) | fails: The app reports 18 orders for acme (+3) |  |
+| kafka-streams/streams-or-consumer | quiz | PASS (- s) | n/a |  |
+| kafka-production/connecting-securely | code | PASS (3.0 s) | fails: The client talked to the TLS listener |  |
+| kafka-production/hanging-connections | code | PASS (2.0 s) | fails: The client is on the TLS listener (+2) |  |
+| kafka-production/authorization-errors | task | PASS (9.0 s) | fails: The script listed this user's ACLs (+4) |  |
+| kafka-production/client-statistics | code | PASS (7.0 s) | fails: The lab received the producer's statistics, with all 20,000 orders sent (+4) |  |
+| kafka-production/measuring-clients | experiment | PASS (- s) | n/a |  |
+| kafka-production/hot-partitions | task | PASS (33.1 s) | fails: The script names the hot partition and its key (+2) |  |
+| kafka-production/throttled | experiment | PASS (- s) | n/a |  |
+| kafka-production/mock-cluster | code | PASS (43.1 s) | fails: At least three tests, all passing on the real code (+1) |  |
+| kafka-production/asyncio | code | PASS (5.0 s) | fails: The event loop never stalls for more than 25 ms |  |
+| kafka-production/after-a-failover | quiz | PASS (- s) | n/a |  |
+| kafka-production/readiness-review | quiz | PASS (- s) | n/a |  |
+| kafka-incidents/frozen-dashboard | incident | PASS (- s) | n/a |  |
+| kafka-incidents/double-charges | incident | PASS (- s) | n/a |  |
+| kafka-incidents/one-tenant-behind | incident | PASS (- s) | n/a |  |
+| kafka-incidents/missing-orders | incident | PASS (- s) | n/a |  |
+| kafka-incidents/stuck-partition | incident | PASS (- s) | n/a |  |
+| kafka-incidents/partner-orders-stuck | incident | PASS (- s) | n/a |  |
+| kafka-incidents/silent-sink | incident | PASS (- s) | n/a |  |
 
 `kafka-basics/accidental-topics`: the solution exits non-zero on purpose (it refuses to start
 when its topic is missing: the lesson's point), so the suite prints its output tail; all checks pass.
 
 ## Mistakes
 
-`scripts/mistakes/` holds {{N_MISTAKES}} realistic wrong answers and {{N_ALT}} equally valid
+`scripts/mistakes/` holds 68 realistic wrong answers and 4 equally valid
 alternatives (listed in `alternatives.txt`), named `<pack>__<lesson>__<mistake>`, each with a
 first-line comment saying what it gets wrong. Each mistake must fail, and the first failing check
 must name its mistake; each alternative must pass.
 
-{{MISTAKE_DETAIL}}
+Full run after the last lesson change: `72 case(s), 2 unexpected`.
+
+- **Alternatives that pass:**
+  - gzip instead of zstd (180 KB on the wire, inside the budget);
+  - a GlobalKTable join (needs no co-partitioning);
+  - librdkafka's default isolation level, which is read_committed (Java's is read_uncommitted);
+  - AIOProducer without a polling task (its idle timer serves reports, only later).
+- **Wrong programs that pass:**
+  - an async commit in `on_revoke`;
+  - `await producer.flush()` per request in the asyncio lesson.
+  Both are traps in their lessons' prose; no check can tell them apart on this lab (see Not verified).
+- **Changed during verification:** `kafka-streams/exactly-once` passed an at-least-once program in 2 of 3 runs until the transaction-marker check was added. Rerun: it fails on that check (`log end offsets add up to 600`).
+- **Shell scripts:** the 4 `.sh` cases (CLI and ACL lessons) are graded too and fail as intended.
 
 ## Experiments
 

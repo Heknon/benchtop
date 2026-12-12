@@ -5,6 +5,7 @@ import { useLab } from "../context";
 import { useHotkey } from "../lib/hooks";
 import { lessonState, useProgress } from "../lib/progress";
 import { KindLabel, StateIcon } from "./ui";
+import { hasStackPage } from "../lib/paths";
 
 interface Item { id: string; group: string; label: string; sub?: string; icon?: React.ReactNode; run: () => void; keywords: string }
 
@@ -34,7 +35,7 @@ export default function CommandPalette() {
     for (const c of courses) out.push({ id: `course:${c.id}`, group: "Courses", label: c.title, sub: c.status === "planned" ? "coming soon" : `${c.hours} h · ${c.lessons} lessons`, icon: <LayoutGrid />, run: close(() => nav(`/c/${c.id}`)), keywords: `course ${c.title} ${c.tagline} ${c.topics.join(" ")}`.toLowerCase() });
     out.push({ id: "catalog", group: "Go to", label: "All courses", icon: <LayoutGrid />, run: close(() => nav("/")), keywords: "home catalog courses all" });
     if (courseId) out.push({ id: "home", group: "Go to", label: `${summary?.title ?? "Course"} overview`, icon: <Home />, run: close(() => nav(`/c/${courseId}`)), keywords: "home course overview outline" });
-    if (courseId && meta && meta.engine !== "static") out.push({ id: "stack", group: "Go to", label: "The lab & plugins", icon: <Layers />, run: close(() => nav(`/c/${courseId}/stack`)), keywords: "stack plugins collector pipeline backends cluster" });
+    if (courseId && meta && hasStackPage(meta.engine)) out.push({ id: "stack", group: "Go to", label: "The lab & plugins", icon: <Layers />, run: close(() => nav(`/c/${courseId}/stack`)), keywords: "stack plugins collector pipeline backends cluster" });
     if (meta?.scenario) out.push({ id: "scenario", group: "Actions", label: "Open scenario controls", sub: "traffic & chaos", icon: <FlaskConical />, run: close(() => setScenarioOpen(true)), keywords: "scenario chaos traffic load latency errors" });
     out.push({ id: "theme", group: "Actions", label: "Toggle dark / light", icon: <Moon />, run: close(() => {
       const el = document.documentElement;

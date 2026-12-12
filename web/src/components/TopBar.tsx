@@ -6,6 +6,7 @@ import { CourseMark } from "./CourseIcon";
 import { useAuth } from "../auth";
 import { modKey } from "../lib/hooks";
 import { BackendLogo, useClickOutside } from "./ui";
+import { hasStackPage } from "../lib/paths";
 
 /** A bench seen from the side, with a signal running across its top. */
 export function Logo() {
@@ -88,7 +89,7 @@ export default function TopBar({ crumbs, onToggleSidebar }: { crumbs?: { label: 
         <button className="icon-btn" onClick={cycleTheme} title={`Theme: ${theme}`} aria-label={`Theme: ${theme}`}>
           {theme === "dark" ? <Moon /> : theme === "light" ? <Sun /> : <Monitor />}
         </button>
-        {courseId && meta && meta.engine !== "static" && !loc.pathname.endsWith("/stack") && (
+        {courseId && meta && hasStackPage(meta.engine) && !loc.pathname.endsWith("/stack") && (
           <Link to={`/c/${courseId}/stack`} className="icon-btn hide-xs" title="The lab & plugins" aria-label="The lab and plugins"><Layers /></Link>
         )}
         <UserMenu />
@@ -146,9 +147,9 @@ function StackSummary({ onNavigate }: { onNavigate: () => void }) {
           </div>
         );
       })}
-      <div style={{ borderTop: "1px solid var(--border)", marginTop: 4, padding: "8px 8px 2px" }}>
+      {hasStackPage(meta.engine) && <div style={{ borderTop: "1px solid var(--border)", marginTop: 4, padding: "8px 8px 2px" }}>
         <Link to={`/c/${courseId}/stack`} onClick={onNavigate} className="row muted" style={{ fontSize: 12.5 }}><Layers style={{ width: 14, height: 14 }} />{meta.engine === "otel" ? "Stack, Collector pipeline & plugins" : meta.engine === "terraform" ? "Cluster, workspace & plugins" : "Cluster, controller & plugins"}</Link>
-      </div>
+      </div>}
     </div>
   );
 }

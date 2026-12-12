@@ -1,5 +1,405 @@
 [
   {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8000/",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/catalog-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/kafka",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/course-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "path",
+    "url": "http://localhost:8000/c/kafka/paths/app-dev-new",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/path-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "stack",
+    "url": "http://localhost:8000/c/kafka/stack",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/stack-1440-light.png",
+    "overflow": 0
+  },
+  {
     "name": "code",
     "url": "http://localhost:8000/learn/kafka-basics/first-records",
     "width": 390,
@@ -97,6 +497,706 @@
     "theme": "light",
     "wait": 1500,
     "path": "courses/kafka/docs/screenshots/code-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "java",
+    "url": "http://localhost:8000/learn/kafka-streams/first-topology",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/java-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "config",
+    "url": "http://localhost:8000/learn/kafka-data/connect-errors",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/config-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/kafka-basics/choosing-partition-count",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/quiz-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "task",
+    "url": "http://localhost:8000/learn/kafka-basics/cli-debugging",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/task-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "experiment",
+    "url": "http://localhost:8000/learn/kafka-basics/adding-partitions",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/experiment-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/kafka-incidents/double-charges",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/incident-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "admin",
+    "url": "http://localhost:8000/admin",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/kafka/docs/screenshots/admin-1440-light.png",
     "overflow": 0
   }
 ]

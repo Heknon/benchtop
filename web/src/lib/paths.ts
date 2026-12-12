@@ -39,3 +39,6 @@ export function fmtHours(h: number): string {
 }
 
 export const LEVEL_LABEL: Record<string, string> = { beginner: "Beginner", intermediate: "Intermediate", advanced: "Advanced", mixed: "All levels" };
+
+/** Engines with a stack page at /c/<course>/stack; for the others that route redirects to the course. */
+export const hasStackPage = (engine?: string | null) => engine === "rabbitmq" || engine === "otel" || engine === "terraform";

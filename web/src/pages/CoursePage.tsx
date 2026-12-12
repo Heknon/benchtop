@@ -4,7 +4,7 @@ import { ArrowRight, Check, Clock, ExternalLink, Lock, Route as RouteIcon } from
 import { api, type LearningPath, type Pack } from "../api";
 import { useLab, type FlatLesson } from "../context";
 import { lessonState, progress, useProgress, type Progress } from "../lib/progress";
-import { fmtHours, LEVEL_LABEL, pathProgress } from "../lib/paths";
+import { fmtHours, hasStackPage, LEVEL_LABEL, pathProgress } from "../lib/paths";
 import TopBar from "../components/TopBar";
 import { KindLabel, StateIcon } from "../components/ui";
 import { CourseMark, NamedIcon } from "../components/CourseIcon";
@@ -228,7 +228,7 @@ export default function CoursePage() {
                       </div>
                     );
                   })}
-                  <Link to={`/c/${courseId}/stack`} className="strip-more">The lab &amp; plugins<ArrowRight /></Link>
+                  {hasStackPage(meta?.engine) && <Link to={`/c/${courseId}/stack`} className="strip-more">The lab &amp; plugins<ArrowRight /></Link>}
                 </div>
               )}
 

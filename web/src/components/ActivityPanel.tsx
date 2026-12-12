@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Play, Square } from "lucide-react";
 import { getCourse, type Lesson } from "../api";
+import { useAuth } from "../auth";
 import { useLab } from "../context";
 import { fmtNumber } from "../lib/format";
 
@@ -86,6 +87,7 @@ export default function ActivityPanel({ lesson }: { lesson: Lesson }) {
   const { toast } = useLab();
   const { current, mine } = useActivity(lesson.id);
   const [busy, setBusy] = useState(false);
+  const { me } = useAuth();
   const other = current && current.status === "running" && current.lesson !== lesson.id ? current : null;
   const a = mine;
   const running = a?.status === "running";
@@ -130,7 +132,7 @@ export default function ActivityPanel({ lesson }: { lesson: Lesson }) {
               : "Incident over. The data stays in the backends, so you can keep investigating."}
           </span>
         )}
-        {other && <span className="activity-status"><span className="dot dot-warn" />{other.by} is running “{other.title}” ({fmtClock(Math.max(0, other.ends - other.now))} left). The shop is shared, so wait for it to finish.</span>}
+        {other && <span className="activity-status"><span className="dot dot-warn" />{other.by === me?.user?.display_name ? "You are" : `${other.by} is`} running “{other.title}” ({fmtClock(Math.max(0, other.ends - other.now))} left). The scenario is shared, so wait for it to finish.</span>}
       </div>
       {isExperiment && a && a.samples.length > 0 && (
         <div className="steady">
