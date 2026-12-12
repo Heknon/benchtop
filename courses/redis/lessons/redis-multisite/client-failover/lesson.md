@@ -144,8 +144,9 @@ unreachable from some of them.
   site A if site A answers health checks again. If site A comes back as a primary with its
   old data, your writes now go to two diverging primaries. Turn it off, or remove site A
   from the client, until site A has rejoined as a replica of site B.
-- **Default timeouts.** With redis-py's 5 s socket timeouts and a 5 s health check
-  interval, the client takes several seconds to notice a dead site.
+- **Default timeouts.** A dead process refuses connections at once, as in this run. A site
+  cut off by the network does not answer at all: with redis-py's 5 s socket timeouts and a
+  5 s health check interval, each request then hangs for seconds before the client notices.
 
 ## Try it
 

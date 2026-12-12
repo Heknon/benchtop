@@ -17,7 +17,7 @@ redis:
   events:
   - {op: config, node: node-5, set: {cluster-replica-no-failover: "yes"}, note: "node-5, node-2's replica, takes over only when an operator says so"}
   - {op: kill, node: node-2, at: [2, 3], note: "node-2 (slots 5461-10922) dies"}
-  - {op: failover, node: node-5, force: true, at: [8, 9], note: "the operator promotes node-5"}
+  - {op: failover, node: node-5, force: true, at: [6, 7], note: "the operator promotes node-5"}
 checks:
 - id: killed
   type: events
@@ -59,8 +59,8 @@ checks:
   hint: "`RedisCluster` reloads the slot map after a connection error; it needs to keep running (and keep trying new requests) to notice node-5 took over."
 - id: no-stall
   type: duration
-  title: "Requests for the healthy shards never waited on the dead one (the run took at most 14.5 s)"
-  max_s: 14.5
+  title: "Requests for the healthy shards never waited on the dead one (the run took at most 13 s)"
+  max_s: 13
   hint: "500 requests 20 ms apart take about 11 s. A request that blocks while the client retries a dead node holds up every request behind it: redis-py's default retry policy backs off and retries for seconds."
 - id: report
   type: report
@@ -106,11 +106,11 @@ node a single `SET` can block for seconds, and every request behind it waits.
 ```text
 t=2.1  node-2 killed
 t=4.5  node-2 FAIL; full coverage yes: node-1 and node-3 answer CLUSTERDOWN
-t=8.4  node-5 promoted; all slots served again
+t=6.4  node-5 promoted; all slots served again
 ```
 
 In this run node-5 is configured not to promote itself (`cluster-replica-no-failover`),
-and the lab promotes it with `CLUSTER FAILOVER FORCE` about six seconds after the kill, so
+and the lab promotes it with `CLUSTER FAILOVER FORCE` about four seconds after the kill, so
 the outage is long enough to see.
 
 ### The task
