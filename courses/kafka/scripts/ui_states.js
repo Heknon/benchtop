@@ -26,6 +26,10 @@ async function runAndWait(page, ms) {
   await page.keyboard.press("Control+Enter");
   await page.waitForSelector(".run-status.ok, .run-status.err", { timeout: ms }).catch(() => {});
   await page.waitForTimeout(1500);
+  // Leave the editor as a learner would see it: cursor at the top, no hover tooltip.
+  await page.keyboard.press("Control+Home");
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(300);
 }
 
 async function tab(page, label) {
