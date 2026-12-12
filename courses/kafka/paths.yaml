@@ -84,7 +84,7 @@ paths:
       - pack: kafka-production
         lessons: [hot-partitions, readiness-review]
       - pack: kafka-incidents
-        lessons: [frozen-dashboard, double-charges, one-tenant-behind, shipped-before-paid]
+        lessons: [frozen-dashboard, double-charges, one-tenant-behind, partner-orders-stuck]
 
   - id: stream-processing
     title: Stream processing with Kafka Streams
@@ -113,7 +113,7 @@ paths:
       - pack: kafka-eos
         lessons: [when-exactly-once]
       - pack: kafka-incidents
-        lessons: [shipped-before-paid]
+        lessons: [partner-orders-stuck]
 
   - id: data-integration
     title: Data contracts and integration

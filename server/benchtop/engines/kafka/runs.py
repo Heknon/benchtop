@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import random
 import re
 import secrets
@@ -28,6 +29,7 @@ import httpx
 from ...plugins import Lesson
 from . import holder
 from .admin import KafkaAdmin, blocking, sasl
+from .console import _admin_props
 from .store import Run, Store
 
 log = logging.getLogger("benchtop.kafka.runs")
@@ -234,12 +236,37 @@ class Lifecycle:
                                    "committed": [{"topic": run.short(t), "partition": p, "offset": o} for (t, p), o in sorted(committed.items())]})
         return view
 
+    async def set_quota(self, run: Run, q: dict | None) -> None:
+        base = [f"{self.s.kafka_home}/bin/kafka-configs.sh", "--bootstrap-server", self.s.bootstrap,
+                "--command-config", _admin_props(self.s), "--entity-type", "users", "--entity-name", run.user, "--alter"]
+        names = ("producer_byte_rate", "consumer_byte_rate", "request_percentage")
+        if q:
+            keys = [k for k in q if k in names]
+            args = ["--add-config", ",".join(f"{k}={q[k]}" for k in keys)]
+            run.seeded["_quota"] = sorted(set(run.seeded.get("_quota", [])) | set(keys))
+        else:
+            keys = run.seeded.pop("_quota", None)
+            if not keys:
+                return
+            args = ["--delete-config", ",".join(keys)]
+        proc = await asyncio.create_subprocess_exec(*base, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+                                                    env=os.environ | {"KAFKA_HEAP_OPTS": "-Xmx128m"})
+        out, _ = await asyncio.wait_for(proc.communicate(), 60)
+        os.unlink(base[4])
+        if proc.returncode != 0:
+            raise RuntimeError(out.decode(errors="replace").strip().splitlines()[-1][:200])
+
     # ---------------------------------------------------------------- clean-up
     async def purge_run(self, run_id: str, run: Run | None = None) -> None:
         prefix = f"run-{run_id}."
         if run:
             for proc in run.seeded.pop("_procs", []):
                 holder.stop(proc)
+            if run.seeded.get("_quota"):
+                try:
+                    await self.set_quota(run, None)
+                except Exception as e:
+                    log.warning("could not lift the quota of %s: %s", run.user, e)
             for name in run.connectors:
                 try:
                     await self.http.delete(f"{self.s.connect_url}/connectors/{name}", timeout=10)

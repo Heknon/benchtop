@@ -2,7 +2,7 @@
 
 Built from `docs/concept-map.md`. Every lesson runs against the lab's real Kafka 4.3.2
 cluster (three brokers, three dedicated KRaft controllers, min.insync.replicas 2), a
-Connect worker and a Schema Registry (Karapace) where a track says so, and every check
+Connect worker and a schema registry (Apicurio Registry 3.4, through its Confluent-compatible API) where a track says so, and every check
 reads what the cluster, the run's topics or the learner's program actually did. Client
 lessons are Python with confluent-kafka 2.16.2; the Streams track is Java 21, single-file
 programs against the jars in the Kafka install.
@@ -15,7 +15,7 @@ programs against the jars in the Kafka install.
 | kafka-producing | Producing without losing data | anyone who writes producers or reviews them | none |
 | kafka-consuming | Consuming correctly | anyone who writes consumers or reviews them | none |
 | kafka-eos | Delivery guarantees and transactions | developers whose consumers have side effects, or who were told "Kafka is exactly once" | none |
-| kafka-data | Data contracts and integration | developers who share topics with other teams, or move data in and out with Connect | Schema Registry (Karapace) for the schemas module; a Connect worker for the connect module |
+| kafka-data | Data contracts and integration | developers who share topics with other teams, or move data in and out with Connect | schema registry (Apicurio Registry 3.4, through its Confluent-compatible API) for the schemas module; a Connect worker for the connect module |
 | kafka-streams | Kafka Streams | developers building stateful stream processing on the JVM | a JDK 21 in the runner (lab-provided) |
 | kafka-production | Clients in production | developers taking a Kafka service to production: security, performance, testing | none |
 | kafka-incidents | Incidents | everyone; the capstone, on the shared order platform | the shared scenario (lab-managed) |
@@ -329,17 +329,19 @@ it, when not, what it costs) and `capstone` (incidents). Order lessons by stage.
 | kafka-incidents/one-tenant-behind | One customer is always late | incident | capstone | 15 | hot-partitions, consumer-lag, keys-partitioning | Finding a hot partition | `target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/producer/internals/BuiltInPartitioner.java`, `target/kafka_2.13-4.3.2/bin/kafka-consumer-groups.sh` | when, where, what and evidence | answers; evidence shows one partition's lag growing |
 | kafka-incidents/missing-orders | Orders that never arrived | incident | capstone | 15 | auto-offset-reset, consumer-groups | Where a new group starts | `target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/clients/consumer/ConsumerConfig.java#AUTO_OFFSET_RESET_CONFIG`, `target/kafka_2.13-4.3.2/bin/kafka-consumer-groups.sh` | when, where, what and evidence | answers; evidence shows a new group whose first committed offsets skip the backlog |
 | kafka-incidents/stuck-partition | The partition that stopped | incident | capstone | 15 | poison-pill, schema-evolution, consumer-lag | A record that cannot be read | `target/confluent_kafka-2.16.2/src/confluent_kafka/deserializing_consumer.py`, `target/confluent_kafka-2.16.2/src/confluent_kafka/schema_registry/avro.py` | when, where, what and evidence | answers; evidence reads the offending record's schema id |
-| kafka-incidents/shipped-before-paid | Shipped before paid | incident | capstone | 15 | keys-partitioning, partition-ordering, streams-joins | Two clients, two partitions | `docs/evidence/partitioner_mismatch.py`, `target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/common/utils/Utils.java#murmur2` | when, where, what and evidence | answers; evidence shows one order id on two partitions |
+| kafka-incidents/partner-orders-stuck | Partner orders never ship | incident | capstone | 15 | keys-partitioning, partition-ordering, streams-joins | Two clients, two partitions | `docs/evidence/partitioner_mismatch.py`, `target/kafka-4.3.2-src/clients/src/main/java/org/apache/kafka/common/utils/Utils.java#murmur2` | when, where, what and evidence | answers; evidence shows one order id on two partitions |
 | kafka-incidents/silent-sink | The warehouse is short | incident | capstone | 15 | connect-errors, converters | Bad records in a sink | `target/kafka-4.3.2-src/connect/runtime/src/main/java/org/apache/kafka/connect/runtime/ConnectorConfig.java#ERRORS_TOLERANCE_CONFIG`, `target/kafka-4.3.2-src/connect/runtime/src/main/java/org/apache/kafka/connect/runtime/SinkConnectorConfig.java#DLQ_TOPIC_NAME_CONFIG` | when, where, what and evidence | answers; evidence compares topic and sink counts and reads the connector config |
 
 ## Capstone incidents
 
-The shared scenario is an order platform: `checkout` (Python producer, `orders`),
-`payments` (Python consumer group, `payments` topic, calls a payment-provider stub),
-`fulfilment` (Kafka Streams, joins `orders` and `payments`, emits `shipments`),
-`ledger` (transactional Python producer writing `ledger-entries`), `dashboard`
-(read_committed consumer of `ledger-entries`), `warehouse-sink` (a JDBC-style
-Connect sink stand-in writing to Postgres), and a Java `partner-api` producer.
+The shared scenario is an order platform: `checkout` (Python producer of Avro orders
+to `orders`, plus a `created` update on `order-updates`), `payments` (Python consumer
+group on `orders` that calls a payment-provider stub and writes `paid` updates),
+`notifications` (an email per order), `fulfilment` (Kafka Streams, joins `created` and
+`paid` updates into `shipments`), `ledger` (transactional consume-process-produce into
+`ledger-entries`), `dashboard` (read_committed consumer of `ledger-entries`),
+`warehouse-sink` (a Connect FileStreamSink writing the warehouse file, a stand-in for a
+database table) and a Java `partner-api` service.
 Faults are time-boxed and expire on their own.
 
 | id | Symptom brief | Hidden fault | Fault | Misleading symptom | Signals | When / where / what | Evidence |
@@ -349,7 +351,7 @@ Faults are time-boxed and expire on their own.
 | kafka-incidents/one-tenant-behind | "Acme Corp's orders take minutes to show up as paid. Everyone else is fine. Total lag on payments is only a few hundred." | a bulk import keyed by tenant id sends most traffic to one partition; its one consumer cannot keep up | `tenant-hot-key` | total group lag is modest and consumer CPU looks normal on average | per-partition lag on `payments`; byte rate per partition; key distribution on the topic | when: import start; where: the partition holding tenant `acme`; what: a hot key on one partition | `cmd:kafka-consumer-groups.sh --describe --group payments` showing one partition with most of the lag |
 | kafka-incidents/missing-orders | "Orders placed between roughly 09:00 and 09:20 never got confirmation emails. We shipped three changes to notifications this morning: a template change, a logging change and a config cleanup." | the config cleanup renamed `group.id`; the new group started at `latest` and skipped the records produced while it was down | `notifications-group-renamed` | the template change is the obvious suspect for missing emails | consumer groups list (an old group with lag frozen, a new group); committed offsets of the new group | when: the restart; where: notifications config (group id); what: a new group starting at latest | `cmd:kafka-consumer-groups.sh --list` and `--describe` on both groups, showing the old group's frozen lag |
 | kafka-incidents/stuck-partition | "Payments are delayed for about a third of orders since lunchtime. The lag alert for payments is firing." | a producer deploy registered and sent a record with an incompatible schema to one partition; `payments` cannot deserialize it and retries forever | `incompatible-schema-record` | the alert is for the whole group, which suggests a slow or crashed consumer | lag on one partition only, stuck at a fixed offset; deserialization errors in `payments` logs; the record's schema id | when: the bad record's timestamp; where: the partition and offset; what: a poison record from an incompatible schema | `cmd:kafka-console-consumer.sh --partition N --offset M --max-messages 1` and the schema id in its first bytes |
-| kafka-incidents/shipped-before-paid | "Warehouse shipped a few orders that had not been paid yet. It only seems to happen for orders placed through partners." | the Java `partner-api` writes order updates keyed by order id with murmur2; `checkout` (Python, default partitioner) writes the same ids to other partitions; `fulfilment` sees updates out of order | `partner-partitioner-mismatch` | the `fulfilment` Streams join looks wrong; a Streams version bump went out this week | partitions of one order id across producers; fulfilment join output | when: partner-api release; where: producer partitioners; what: same key, two partitions | `cmd:kafka-console-consumer.sh --property print.partition=true --property print.key=true` filtered to one order id, showing two partitions |
+| kafka-incidents/partner-orders-stuck | "Orders placed through partners are paid but never ship. Web orders ship fine. It started after this morning's releases." | the Java `partner-api` writes partner orders' `created` updates keyed by order id with murmur2; `payments` (Python, librdkafka's default partitioner) writes their `paid` updates to other partitions; the `fulfilment` Streams join only matches records on the same partition, so partner orders never join | `partner-partitioner-mismatch` | the `fulfilment` Streams join looks broken; a Streams version bump went out this week | partitions of one order id across producers; fulfilment join output | when: partner-api release; where: producer partitioners; what: same key, two partitions | `cmd:kafka-console-consumer.sh --property print.partition=true --property print.key=true` filtered to one partner order id, showing two partitions |
 | kafka-incidents/silent-sink | "The warehouse database has fewer orders than the orders topic for today. No errors anywhere, the connector is RUNNING." | the sink was redeployed with `errors.tolerance=all` and no DLQ; a producer started sending plain JSON, which the sink's converter rejects and drops | `sink-drops-plain-json` | the connector is RUNNING and its logs show no errors at the default level | topic versus sink counts; connector config; records without the schema envelope | when: the producer change; where: warehouse-sink config and converter; what: tolerated errors dropped with no DLQ | `cmd:curl connect:8083/connectors/warehouse-sink/config` showing `errors.tolerance=all` and no `errors.deadletterqueue.topic.name` |
 
 ## Decisions

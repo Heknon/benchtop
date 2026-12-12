@@ -102,6 +102,8 @@ def field_of(rec: dict, path: str | None) -> Any:
             if k == name:
                 return v.decode(errors="replace") if isinstance(v, bytes) else v
         return None
+    if path.startswith("value."):
+        path = path[6:]
     cur = rec["v"]
     for part in path.split("."):
         if not isinstance(cur, dict):
@@ -303,7 +305,7 @@ async def compare(c: dict, run, ctx: dict) -> dict:
     left = Counter(json.dumps(field_of(r, fa), sort_keys=True, default=str) for r in a)
     if c.get("sink"):
         fb = c.get("sink_field", fa)
-        right = Counter(json.dumps((row["row"].get(fb) if isinstance(row["row"], dict) else row["row"]) if fb else row["row"], sort_keys=True, default=str) for row in run.sink)
+        right = Counter(json.dumps(_path(row["row"], fb), sort_keys=True, default=str) for row in run.sink)
         other = "the sink"
     else:
         b_name, b = await _records({"topic": c["other"], "isolation": c.get("other_isolation", c.get("isolation"))}, run, ctx)

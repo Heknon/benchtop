@@ -253,6 +253,15 @@ class Ops:
         md = self.admin.list_topics(timeout=3)
         return f"{len(md.brokers)} brokers, cluster {md.cluster_id}"
 
+    def _alter_topic_config(self, name: str, set_: dict | None = None, delete: list | None = None) -> None:
+        from confluent_kafka.admin import AlterConfigOpType, ConfigEntry
+
+        entries = [ConfigEntry(k, str(v), incremental_operation=AlterConfigOpType.SET) for k, v in (set_ or {}).items()]
+        entries += [ConfigEntry(k, "", incremental_operation=AlterConfigOpType.DELETE) for k in delete or []]
+        res = ConfigResource(ResourceType.TOPIC, name, incremental_configs=entries)
+        for f in self.admin.incremental_alter_configs([res]).values():
+            f.result(15)
+
     def _alter_offsets(self, group: str, offsets: list[tuple[str, int, int]]) -> None:
         tps = [TopicPartition(t, p, o) for t, p, o in offsets]
         self.admin.alter_consumer_group_offsets([ConsumerGroupTopicPartitions(group, tps)])[group].result(15)

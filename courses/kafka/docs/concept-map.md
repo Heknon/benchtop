@@ -183,7 +183,7 @@ evidence file) or scheduled for confirmation in phase 5 before a lesson relies o
 | Client statistics | librdkafka `statistics.interval.ms` JSON captured by the runner's wrapper | 1 s intervals | run id |
 | Streams application | `KafkaStreams.state()`, output topics, internal topics prefixed `run-<id>.<app>-`, `TopologyTestDriver` output for unit-style lessons | at exit, or 1-5 s | `application.id` prefix |
 | Connect worker | REST `/connectors/<name>/status`, sink and DLQ topics | 1-5 s | connector name prefix `run-<id>-` |
-| Schema Registry (Karapace) | REST `/subjects`, `/schemas/ids/<id>`, compatibility responses | < 1 s | subject prefix `run-<id>.` |
+| Schema registry (Apicurio, ccompat API) | REST `/apis/ccompat/v7/subjects`, `/schemas/ids/<id>`, compatibility responses | < 1 s | subject prefix `run-<id>.` |
 | Cluster faults | the controller's record of injected faults (broker stop, network delay) with times | immediate | run id or scenario run |
 
 ## Deliberate gaps

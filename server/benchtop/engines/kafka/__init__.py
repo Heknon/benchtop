@@ -15,6 +15,7 @@ VictoriaMetrics, and gives incidents a read-only console of Kafka CLI commands.
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import logging
 import time
@@ -300,7 +301,9 @@ class KafkaEngine(Engine):
 
     async def side_effects(self, run: Run, lesson: Lesson) -> None:
         """What the lab does while the program runs: produce more records, join a group
-        as an extra member (a rebalance), add partitions."""
+        as an extra member (a rebalance), add partitions, change a topic's config (an
+        outage for this run only: ``min.insync.replicas`` above the replica count makes
+        every acks=all write fail with the retriable NOT_ENOUGH_REPLICAS until reverted)."""
         spec = lesson.meta.get("kafka") or {}
         steps = sorted(spec.get("during", []), key=lambda s: float(s.get("at_s", 0)))
         t0 = time.monotonic()
@@ -318,6 +321,16 @@ class KafkaEngine(Engine):
                     a = step["add_partitions"]
                     await self.admin.add_partitions(run.topic(a["topic"]), int(a["total"]))
                     self.say(run, f"the lab grew {a['topic']} to {a['total']} partitions")
+                elif "quota" in step:
+                    # Throttle this run's user (e.g. producer_byte_rate) or, with null, lift it:
+                    # a slow broker for this run only, which makes short delivery timeouts expire.
+                    q = step["quota"]
+                    await self.lc.set_quota(run, q)
+                    self.say(run, (q or {}).get("say") or ("the lab throttles your user" if q else "the lab lifts the throttle"))
+                elif "topic_config" in step:
+                    a = step["topic_config"]
+                    await self.admin.alter_topic_config(run.topic(a["topic"]), a.get("set"), a.get("delete"))
+                    self.say(run, a.get("say") or f"the lab changed {a['topic']}'s config: {a.get('set') or ''} {a.get('delete') or ''}".strip())
             except Exception as e:
                 self.say(run, f"lab step failed: {e}")
 
