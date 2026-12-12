@@ -6,7 +6,7 @@ description: 'The S3 API as applications use it, vendor-neutral: objects, keys a
   URLs and encryption; key and bucket design, throughput and consistency; and incidents on a live document
   platform. Every exercise runs your Python against a real Ceph RGW and is graded on what the store did.'
 engine: s3
-status: beta
+status: live
 order: 60
 icon: archive
 color: '#569a31'

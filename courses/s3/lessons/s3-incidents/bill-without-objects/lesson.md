@@ -64,8 +64,11 @@ quiz:
     language: metricsql
     prompt: Write a query that shows the number of unfinished multipart uploads, one series per bucket.
     must_include: [s3_bucket_incomplete_uploads]
+    mistakes:
+    - pattern: '(rate|increase|irate|deriv)\s*\(\s*s3_bucket_incomplete_uploads'
+      message: "`s3_bucket_incomplete_uploads` is a gauge: it already holds the count. `rate()` of it shows how fast the count changes, not how many uploads are open."
     expect:
-      value: {gte: 3}
+      value: {gte: 3, lte: 5000}
       top: {bucket: docshare-docs}
     hint: "`s3_bucket_incomplete_uploads` is a gauge with a `bucket` label."
     placeholder: max by (bucket) (...)

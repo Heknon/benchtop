@@ -64,7 +64,7 @@ quiz:
     backend: victoriametrics
     language: metricsql
     prompt: Write a query that shows, per bucket, how many stored versions are not current objects.
-    must_include: [s3_bucket_versions]
+    must_include: [s3_bucket_versions, s3_bucket_objects]
     expect:
       value: {gte: 100}
       top: {bucket: docshare-state}

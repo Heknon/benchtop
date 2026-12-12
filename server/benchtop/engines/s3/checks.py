@@ -52,7 +52,7 @@ def _match(actual: Any, expected: Any) -> bool:
         if isinstance(actual, bool) or not isinstance(actual, (int, float)):
             return False
         a = float(actual)
-        return all({"gt": a > v, "gte": a >= v, "lt": a < v, "lte": a <= v, "eq": a == v}.get(op, True) for op, v in expected.items())
+        return all({"gt": a > v, "gte": a >= v, "min": a >= v, "lt": a < v, "lte": a <= v, "max": a <= v, "eq": a == v}.get(op, True) for op, v in expected.items())
     if isinstance(expected, str) and expected.startswith("~"):
         return re.search(expected[1:], str(actual)) is not None
     if isinstance(expected, bool) or isinstance(actual, bool):
