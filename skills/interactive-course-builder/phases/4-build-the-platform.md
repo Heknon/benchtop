@@ -68,11 +68,13 @@ multi-user and on OpenShift).
     learner opens, NetworkPolicies (deny by default, allow what the adapter
     lists), images from `global.imageRegistry`. Pin every version.
 12. [ ] **Air-gapped build.** Build only from what `environment.md` lists:
-    installed packages, a local mirror or cache, loaded images. Nothing fetched
-    at runtime either: fonts, scripts, editor language packs, plugins and
-    images are all local ([air-gapped operation](../references/air-gapped.md)).
-    If a dependency is missing, pick an installed alternative and record it in
-    `platform.md`; don't download it.
+    installed packages, a reachable registry or mirror (public or internal),
+    a local cache, loaded images, all pinned. Nothing fetched at runtime:
+    fonts, scripts, editor language packs, plugins and images are all local or
+    from the deployment's internal registry
+    ([air-gapped operation](../references/air-gapped.md)). If a dependency is
+    in no listed source, pick an available alternative and record it in
+    `platform.md`.
 13. [ ] **Smoke test.** Write one trivial lesson end to end (starter fails,
     solution passes) before writing the rest, signed in as two users at once.
 

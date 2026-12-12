@@ -4,8 +4,9 @@
 desktops, free of AI-slop patterns, and that never shows a stale or wrong
 result while runs, navigation and drafts race each other.
 
-**Read:** [UI rules](../references/ui-rules.md); its checklist is complete, so don't
-search the web for more. Have the site running with
+**Read:** [UI rules](../references/ui-rules.md); its checklist is complete, so
+no further research is needed (web search is allowed if `environment.md` lists
+it, but the checklist is what the review is judged against). Have the site running with
 real data: some progress, a lesson that has been run, a finished experiment.
 
 **Produce:** `docs/ui-review.md` from [`templates/ui-review.md`](../templates/ui-review.md)
