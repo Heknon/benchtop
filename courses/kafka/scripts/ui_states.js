@@ -44,9 +44,13 @@ async function tab(page, label) {
       const ctx = await browser.newContext({ viewport: { width, height: 900 } });
       await ctx.addInitScript((t) => localStorage.setItem("sl-theme", t), theme);
       const page = await ctx.newPage();
+      const errors = [];
+      page.on("pageerror", (e) => errors.push(e.message));
       const shot = async (name) => {
         await page.screenshot({ path: `${out}/${name}-${width}-${theme}.png`, fullPage: false });
-        results.push({ name, width, theme, overflow: await overflow(page) });
+        // A blank page (a render crash) would otherwise pass the overflow check.
+        const text = await page.evaluate(() => document.body.innerText.trim().length);
+        results.push({ name, width, theme, overflow: await overflow(page), blank: text < 50, errors: errors.splice(0) });
       };
 
       // Python code lesson after a run, then its cluster tabs.
@@ -109,6 +113,9 @@ async function tab(page, label) {
     }
   }
   await browser.close();
-  console.log("\n| Screen | Width | Theme | Overflow (px) |\n|---|---|---|---|");
-  for (const r of results) console.log(`| ${r.name} | ${r.width} | ${r.theme} | ${r.overflow} |`);
+  console.log("\n| Screen | Width | Theme | Overflow (px) | Rendered | Page errors |\n|---|---|---|---|---|---|");
+  for (const r of results) console.log(`| ${r.name} | ${r.width} | ${r.theme} | ${r.overflow} | ${r.blank ? "BLANK" : "yes"} | ${r.errors.join("; ") || "none"} |`);
+  const bad = results.filter((r) => r.blank || r.errors.length || r.overflow > 0).length;
+  console.log(`\n${results.length} screens, ${bad} with a problem`);
+  process.exitCode = bad ? 1 : 0;
 })();
