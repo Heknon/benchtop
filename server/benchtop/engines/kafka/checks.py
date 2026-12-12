@@ -377,11 +377,11 @@ async def offsets(c: dict, run, ctx: dict) -> dict:
     if "log_start" in c:
         total = sum(start.values())
         if not _match(total, c["log_start"]):
-            return result(c, FAIL, f"The log start offsets of `{short}` add up to {total}." + hint(c))
+            return result(c, FAIL, f"The log start offsets of `{short}` add up to {total}." + (" " + c["fail"] if c.get("fail") else "") + hint(c))
     if "end" in c:
         total = sum(end.values())
         if not _match(total, c["end"]):
-            return result(c, FAIL, f"The log end offsets of `{short}` add up to {total}." + hint(c))
+            return result(c, FAIL, f"The log end offsets of `{short}` add up to {total}." + (" " + c["fail"] if c.get("fail") else "") + hint(c))
     return result(c, PASS, c.get("pass") or f"`{short}`: log start {sum(start.values())}, log end {sum(end.values())} across {len(end)} partition(s).")
 
 

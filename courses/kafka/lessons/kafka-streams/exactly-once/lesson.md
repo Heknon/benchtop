@@ -50,6 +50,13 @@ checks:
     count: 3
     fail: "Not every campaign reached 200 committed clicks. Did the second start finish the work in time?"
     pass: "All three campaigns reach 200."
+  - id: transactional
+    type: offsets
+    title: "`click-counts` is written in transactions"
+    topic: click-counts
+    end: {gt: 600}
+    fail: "That is no more than its updates, so no transaction markers were written: the counts were not produced in transactions, and only the crash's timing kept them exact."
+    pass: "Commit markers sit between the updates: the counts were written in transactions."
   - id: restarted
     type: output
     title: The app was killed and came back to RUNNING
