@@ -1,0 +1,42 @@
+OK   create 
+OK   put "5d41402abc4b2a76b9719d911017c592"
+OK   list delim ['img/', 'logs/']
+OK   list prefix delim ['logs/2026/']
+OK   list paging (True, True)
+OK   head meta {'team': 'x'}
+OK   range b'ell'
+FAIL cond get 304 ClientError An error occurred (304) when calling the GetObject operation: Not Modified
+FAIL if-none-match put * ClientError An error occurred (PreconditionFailed) when calling the PutObject operation: None
+OK   copy "db2e0733e95218f98f7eafafdfcb681a"
+OK   multipart "daebcb5e72f14b690c18018c9f92af05-2"
+FAIL mpu small part ClientError An error occurred (EntityTooSmall) when calling the CompleteMultipartUpload operation: None
+OK   list uploads 2
+OK   checksum sha256 
+OK   checksum crc32 
+FAIL content-md5 bad ClientError An error occurred (BadDigest) when calling the PutObject operation: None
+OK   tagging [{'Key': 'k', 'Value': 'v'}]
+OK   versioning on Enabled
+OK   versions (3, 1)
+FAIL get after delete NoSuchKey An error occurred (NoSuchKey) when calling the GetObject operation: None
+OK   get old version b'0'
+FAIL bob denied AccessDenied An error occurred (AccessDenied) when calling the GetObject operation: None
+OK   put policy {'ResponseMetadata': {'RequestId': 'tx000005a6c63ce1a68e88a-006b1d3df8-4243-default', 'HostId': '', 'HTTPStatu
+OK   bob allowed logs b'hello'
+FAIL bob denied top AccessDenied An error occurred (AccessDenied) when calling the GetObject operation: None
+OK   deny insecure policy {'ResponseMetadata': {'RequestId': 'tx000002577b92f985f7ff5-006b1d3df8-4243-default', 'HostId': '', 'HTTPStatu
+OK   alice after deny-http {'ResponseMetadata': {'RequestId': 'tx00000f788492f4adc4645-006b1d3df8-4243-default', 'HostId': '', 'HTTPStatu
+OK   public-access-block {'ResponseMetadata': {'RequestId': 'tx00000f13157ecf8457b0b-006b1d3df8-4243-default', 'HostId': '', 'HTTPStatu
+FAIL anon read HTTPError HTTP Error 403: Forbidden
+OK   presign get b'zzzzzzzzzz'
+FAIL presign expired HTTPError HTTP Error 403: Forbidden
+OK   presign post dict_keys(['key', 'AWSAccessKeyId', 'policy', 'signature'])
+FAIL sse-c AccessDenied An error occurred (AccessDenied) when calling the PutObject operation: None
+FAIL sse-s3 AccessDenied An error occurred (AccessDenied) when calling the PutObject operation: None
+OK   cors {'ResponseMetadata': {'RequestId': 'tx0000089767e19deca1a0f-006b1d3dfb-4243-default', 'HostId': '', 'HTTPStatu
+OK   object lock bucket {'ResponseMetadata': {'RequestId': 'tx00000f4ac3f6d5e432b42-006b1d3dfb-4243-default', 'HostId': '', 'HTTPStatu
+OK   lock retention {'ResponseMetadata': {'RequestId': 'tx000009f39c7fd980d384a-006b1d3dfb-4243-default', 'HostId': '', 'HTTPStatu
+FAIL lock delete version AccessDenied An error occurred (AccessDenied) when calling the DeleteObject operation: forbidden by object lock
+OK   notification {'ResponseMetadata': {'RequestId': 'tx00000c714de3db9c512f8-006b1d3dfb-4243-default', 'HostId': '', 'HTTPStatu
+FAIL storage class ClientError An error occurred (InvalidArgument) when calling the PutObject operation: None
+OK   put lc {'ResponseMetadata': {'RequestId': 'tx00000aa520cf9385de6de-006b1d3dfb-4243-default', 'HostId': '', 'HTTPStatu
+lc start Sat Dec 12 12:28:43 2026

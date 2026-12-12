@@ -1,0 +1,159 @@
+# Recommended paths through the S3 course. Hours come from the lessons' minutes.
+paths:
+  - id: app-developer
+    title: Application developer
+    icon: code
+    featured: true
+    level: beginner
+    audience: You write services that store and read files, documents or exports in a bucket, and you have used S3 little or not at all.
+    summary: >
+      The object model from the first object onward, then everything an application
+      has to get right: listing every page, telling 403 from 404, large uploads that
+      finish or clean up, ranged and streamed reads, checksums, retries, and sharing
+      objects with presigned URLs instead of keys. Ends with two incidents caused by
+      application code.
+    prerequisites: [Python basics, HTTP status codes]
+    outcomes:
+      - Read and write objects with boto3 configured from the environment, against any S3-compatible store
+      - List a prefix completely and correctly, without the folder traps
+      - Upload large objects with multipart and leave no incomplete uploads behind
+      - Retry throttling with backoff and never retry a 403 or 404
+      - Share an object with a presigned URL bound to one key, method and lifetime
+    steps:
+      - pack: s3-basics
+      - pack: s3-data
+      - pack: s3-access
+        lessons: [presigned-get, presigned-put, presigned-post]
+      - pack: s3-design
+        lessons: [lost-updates, parallel-uploads]
+        optional: true
+        note: Read these if your service writes from several workers at once.
+      - pack: s3-incidents
+        lessons: [bill-without-objects, upload-errors]
+
+  - id: data-engineer
+    title: Data engineer
+    icon: database
+    level: intermediate
+    audience: You build pipelines that move large volumes of data in and out of buckets, and you care how long it is kept.
+    summary: >
+      The parts of S3 that decide throughput and cost for bulk data: multipart and the
+      transfer manager, parallel and ranged reads, server-side copies, many small objects,
+      throttling at scale, versioning and the lifecycle rules that keep a bucket's size
+      under control. Ends with the incidents a pipeline team meets.
+    prerequisites: [Python basics, Used S3 from code before]
+    outcomes:
+      - Tune uploads and downloads with part sizes and concurrency, and measure the result
+      - Copy and reorganise data without downloading it
+      - Write lifecycle rules that expire data and free space in versioned buckets
+      - Batch small records into objects to cut request counts
+      - Load data in bulk while the gateway sheds load, without failing
+    steps:
+      - pack: s3-basics
+        lessons: [keys-not-folders, pagination, deleting]
+      - pack: s3-data
+        skip: [checksums]
+      - pack: s3-versions
+        skip: [object-lock, protection-quiz]
+      - pack: s3-design
+        lessons: [find-without-listing, small-objects, parallel-uploads, throttled-at-scale]
+      - pack: s3-incidents
+        lessons: [slow-reports, growing-bucket, upload-errors]
+
+  - id: security
+    title: Security and access reviewer
+    icon: shield
+    level: intermediate
+    audience: You grant access to buckets, review policies, or answer for who can read what.
+    summary: >
+      How a store decides whether a request is allowed: identities, identity and bucket
+      policies, explicit denies, conditions that silently never match, public access and
+      ACLs, presigned URLs and POST policies, encryption and retention. Every policy you
+      write is tested by the lab as several identities.
+    prerequisites: [The object model, or the first module of S3 from zero]
+    outcomes:
+      - Write bucket and identity policies that give exactly the access intended, per prefix
+      - Explain why a request was denied, and fix it without opening more than needed
+      - Prove a Deny statement works on your store instead of assuming it does
+      - Close a public bucket without breaking legitimate partners
+      - Choose between SSE-KMS, SSE-C and client-side encryption, and protect data with Object Lock
+    steps:
+      - pack: s3-basics
+        lessons: [first-object, errors]
+      - pack: s3-access
+      - pack: s3-versions
+        lessons: [undelete, object-lock, protection-quiz]
+      - pack: s3-incidents
+        lessons: [thumbnails-stalled, vanishing-documents]
+
+  - id: architect
+    title: Architect
+    icon: layers
+    level: advanced
+    audience: You design how a system lays out its buckets, keys, tenants and retention, possibly across more than one store.
+    summary: >
+      The decisions that are expensive to change later: bucket or prefix per tenant, key
+      names and how each store spreads them, listing versus indexing, small objects,
+      consistency and coordination, events, versioning and lifecycle, cost, and the
+      differences between AWS S3, Ceph RGW and StorageGRID.
+    prerequisites: [Used S3 from code before]
+    outcomes:
+      - Lay out buckets and keys for many tenants with access, lifecycle and cost in mind
+      - Design lookups that never list a bucket to find an object
+      - Coordinate concurrent writers without locks
+      - Estimate what versions, parts and requests add to a bill
+      - Find out what your store supports before depending on it
+    steps:
+      - pack: s3-basics
+        lessons: [keys-not-folders, etags-and-conditions, basics-quiz]
+      - pack: s3-design
+      - pack: s3-versions
+        lessons: [version-cost, lifecycle-versioned, rule-review, protection-quiz]
+      - pack: s3-access
+        lessons: [tenant-prefixes, conditions, access-quiz]
+      - pack: s3-data
+        lessons: [data-quiz]
+        optional: true
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: siren
+    level: advanced
+    audience: You already build on S3 and want to get fast at finding out why "the storage" misbehaves.
+    summary: >
+      The few lessons that explain each failure the incidents are built on, then all six
+      incidents on the document platform.
+    prerequisites: [Built on S3 before]
+    outcomes:
+      - Go from a vague report to the cause using request metrics, bucket stats and the S3 API
+      - Tell a client problem from a store problem
+      - Find which configuration change caused an outage
+    steps:
+      - pack: s3-data
+        lessons: [abandoned-uploads, retries]
+      - pack: s3-versions
+        lessons: [lifecycle-versioned, rule-review]
+        optional: true
+      - pack: s3-access
+        lessons: [explicit-deny]
+        optional: true
+      - pack: s3-incidents
+
+  - id: full
+    title: The full course
+    icon: book
+    level: mixed
+    audience: You want all of it, in order.
+    summary: Every track in order, from your first object to the incidents.
+    prerequisites: [Python basics]
+    outcomes:
+      - Build on any S3-compatible store with correct listing, uploads, retries and access
+      - Design layouts, lifecycle and access for large multi-tenant systems
+      - Diagnose storage incidents from the store's own signals
+    steps:
+      - pack: s3-basics
+      - pack: s3-data
+      - pack: s3-versions
+      - pack: s3-access
+      - pack: s3-design
+      - pack: s3-incidents
