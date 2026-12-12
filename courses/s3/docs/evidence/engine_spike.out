@@ -1,0 +1,15 @@
+create user: 200
+create peer: 200
+create account: 200 RGW77722657483405497
+after 15s: {'archive/a.bin': 'COLD', 'archive/b.bin': 'COLD', 'keep.txt': 'STANDARD', 'logs/small.txt': 'STANDARD'}
+COLD object readable: True COLD
+peer PUT without SSE: allowed
+peer PUT with SSE-KMS: allowed
+Null-condition variant, PUT without SSE: denied AccessDenied
+preflight https://app.example.com 200 https://app.example.com
+preflight https://evil.example.net 403 None
+POST ok: 204
+POST too big: 400
+POST outside prefix: 403
+POST wrong type: 403
+delete user (purge): 200

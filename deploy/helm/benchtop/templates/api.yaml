@@ -2,6 +2,7 @@
 {{- $c := .Values.courses }}
 {{- $otel := include "benchtop.otelOn" . }}
 {{- $rabbit := include "benchtop.rabbitOn" . }}
+{{- $s3 := include "benchtop.s3On" . }}
 {{- $confDir := include "benchtop.apiCollectorConfDir" . }}
 {{- $configs := list }}
 {{- range splitList "," (include "benchtop.collectorConfigFiles" .) }}
@@ -282,6 +283,43 @@ spec:
             {{- end }}
             {{- end }}
             {{- end }}
+            {{- /* ---------------------------------------------- S3 course */}}
+            {{- if $s3 }}
+            {{- $s := $c.s3 }}
+            {{- $s3secret := include "benchtop.componentName" (dict "ctx" $ "component" "s3") }}
+            - name: BENCHTOP_S3_BACKENDS
+              value: {{ join "," ($s.backends | default list) | quote }}
+            {{- with $s.packs }}
+            - name: BENCHTOP_S3_PACKS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: BENCHTOP_S3_SCENARIOS
+              value: {{ ternary "docshare" "" $s.docshare.enabled | quote }}
+            - name: BENCHTOP_S3_RGW_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "s3store" "port" 7480) | quote }}
+            - name: BENCHTOP_S3_ADMIN_KEY
+              valueFrom: {secretKeyRef: {name: {{ $s3secret }}, key: admin-access-key}}
+            - name: BENCHTOP_S3_ADMIN_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $s3secret }}, key: admin-secret-key}}
+            - name: BENCHTOP_S3_AUDITOR_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $s3secret }}, key: docshare-secret}}
+            - name: BENCHTOP_S3_TAP_PORT
+              value: {{ $s.tapPort | toString | quote }}
+            - name: BENCHTOP_S3_RUNNER_ENDPOINT
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "api" "port" $s.tapPort) | quote }}
+            - name: BENCHTOP_S3_SINK_BASE
+              value: {{ include "benchtop.apiUrl" . | quote }}
+            - name: BENCHTOP_S3_KEEP_S
+              value: {{ $s.keepSeconds | toString | quote }}
+            - name: BENCHTOP_S3_LC_DAY_S
+              value: {{ $s.store.lifecycleDaySeconds | toString | quote }}
+            - name: BENCHTOP_S3_GRAFANA_URL
+              value: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" .Values.backends.victoriametrics.grafana.publicUrl "host" "grafana" "port" 3000) | quote }}
+            {{- if $s.docshare.enabled }}
+            - name: DOCSHARE_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "docshare" "port" 8080) | quote }}
+            {{- end }}
+            {{- end }}
             {{- /* ---------------------------------------------- backends (shared) */}}
             {{- with include "benchtop.backendLabEnv" . }}{{- . | trim | nindent 12 }}{{- end }}
             {{- with $a.extraEnv }}
@@ -291,6 +329,11 @@ spec:
             - name: http
               containerPort: 8000
               protocol: TCP
+            {{- if $s3 }}
+            - name: tap
+              containerPort: {{ $c.s3.tapPort }}
+              protocol: TCP
+            {{- end }}
           startupProbe:
             httpGet:
               path: /healthz
@@ -398,3 +441,11 @@ spec:
       targetPort: http
       protocol: TCP
       appProtocol: http
+    {{- if $s3 }}
+    # The S3 course's request tap: learner code and docshare reach the object gateway through it.
+    - name: tap
+      port: {{ $c.s3.tapPort }}
+      targetPort: tap
+      protocol: TCP
+      appProtocol: http
+    {{- end }}

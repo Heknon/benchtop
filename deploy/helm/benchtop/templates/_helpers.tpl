@@ -182,6 +182,11 @@ victoriametrics,jaeger,victorialogs,elastic
 {{- if .Values.courses.rabbitmq.enabled }}true{{ end }}
 {{- end }}
 
+{{/* "true" when the S3 course is on. */}}
+{{- define "benchtop.s3On" -}}
+{{- if .Values.courses.s3.enabled }}true{{ end }}
+{{- end }}
+
 {{/* "true" when the Terraform course is on. */}}
 {{- define "benchtop.tfOn" -}}
 {{- if .Values.courses.terraform.enabled }}true{{ end }}
@@ -205,6 +210,7 @@ victoriametrics,jaeger,victorialogs,elastic
 {{- $want := list }}
 {{- if .Values.courses.observability.enabled }}{{ $want = concat $want (.Values.courses.observability.backends | default list) }}{{ end }}
 {{- if .Values.courses.rabbitmq.enabled }}{{ $want = concat $want (.Values.courses.rabbitmq.backends | default list) }}{{ end }}
+{{- if .Values.courses.s3.enabled }}{{ $want = concat $want (.Values.courses.s3.backends | default list) }}{{ end }}
 {{- $out := list }}
 {{- range $id := splitList "," (include "benchtop.backendIds" .) }}
 {{- if has $id $want }}
@@ -535,12 +541,13 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 {{- $c := .Values.courses }}
 {{- if $c.enabled }}
 {{- join "," $c.enabled }}
-{{- else if and $c.observability.enabled $c.rabbitmq.enabled $c.terraform.enabled }}
+{{- else if and $c.observability.enabled $c.rabbitmq.enabled $c.terraform.enabled $c.s3.enabled }}
 {{- else }}
 {{- $out := list }}
 {{- if $c.observability.enabled }}{{ $out = append $out "observability" }}{{ end }}
 {{- if $c.rabbitmq.enabled }}{{ $out = append $out "rabbitmq" }}{{ end }}
 {{- if $c.terraform.enabled }}{{ $out = append $out "terraform" }}{{ end }}
+{{- if $c.s3.enabled }}{{ $out = append $out "s3" }}{{ end }}
 {{- join "," (concat $out ($c.planned | default list)) }}
 {{- end }}
 {{- end }}

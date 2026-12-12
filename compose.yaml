@@ -10,6 +10,8 @@
 #   postgres     user state (sign-in and progress)
 #   OpenTelemetry course: the Collector and the Signal Shop (5 services)
 #   RabbitMQ course: a three-node RabbitMQ 3.13 cluster and the order pipeline (5 services)
+#   S3 course: a single-node Ceph cluster with the object gateway (s3store) and the
+#     docshare document platform (5 services in one process)
 #   Terraform course: a single-node OpenShift (MicroShift, OKD) and terraform-runner,
 #     which runs learners' terraform and oc commands in their workspaces
 #   shared: VictoriaMetrics and Grafana
@@ -118,6 +120,15 @@ services:
       BENCHTOP_RABBITMQ_RUNNER_AMQP_HOST: rmq1
       BENCHTOP_RABBITMQ_LEDGER_BASE: http://benchtop:8000
       BENCHTOP_RABBITMQ_PUBLIC_MGMT_URL: http://localhost:15672
+      # S3 course: learner code and docshare reach the store through the request tap
+      # (port 7481, inside this container); checks and setup talk to the gateway directly.
+      BENCHTOP_S3_RGW_URL: http://s3store:7480
+      BENCHTOP_S3_ADMIN_KEY: ${S3_ADMIN_KEY:-LABADMIN}
+      BENCHTOP_S3_ADMIN_SECRET: ${S3_ADMIN_SECRET:-LABADMINSECRET}
+      BENCHTOP_S3_RUNNER_ENDPOINT: http://benchtop:7481
+      BENCHTOP_S3_SINK_BASE: http://benchtop:8000
+      BENCHTOP_S3_AUDITOR_SECRET: ${DOCSHARE_SECRET:-docshare-lab-secret}
+      DOCSHARE_URL: http://docshare:8080
       # Terraform course: MicroShift's admin kubeconfig is written by ./benchtop up
       BENCHTOP_TERRAFORM_RUNNER_URL: http://terraform-runner:8003
       BENCHTOP_TERRAFORM_ADMIN_KUBECONFIG: /etc/benchtop/terraform/admin.kubeconfig
@@ -138,6 +149,7 @@ services:
     depends_on:
       postgres: {condition: service_healthy}
       rmq1: {condition: service_healthy}
+      s3store: {condition: service_healthy}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
       interval: 10s
@@ -305,6 +317,47 @@ services:
     <<: *pipeline
     command: ["reporting"]
 
+  # ---------------------------------------------------------------- S3 course
+  # One monitor, one RAM-backed OSD and the object gateway (port 7480), bootstrapped by
+  # courses/s3/deploy/store/ceph-lab.sh. One lifecycle "day" lasts 10 s.
+  s3store:
+    image: ${CEPH_IMAGE:-quay.io/ceph/ceph:v19.2.3}
+    hostname: s3store
+    entrypoint: ["bash", "/lab/ceph-lab.sh"]
+    environment:
+      CEPH_DIR: /var/lib/ceph-lab
+      CEPH_PY: python3
+      RGW_PORT: "7480"
+      CEPH_FOREGROUND: "1"
+      RGW_ADMIN_KEY: ${S3_ADMIN_KEY:-LABADMIN}
+      RGW_ADMIN_SECRET: ${S3_ADMIN_SECRET:-LABADMINSECRET}
+      MEMSTORE_BYTES: ${S3_MEMSTORE_BYTES:-4294967296}
+    volumes:
+      - ./courses/s3/deploy/store:/lab:ro
+    tmpfs: [/var/lib/ceph-lab, /var/run/ceph]
+    mem_limit: 6g
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:7480/"]
+      interval: 5s
+      retries: 60
+    restart: unless-stopped
+
+  docshare:
+    <<: *image
+    entrypoint: ["python", "/app/courses/s3/scenarios/docshare/app.py"]
+    volumes: [./courses/s3/scenarios:/app/courses/s3/scenarios:ro]
+    environment:
+      PORT: "8080"
+      DOCSHARE_S3_ENDPOINT: http://benchtop:7481
+      DOCSHARE_RGW_URL: http://s3store:7480
+      RGW_ADMIN_KEY: ${S3_ADMIN_KEY:-LABADMIN}
+      RGW_ADMIN_SECRET: ${S3_ADMIN_SECRET:-LABADMINSECRET}
+      DOCSHARE_SECRET: ${DOCSHARE_SECRET:-docshare-lab-secret}
+    restart: unless-stopped
+    depends_on:
+      s3store: {condition: service_healthy}
+      benchtop: {condition: service_healthy}
+
   # ---------------------------------------------------------------- shared
   victoriametrics:
     image: ${VICTORIAMETRICS_IMAGE:-victoriametrics/victoria-metrics:v1.106.1}
@@ -314,7 +367,7 @@ services:
       # OTLP names like http.server.request.duration become
       # http_server_request_duration_seconds, as Prometheus users expect.
       - -opentelemetry.usePrometheusNaming
-      # Scrapes the RabbitMQ nodes and the order pipeline.
+      # Scrapes the RabbitMQ nodes and the order pipeline, and the S3 course's tap and docshare.
       - -promscrape.config=/etc/vm/scrape.yaml
     ports: ["8428:8428"]
     volumes:
@@ -343,6 +396,7 @@ services:
       - ./deploy/compose/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/benchtop.yaml:ro
       - ./courses/observability/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/OpenTelemetry:ro
       - ./courses/rabbitmq/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/RabbitMQ:ro
+      - ./courses/s3/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/S3:ro
     depends_on: [victoriametrics]
     restart: unless-stopped
 

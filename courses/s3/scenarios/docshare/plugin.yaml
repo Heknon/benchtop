@@ -1,0 +1,39 @@
+id: docshare
+title: docshare, a document platform
+description: >
+  A small production system built on S3: tenants upload documents, a thumbnailer
+  makes previews, reports total each tenant's storage every 30 seconds, links hands
+  out presigned downloads, and retention applies the platform's lifecycle, policy and
+  versioning settings. Two buckets, docshare-docs and docshare-state, on the lab's
+  Ceph object gateway. Every request goes through the request tap, per service.
+
+settings:
+  docshare: {env: DOCSHARE_URL, default: "http://docshare:8080"}
+
+services:
+  - id: uploads
+    title: uploads
+    description: Stores tenants' documents (multipart above 5 MiB) and rewrites each tenant's index in docshare-state. About 2 uploads a second.
+    url: "{docshare}/svc/uploads"
+    role: loadgen
+    calls: [thumbnailer, links, reports]
+  - id: thumbnailer
+    title: thumbnailer
+    description: Reads every new document and writes a preview under previews/.
+    url: "{docshare}/svc/thumbnailer"
+  - id: reports
+    title: reports
+    description: Every 30 seconds, lists each tenant's documents and totals their size.
+    url: "{docshare}/svc/reports"
+  - id: links
+    title: links
+    description: Hands out presigned download links for older documents, about 3 a second.
+    url: "{docshare}/svc/links"
+  - id: retention
+    title: retention
+    description: Owns the buckets. Applies lifecycle rules, bucket policies and versioning; deletes documents past retention.
+    url: "{docshare}/svc/retention"
+
+runner_env:
+  DOCSHARE_DOCS_BUCKET: docshare-docs
+  DOCSHARE_STATE_BUCKET: docshare-state

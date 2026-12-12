@@ -8,13 +8,16 @@
 #   MEMSTORE_BYTES OSD capacity in RAM (default 2 GiB)
 #   LC_DEBUG_INTERVAL  seconds that stand for one lifecycle "day" (default 10)
 #   RGW_PORT       (default 7480)
+#   RGW_ADMIN_KEY / RGW_ADMIN_SECRET  keys of the lab's admin user (Admin Ops API)
+#   CEPH_FOREGROUND=1  stay in the foreground until the gateway exits (containers)
 #
-# Prints READY when the gateway answers. Users are created by s3-lab-users.sh.
+# Prints READY when the gateway answers. Learner users are created by the
+# Benchtop S3 engine through the Admin Ops API, with the admin user made here.
 set -euo pipefail
 D=${CEPH_DIR:-/var/lib/ceph-lab}
 PY=${CEPH_PY:-python3}
 PORT=${RGW_PORT:-7480}
-rm -rf "$D"; mkdir -p "$D"/mon "$D"/osd "$D"/run "$D"/log
+mkdir -p "$D"; rm -rf "${D:?}"/*; mkdir -p "$D"/mon "$D"/osd "$D"/run "$D"/log
 FSID=5e3c0a11-0b1e-4c7a-9d00-000000000053
 cat > "$D/ceph.conf" <<CONF
 [global]
@@ -74,6 +77,23 @@ ceph osd create >/dev/null
 ceph-osd -i 0 --mkfs 2>/dev/null
 ceph-osd -i 0
 until ceph osd stat 2>/dev/null | grep -q "1 up"; do sleep 1; done
+# The first start creates the default realm-less zonegroup and zone. Then add a
+# second storage class for the transition lessons and the lab's admin user, and
+# restart the gateway so it serves the new placement.
+radosgw -n client.rgw
+until curl -fs "localhost:$PORT" >/dev/null; do sleep 1; done
+radosgw-admin zonegroup placement add --rgw-zonegroup default --placement-id default-placement --storage-class COLD >/dev/null
+radosgw-admin zone placement add --rgw-zone default --placement-id default-placement --storage-class COLD --data-pool default.rgw.cold.data >/dev/null
+radosgw-admin user create --uid labadmin --display-name "Benchtop lab admin" \
+  --access-key "${RGW_ADMIN_KEY:-LABADMIN}" --secret "${RGW_ADMIN_SECRET:-LABADMINSECRET}" \
+  --caps "users=*;buckets=*;usage=read;metadata=*;info=read;accounts=*;roles=*;user-policy=*;ratelimit=*" >/dev/null
+pkill -x radosgw || kill "$(cat "$D/run/client.rgw.pid" 2>/dev/null)" 2>/dev/null || true
+while curl -fs "localhost:$PORT" >/dev/null 2>&1; do sleep 0.5; done
 radosgw -n client.rgw
 until curl -fs "localhost:$PORT" >/dev/null; do sleep 1; done
 echo READY
+if [ "${CEPH_FOREGROUND:-0}" = 1 ]; then
+  while pgrep -x radosgw >/dev/null; do sleep 5; done
+  echo "radosgw exited" >&2
+  exit 1
+fi

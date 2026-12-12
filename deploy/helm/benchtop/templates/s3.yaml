@@ -1,0 +1,215 @@
+{{- /* The S3 course: a single-node Ceph object gateway (s3store) and the docshare platform. */}}
+{{- if include "benchtop.s3On" . }}
+{{- $s := .Values.courses.s3 }}
+{{- $name := include "benchtop.componentName" (dict "ctx" $ "component" "s3") }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+{{- $old := dict }}
+{{- if $existing }}{{ $old = $existing.data }}{{ end }}
+{{- $ak := $s.adminAccessKey | default (index $old "admin-access-key" | default "" | b64dec) | default (printf "LABADMIN%s" (randAlphaNum 12 | upper)) }}
+{{- $sk := $s.adminSecretKey | default (index $old "admin-secret-key" | default "" | b64dec) | default (randAlphaNum 40) }}
+{{- $ds := $s.docshare.secret | default (index $old "docshare-secret" | default "" | b64dec) | default (randAlphaNum 32) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "s3") | nindent 2 }}
+type: Opaque
+data:
+  admin-access-key: {{ $ak | b64enc | quote }}
+  admin-secret-key: {{ $sk | b64enc | quote }}
+  docshare-secret: {{ $ds | b64enc | quote }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "s3store") | nindent 2 }}
+data:
+  ceph-lab.sh: |
+    {{- .Files.Get "files/s3/ceph-lab.sh" | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "s3store") | nindent 2 }}
+spec:
+  replicas: 1
+  # The cluster lives in RAM: a second pod would be a second, empty store.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "s3store") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "s3store") | nindent 8 }}
+      annotations:
+        checksum/script: {{ .Files.Get "files/s3/ceph-lab.sh" | sha256sum }}
+        {{- with $s.store.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: s3store
+          image: {{ include "benchtop.image" (dict "image" $s.store.image "global" $.Values.global "defaultTag" "v19.2.3") | quote }}
+          imagePullPolicy: {{ $s.store.image.pullPolicy }}
+          command: ["bash", "/lab/ceph-lab.sh"]
+          env:
+            - name: CEPH_DIR
+              value: /var/lib/ceph-lab
+            - name: CEPH_PY
+              value: python3
+            - name: CEPH_FOREGROUND
+              value: "1"
+            - name: RGW_PORT
+              value: "7480"
+            - name: MEMSTORE_BYTES
+              value: {{ $s.store.memstoreBytes | toString | quote }}
+            - name: LC_DEBUG_INTERVAL
+              value: {{ $s.store.lifecycleDaySeconds | toString | quote }}
+            - name: RGW_ADMIN_KEY
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-access-key}}
+            - name: RGW_ADMIN_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-secret-key}}
+          ports:
+            - name: s3
+              containerPort: 7480
+              protocol: TCP
+          startupProbe:
+            httpGet: {path: /, port: s3}
+            periodSeconds: 3
+            failureThreshold: 100
+          readinessProbe:
+            httpGet: {path: /, port: s3}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /, port: s3}
+            periodSeconds: 15
+            failureThreshold: 4
+          {{- with $s.store.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $s.store.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - {name: script, mountPath: /lab, readOnly: true}
+            - {name: data, mountPath: /var/lib/ceph-lab}
+            - {name: run, mountPath: /var/run/ceph}
+            - {name: logs, mountPath: /var/log/ceph}
+      volumes:
+        - name: script
+          configMap:
+            name: {{ include "benchtop.componentName" (dict "ctx" $ "component" "s3store") }}
+        - name: data
+          emptyDir: {medium: Memory}
+        - name: run
+          emptyDir: {}
+        - name: logs
+          emptyDir: {}
+      {{- with include "benchtop.scheduling" $s.store }}{{- . | trim | nindent 6 }}{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "s3store") | nindent 2 }}
+spec:
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "s3store") | nindent 4 }}
+  ports:
+    - name: s3
+      port: 7480
+      targetPort: s3
+      protocol: TCP
+{{- $d := $s.docshare }}
+{{- if $d.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "docshare") | nindent 2 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "docshare") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "benchtop.componentLabels" (dict "ctx" $ "component" "docshare") | nindent 8 }}
+      {{- with $d.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with include "benchtop.imagePullSecrets" $ }}{{- . | trim | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "benchtop.serviceAccountName" $ }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with $.Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: docshare
+          image: {{ include "benchtop.image" (dict "image" $.Values.image "global" $.Values.global "defaultTag" $.Chart.AppVersion) | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ["python", {{ printf "%s/s3/scenarios/docshare/app.py" $.Values.image.coursesDir | quote }}]
+          env:
+            - name: PORT
+              value: "8080"
+            - name: DOCSHARE_S3_ENDPOINT
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "api" "port" $s.tapPort) | quote }}
+            - name: DOCSHARE_RGW_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "s3store" "port" 7480) | quote }}
+            - name: DOCSHARE_RPS
+              value: {{ $d.rate | toString | quote }}
+            - name: RGW_ADMIN_KEY
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-access-key}}
+            - name: RGW_ADMIN_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: admin-secret-key}}
+            - name: DOCSHARE_SECRET
+              valueFrom: {secretKeyRef: {name: {{ $name }}, key: docshare-secret}}
+            {{- with $d.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: http}
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          {{- with $d.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $.Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with include "benchtop.scheduling" $d }}{{- . | trim | nindent 6 }}{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  {{- include "benchtop.metadata" (dict "ctx" $ "component" "docshare") | nindent 2 }}
+spec:
+  selector:
+    {{- include "benchtop.componentSelectorLabels" (dict "ctx" $ "component" "docshare") | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

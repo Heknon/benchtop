@@ -4,6 +4,7 @@
 {{- $courses := list }}
 {{- if include "benchtop.otelOn" . }}{{ $courses = append $courses "observability" }}{{ end }}
 {{- if include "benchtop.rabbitOn" . }}{{ $courses = append $courses "rabbitmq" }}{{ end }}
+{{- if include "benchtop.s3On" . }}{{ $courses = append $courses "s3" }}{{ end }}
 {{- $dashboards := dict }}
 {{- range $c := $courses }}
 {{- range $path, $_ := $.Files.Glob (printf "files/grafana/dashboards/%s/*.json" $c) }}
@@ -45,7 +46,7 @@ data:
     providers:
       {{- range $c := $courses }}
       - name: {{ $c }}
-        folder: {{ ternary "OpenTelemetry & Observability" "RabbitMQ" (eq $c "observability") }}
+        folder: {{ get (dict "observability" "OpenTelemetry & Observability" "rabbitmq" "RabbitMQ" "s3" "S3 & Object Storage") $c | quote }}
         type: file
         disableDeletion: true
         allowUiUpdates: false

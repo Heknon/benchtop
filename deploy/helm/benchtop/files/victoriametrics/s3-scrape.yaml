@@ -1,0 +1,12 @@
+  # S3 course: the request tap in the API pod counts every docshare request per service
+  # (s3tap_*) and exports the docshare buckets' gauges (s3_bucket_*); docshare has its own
+  # counters (docshare_*). The chart fills in both targets.
+  - job_name: s3tap
+    scrape_interval: 15s
+    metrics_path: /_tap/metrics
+    static_configs:
+      - targets: [S3_TAP_TARGET]
+  - job_name: docshare
+    scrape_interval: 15s
+    static_configs:
+      - targets: DOCSHARE_TARGETS

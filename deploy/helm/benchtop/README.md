@@ -10,10 +10,12 @@ Deploys Benchtop, a hands-on course site, for many users on OpenShift (or plain 
 | `shop` | Deployment | Observability course scenario. |
 | `orders`, `billing`, `shipping`, `email`, `reporting` | Deployments | RabbitMQ course pipeline. |
 | `rmq1`–`rmq3` | StatefulSets + headless Services | RabbitMQ course cluster. |
-| `collector`, `victoriametrics`, `grafana`, `jaeger`, `victorialogs`, … | Deployments | Shared observability stack. Grafana has dashboards for both courses. VictoriaMetrics scrapes rmq on 15692. |
+| `s3store` | Deployment (1 replica, RAM-backed) | S3 course object store: a single-node Ceph cluster with the object gateway on 7480. Its data is lost when the pod restarts. |
+| `docshare` | Deployment | S3 course scenario: five services in one process. |
+| `collector`, `victoriametrics`, `grafana`, `jaeger`, `victorialogs`, … | Deployments | Shared observability stack. Grafana has dashboards for each course. VictoriaMetrics scrapes rmq on 15692 and the S3 request tap (api:7481). |
 | `postgres` | StatefulSet | Bundled database, or point to an external one. |
 
-Planned courses (terraform, kubernetes, s3, redis) need no workloads.
+Planned courses (kubernetes, redis) need no workloads.
 
 ## Install on OpenShift
 
@@ -81,6 +83,9 @@ postgres:
 | `courses.observability.backends` | `[victoriametrics, jaeger, victorialogs]` | Backends for this course. The UI refers to this exact path. |
 | `courses.rabbitmq.enabled` | `true` | Turns on rmq1–3, the pipeline and the controller. |
 | `courses.rabbitmq.maxSandboxes` | `6` | Maximum number of learner sandbox pods at once. |
+| `courses.s3.enabled` | `true` | Turns on s3store, docshare and the request tap on the api's port 7481. |
+| `courses.s3.store.memstoreBytes` | `4294967296` | Object store capacity, held in RAM. Keep the pod's memory limit above it. |
+| `courses.s3.adminAccessKey` / `adminSecretKey` | `""` | Keys of the gateway's admin user. If empty, they are generated once and kept in a Secret. |
 | `rabbitmq.image` | `docker.io/library/rabbitmq:3.13-management` | The image for the rmq nodes. |
 | `rabbitmq.imagePrefix` | `""` | Registry prefix for the images the controller starts (sandbox and perf-test). It must end in `/`. If empty, it falls back to `global.imageRegistry`. |
 | `rabbitmq.erlangCookie.existingSecret` | `""` | If empty, a random cookie is generated and kept across upgrades. |
@@ -90,7 +95,7 @@ postgres:
 | `route.enabled` | `true` | Creates an OpenShift Route with edge TLS. |
 | `ingress.enabled` | `false` | Creates an Ingress (use this on plain Kubernetes). |
 | `backendRoutes.expose` | `[grafana, jaeger]` | Backend UIs to publish as Routes. Lesson links use them. |
-| `runner.networkPolicy.enabled` | `true` | Limits runner egress to the api (8000), the collector, the shop (8080), rmq (5672) and DNS. |
+| `runner.networkPolicy.enabled` | `true` | Limits runner egress to the api (8000, and 7481 for the S3 tap), the collector, the shop (8080), rmq (5672) and DNS. |
 | `rabbitmq.networkPolicy.enabled` | `true` | Rules for rmq and sandbox ingress, plus deny-all for pods labelled `benchtop.dev/net=isolated`. |
 | `backends.<id>.mode` | `bundled` | Use `bundled` or `external` (with `external.url`). |
 
