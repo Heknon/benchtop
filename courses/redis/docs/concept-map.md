@@ -204,7 +204,6 @@ Scores are 1–5. Priority = frequency + blast + confusion.
 
 | Concept | Reason |
 |---|---|
-| niche-types | Rarely needed by the audience; named in the data-types overview so learners know they exist. |
 | resp3 | Protocol detail redis-py hides; mentioned where push messages matter (client-side caching). |
 | io-threads | Server tuning, done by the people who run Redis. |
 | defrag | Server tuning, done by the people who run Redis. |

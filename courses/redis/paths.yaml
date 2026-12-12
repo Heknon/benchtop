@@ -1,0 +1,123 @@
+# Recommended paths through the Redis course. Hours come from the lessons' minutes.
+paths:
+  - id: app-developer
+    title: Application developer, new to Redis
+    icon: code
+    featured: true
+    level: beginner
+    audience: You write services that will use Redis for caching, sessions or counters, and you have used it little or not at all.
+    summary: >
+      Starts with your first keys and expiry, then the client habits that matter (one shared
+      client, pipelines, atomic commands). Goes deep on caching, rate limiting and locks, adds
+      the memory and client settings an application owns, and ends with two incidents caused
+      by application code.
+    prerequisites: [Python basics]
+    outcomes:
+      - Store and expire keys from redis-py without losing TTLs or calling KEYS
+      - Keep counters correct under concurrency with atomic commands
+      - Build a cache-aside layer that survives stampedes and invalidates on write
+      - Hold a seat with a lock that is released safely
+      - Configure timeouts and retries that never double a write
+    steps:
+      - pack: redis-foundations
+      - pack: redis-data
+        lessons: [hashes, leaderboard, streams, consumer-groups]
+      - pack: redis-patterns
+        modules: [caching, coordination]
+      - pack: redis-production
+        lessons: [eviction, timeouts, pools]
+      - pack: redis-incidents
+        lessons: [stampede, double-charged]
+
+  - id: experienced-developer
+    title: Developer who already uses Redis
+    icon: rocket
+    level: intermediate
+    audience: You already cache, count and queue with Redis and want to know where your code will break.
+    summary: >
+      Skips the basics and goes straight to the failure lessons: reliable queues and stuck
+      stream entries, transactions without rollback, scripts, expired locks and fencing,
+      retries that double writes, big keys and eviction. Then the client side of replicas,
+      Sentinel and Cluster, and the incidents rooted in client code.
+    prerequisites: [Python, Used Redis from code before]
+    outcomes:
+      - Recover jobs and stream entries a crashed worker left behind
+      - Make multi-step updates safe with MULTI, WATCH or Lua, and know which
+      - Fence a lock so an expired holder cannot corrupt data
+      - Write cluster-safe keys and scripts with hash tags
+      - Keep a service working through a Sentinel failover
+    steps:
+      - pack: redis-foundations
+        lessons: [lost-ttl, finding-keys, race]
+      - pack: redis-data
+        lessons: [reliable-queue, stuck-entries, events]
+      - pack: redis-patterns
+        skip: [cache-aside, seat-lock, quiz]
+      - pack: redis-production
+        lessons: [big-keys, eviction, timeouts, pools]
+      - pack: redis-scale
+        lessons: [replicas, sentinel-client, failover, slots, hash-tags, cluster-scripts]
+      - pack: redis-incidents
+        lessons: [stuck-orders, double-booked, double-charged, latency-spikes]
+
+  - id: architect
+    title: Architect
+    icon: building
+    level: advanced
+    audience: You choose how Redis is deployed for a system and you are accountable for what it loses when something fails.
+    summary: >
+      What each topology costs and loses, measured rather than asserted: persistence settings,
+      asynchronous replication and WAIT, Sentinel failover and split brain, cluster sharding and
+      partial availability, and two-site designs, including a simulation of what locks and
+      counters do when both sites accept writes. Ends with the failover incident.
+    prerequisites: [Used Redis from code before, Basic distributed-systems vocabulary]
+    outcomes:
+      - Choose persistence settings for a given loss budget and measure their cost
+      - Show how many acknowledged writes a failover or split brain loses, and prevent it where possible
+      - Design keys for a cluster and decide on full-coverage behaviour
+      - Design locks and counters that stay correct across two sites
+      - Pick a topology for a design brief and defend it
+    steps:
+      - pack: redis-production
+        modules: [memory, durability]
+      - pack: redis-patterns
+        lessons: [expired-lock]
+      - pack: redis-scale
+      - pack: redis-multisite
+      - pack: redis-incidents
+        lessons: [lost-bookings, logged-out]
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: siren
+    level: advanced
+    audience: You already know Redis and want to get fast at diagnosing it under pressure, alone or on a game day.
+    summary: >
+      The minimum on measuring memory and finding slow commands, then all seven gigtix
+      incidents, each read from Redis's own signals and the scenario's metrics.
+    outcomes:
+      - Tell eviction, stampede, lock expiry, stuck consumers, slow commands, split brain and retries apart from their signals
+      - Back each diagnosis with a command against the live Redis
+    steps:
+      - pack: redis-production
+        lessons: [sizing, big-keys]
+      - pack: redis-incidents
+
+  - id: full
+    title: The full course
+    icon: map
+    level: mixed
+    audience: You want all of it, in the order the lessons build on each other.
+    summary: >
+      Every lesson, pack by pack, from your first keys to multi-region designs and the
+      incidents.
+    outcomes:
+      - Everything in the other paths, and the reasons that connect them
+    steps:
+      - redis-foundations
+      - redis-data
+      - redis-patterns
+      - redis-production
+      - redis-scale
+      - redis-multisite
+      - redis-incidents
