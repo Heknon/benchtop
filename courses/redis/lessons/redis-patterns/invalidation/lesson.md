@@ -26,7 +26,7 @@ checks:
   title: "After the race, `cache:event:7` holds the new price, 55"
   key: "cache:event:7"
   equals: "~price\\W+55\\b"
-  fail: "`cache:event:7` doesn't hold price 55: the cache serves a row that the database no longer has."
+  fail: "`cache:event:7` doesn't hold price 55: either nothing cached the event after the update, or the cache serves a row that the database no longer has."
   hint: "Read the Commands tab in time order: the visitor's `HGETALL db:event:7`, the box office's update and DEL, then the visitor's write of the row it read 300 ms earlier."
 - id: shown
   type: report

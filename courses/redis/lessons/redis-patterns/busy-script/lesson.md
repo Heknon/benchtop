@@ -29,6 +29,19 @@ checks:
   count: {max: 0}
   fail: "The web client got BUSY replies while your update ran: for that long, Redis served nobody else."
   hint: "Find the first BUSY in the Commands tab and look at what your program was running at that moment, and for how long."
+- id: short-steps
+  type: slowlog
+  title: No script ran for 50 ms or more
+  cmd: EVAL
+  min_us: 50000
+  count: {max: 0}
+  hint: "While a script runs, every other client waits; a higher `busy-reply-threshold` only turns the BUSY errors into requests that hang. Make each step short."
+- id: batched
+  type: round_trips
+  title: The update went in batches, not one round trip per field
+  client: ""
+  max: 2000
+  hint: "One command per field is 200,000 round trips; HSCAN gives you about 1000 fields per call, so write them back together."
 - id: web-ran
   type: commands
   title: The web client kept reading throughout the update

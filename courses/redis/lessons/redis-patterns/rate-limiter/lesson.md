@@ -41,9 +41,9 @@ checks:
   hint: "A counter with no TTL never resets: once it passes the limit, the user is refused for good."
 - id: limit
   type: report
-  title: "u2 got 10 of 20 requests, and never more than 10 in any 2 s"
-  json: {u2_allowed: 10, u2_most_in_window: {max: 10}}
-  hint: "A counter per fixed window resets at the boundary: 10 requests just before it and 10 just after are 20 within 300 ms."
+  title: "u2 got at least 10 of its 21 requests, and never more than 10 in any 2 s"
+  json: {u2_allowed: {min: 10}, u2_most_in_window: {max: 10}}
+  hint: "A counter per fixed window (on the clock, or started by the first request) resets at a fixed moment: the limit just before it and the limit again just after it are almost 20 requests within 350 ms. In a sorted set, two requests recorded under the same member count as one."
 - id: exit
   type: exit
   title: The program finished without an error
@@ -114,16 +114,18 @@ ones. A token bucket in Lua is the other common design.
 
 1. 10 requests from u1, where the lab delays Redis's reply to the first command by 1.5 s; the
    handler's 0.5 s timeout fires and that request is dropped. A window later, 5 more.
-2. 10 requests from u2 just before a 2-second boundary and 10 just after it.
+2. One request from u2 just after a 2-second boundary, then 10 just before the next boundary
+   and 10 just after it.
 
 Change `allow` so that every `rl:*` key expires whatever happens to a request, u1 is allowed
-its 5 requests a window later, and u2 gets 10 requests and never more than 10 in any 2 s.
+its 5 requests a window later, and u2 gets at least 10 requests and never more than 10 in any 2 s.
 Keep the keys under `rl:`.
 
 ## Common traps
 
 - **`INCR` then `EXPIRE` in two calls.** The run above leaves `rl:u1` with no TTL.
-- **A counter per fixed window.** Always expires, but lets 20 requests through in 0.3 s.
+- **A counter per fixed window.** Always expires, but lets nearly twice the limit through in
+  a third of a second, whether the window is on the clock or started by the first request.
 - **Non-unique sorted-set members.** `ZADD rl:u2 <now> <now>` overwrites a member when two
   requests share a timestamp, and the user gets more than the limit.
 

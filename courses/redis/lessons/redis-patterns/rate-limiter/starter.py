@@ -33,17 +33,20 @@ for _ in range(10):
 time.sleep(WINDOW_S + 0.3)  # a full window later, u1 comes back for 5 more
 u1_after = sum(allow("u1") for _ in range(5))
 
-# 2. u2 sends 10 requests just before a window boundary and 10 just after it.
-to_boundary = WINDOW_S - time.time() % WINDOW_S  # boundaries at multiples of WINDOW_S
-time.sleep(to_boundary - 0.25 if to_boundary > 0.3 else to_boundary + WINDOW_S - 0.25)
+# 2. u2 sends one request just after a window boundary, then 10 just before the next
+#    boundary and 10 just after it.
+time.sleep(WINDOW_S - time.time() % WINDOW_S + 0.05)  # boundaries at multiples of WINDOW_S
 allowed_at = []
+if allow("u2"):
+    allowed_at.append(time.time())
+time.sleep(WINDOW_S - time.time() % WINDOW_S - 0.25)
 for burst in range(2):
     for _ in range(10):
         if allow("u2"):
             allowed_at.append(time.time())
     if burst == 0:
-        time.sleep(WINDOW_S - time.time() % WINDOW_S + 0.05)
+        time.sleep(WINDOW_S - time.time() % WINDOW_S + 0.1)
 most = max(sum(1 for t in allowed_at if s <= t < s + WINDOW_S) for s in allowed_at) if allowed_at else 0
 
-print(f"u1: {died} request(s) died, {u1_after}/5 allowed a window later; u2: {len(allowed_at)}/20 allowed, at most {most} in {WINDOW_S} s")
+print(f"u1: {died} request(s) died, {u1_after}/5 allowed a window later; u2: {len(allowed_at)}/21 allowed, at most {most} in {WINDOW_S} s")
 print(json.dumps({"u1_died": died, "u1_after_window": u1_after, "u2_allowed": len(allowed_at), "u2_most_in_window": most}))

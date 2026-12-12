@@ -58,12 +58,20 @@ checks:
   pattern: "[^d]*"
   no_ttl: false
   hint: "A rebuild lock without a TTL outlives a reader that crashes while holding it, and then nobody rebuilds that page again."
+- id: lock-ttl
+  type: commands
+  title: Every lock taken with SET NX carried its own TTL
+  cmd: SET
+  args: "^(?!.*\\b(?i:PX|EX|PXAT|EXAT)\\b).*\\b(?i:NX)\\b"
+  count: {max: 0}
+  fail: "Your program took a lock with SET NX and no TTL."
+  hint: "If the reader holding it crashes before its DEL, the lock stays for ever and nobody rebuilds that page again. Give the SET a PX."
 - id: exit
   type: exit
   title: The program finished without an error
 hints:
 - "Compare the starter's `eventdb` rows with the number of distinct pages: 20 pages, around 200 queries."
-- "`r.set(f'rebuild:{key}', '1', nx=True, px=2000)` returns True for exactly one reader. The others sleep briefly and read the cache again."
+- "`r.set(f'rebuild:{key}', '1', nx=True, px=2000)` returns True for exactly one reader. The others sleep briefly and read the cache again. Once you hold the lock, read the cache once more: the previous holder may have filled it and let go between your GET and your SET."
 - "For the spread, give each page a TTL of a few seconds plus a random extra: `px=int((3 + random.uniform(0, 2)) * 1000)`."
 ---
 
@@ -132,6 +140,9 @@ Leave the traffic part of `main.py` as it is: it prints the report the checks re
   deletes the key by hand.
 - **Waiting for ever.** If the rebuilder dies, waiters that loop without a limit hang the
   request. Bound the wait.
+- **Not reading the cache again once you hold the lock.** The reader before you may have
+  rebuilt the page and released the lock between your GET and your `SET NX`; rebuilding it
+  again is one more query for nothing, and with 200 readers it happens often.
 - **Jitter alone.** It spreads 20 pages over 2 seconds, but each page still gets 10
   simultaneous rebuilds.
 

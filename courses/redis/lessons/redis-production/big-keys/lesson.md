@@ -29,6 +29,12 @@ checks:
   title: Nothing your job sent was slow enough for SLOWLOG (10 ms)
   count: {max: 0}
   hint: "Every entry here froze every other client of this Redis for that long. Which of your commands does work proportional to the size of the key?"
+- id: no-keys
+  type: commands
+  title: The exports were found without KEYS
+  cmd: KEYS
+  count: {max: 0}
+  hint: "KEYS walks the whole keyspace in one command: harmless on this lab's six keys, a freeze of its own on an instance with millions. SCAN with MATCH visits it a few keys at a time."
 - id: no-hgetall
   type: commands
   title: The big export is never read in one HGETALL

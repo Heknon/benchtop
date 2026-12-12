@@ -22,6 +22,9 @@ def get_event(event_id) -> dict:
         # One reader per key rebuilds; the lock expires by itself if that reader dies.
         if r.set(f"rebuild:{key}", "1", nx=True, px=2000):
             try:
+                cached = r.get(key)  # someone may have rebuilt it between our GET and our lock
+                if cached is not None:
+                    return json.loads(cached)
                 row = eventdb.fetch_event(event_id)
                 r.set(key, json.dumps(row), px=int((CACHE_TTL + random.uniform(0, JITTER)) * 1000))
                 return row
