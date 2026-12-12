@@ -87,7 +87,8 @@ replica for each (`node-4` to `node-6`).
 
 Write 1,000 users (`user:0` to `user:999`, any value) with a cluster client, then print one
 JSON line with the slot of `user:42` under the key `slot`. Add how many keys each primary
-holds if you like (`rc.dbsize(target_nodes=RedisCluster.PRIMARIES)` returns one number per node).
+holds if you like: `rc.dbsize(target_nodes=node)` for each node in `rc.get_primaries()` (with
+`target_nodes=RedisCluster.PRIMARIES` redis-py adds the three up).
 
 ### What to notice in the results
 
