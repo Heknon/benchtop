@@ -34,7 +34,7 @@ def _count(t: Trial, topic: str) -> int:
     for attempt in range(6):
         c = t.consumer(enable_auto_commit=False)
         try:
-            meta = c.list_topics(topic, timeout=10).topics[topic]
+            meta = c.list_topics(timeout=10).topics[topic]  # full metadata: a named request can auto-create
             return sum(hi - lo for lo, hi in (c.get_watermark_offsets(TopicPartition(topic, p), timeout=10) for p in meta.partitions))
         except Exception:
             if attempt == 5:
