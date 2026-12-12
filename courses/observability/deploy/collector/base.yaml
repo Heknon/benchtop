@@ -1,5 +1,5 @@
 # Base Collector config. Backend plugins add their own exporters and
-# pipelines in plugins/backends/<id>/collector.yaml; the Collector merges
+# pipelines in courses/observability/backends/<id>/collector.yaml; the Collector merges
 # every --config file it is given.
 
 receivers:
@@ -29,7 +29,7 @@ processors:
 
 exporters:
   otlphttp/lab:
-    endpoint: ${env:BENCHTOP_TAP_URL:-http://lab:8000/tap}
+    endpoint: ${env:BENCHTOP_TAP_URL:-http://benchtop:8000/tap}
     encoding: proto
     compression: gzip
     retry_on_failure:

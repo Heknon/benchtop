@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Benchtop helper for running the whole site on one machine. Wraps docker compose
+# (or podman compose) and chooses the OpenTelemetry course's extra backends.
+# On OpenShift, use the Helm chart in deploy/helm/benchtop instead.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+if [ -n "${BENCHTOP_ENGINE:-}" ]; then engine=$BENCHTOP_ENGINE
+elif command -v docker >/dev/null 2>&1; then engine=docker
+elif command -v podman >/dev/null 2>&1; then engine=podman
+else engine=docker; fi
+compose() { "$engine" compose "$@"; }
+
+OTEL=courses/observability
+bold() { printf '\033[1m%s\033[0m\n' "$*"; }
+available() { for d in "$OTEL"/backends/*/; do [ -f "$d/plugin.yaml" ] && basename "$d"; done; }
+current() { grep -E '^BENCHTOP_OBSERVABILITY_BACKENDS=' .env 2>/dev/null | cut -d= -f2 | tr ',' ' ' || true; }
+
+# VictoriaMetrics and Grafana are always on (both courses use them); the rest are opt-in.
+use() {
+  [ $# -gt 0 ] || { echo "usage: ./benchtop use <backend> [backend...]"; echo "available: $(available | xargs)"; exit 1; }
+  local files="compose.yaml" ids="victoriametrics"
+  local configs="--config=/app/$OTEL/deploy/collector/base.yaml --config=/app/$OTEL/backends/victoriametrics/collector.yaml"
+  for b in "$@"; do
+    [ "$b" = victoriametrics ] && continue
+    [ -f "$OTEL/backends/$b/plugin.yaml" ] || { echo "unknown backend '$b' (available: $(available | xargs))"; exit 1; }
+    [ -f "$OTEL/backends/$b/compose.yaml" ] && files="$files:$OTEL/backends/$b/compose.yaml"
+    [ -f "$OTEL/backends/$b/collector.yaml" ] && configs="$configs --config=/app/$OTEL/backends/$b/collector.yaml"
+    ids="$ids,$b"
+  done
+  local tmp; tmp=$(mktemp)
+  grep -vE '^(BENCHTOP_OBSERVABILITY_BACKENDS|COMPOSE_PATH_SEPARATOR|COMPOSE_FILE|COLLECTOR_CONFIGS)=' .env 2>/dev/null > "$tmp" || true
+  # COMPOSE_FILE uses ':' everywhere; Compose on Windows defaults to ';'.
+  { echo "BENCHTOP_OBSERVABILITY_BACKENDS=$ids"; echo "COMPOSE_PATH_SEPARATOR=:"; echo "COMPOSE_FILE=$files"; echo "COLLECTOR_CONFIGS=$configs"; } >> "$tmp"
+  mv "$tmp" .env
+  bold "OpenTelemetry backends: ${ids//,/ }"
+  echo "Run ./benchtop up to apply."
+}
+
+open_url() { command -v xdg-open >/dev/null && xdg-open "$1" >/dev/null 2>&1 || command -v open >/dev/null && open "$1" || echo "$1"; }
+
+case "${1:-help}" in
+  up)
+    shift
+    compose up -d --build --remove-orphans "$@"
+    bold "Benchtop is starting: http://localhost:${BENCHTOP_PORT:-8000}"
+    echo "OpenTelemetry backends: $(current | xargs || true)   ·   ./benchtop status to check health"
+    ;;
+  down) shift; compose down --remove-orphans "$@" ;;
+  reset) compose down -v --remove-orphans ;;
+  use) shift; use "$@" ;;
+  backends)
+    for b in $(available); do
+      mark=" "; for c in victoriametrics $(current); do [ "$c" = "$b" ] && mark="●"; done
+      printf ' %s %-16s %s\n' "$mark" "$b" "$(grep -m1 '^title:' "$OTEL/backends/$b/plugin.yaml" | cut -d: -f2- | xargs)"
+    done ;;
+  validate) shift; PYTHONPATH=server python3 -m benchtop validate courses "$@" ;;
+  status) compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' ;;
+  logs) shift; compose logs -f --tail=100 "$@" ;;
+  open) open_url "http://localhost:${BENCHTOP_PORT:-8000}" ;;
+  *)
+    cat <<USAGE
+Benchtop: hands-on courses on real infrastructure.
+
+  ./benchtop up              build and start everything
+  ./benchtop down            stop (keeps data)
+  ./benchtop reset           stop and delete all data
+  ./benchtop use <ids...>    choose the OpenTelemetry backends (victoriametrics is always on)
+  ./benchtop backends        list them
+  ./benchtop validate        check every course's content and paths.yaml
+  ./benchtop status | logs [service] | open
+USAGE
+    ;;
+esac

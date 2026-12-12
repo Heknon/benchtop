@@ -1,0 +1,300 @@
+# Benchtop on one machine: the site with every live course and its labs.
+#
+#   ./benchtop up                 build and start, then open http://localhost:8000
+#   ./benchtop use jaeger         add OpenTelemetry backends (victoriametrics is always on)
+#
+# What runs:
+#   benchtop     the site (UI, API, sign-in, every course's engine)
+#   runner       learner code, isolated: no ports, read-only, no credentials
+#   controller   operates the RabbitMQ nodes through the Docker socket
+#   postgres     user state (sign-in and progress)
+#   OpenTelemetry course: the Collector and the Signal Shop (5 services)
+#   RabbitMQ course: a three-node RabbitMQ 3.13 cluster and the order pipeline (5 services)
+#   shared: VictoriaMetrics and Grafana
+#
+# On OpenShift use the Helm chart in deploy/helm/benchtop instead.
+
+name: benchtop
+
+x-image: &image
+  image: ${BENCHTOP_IMAGE:-benchtop:local}
+
+# ---------------------------------------------------------------- RabbitMQ course
+x-node: &node
+  image: ${RABBITMQ_IMAGE:-rabbitmq:3.13-management}
+  environment:
+    # The CLI tools and the nodes share one Erlang cookie.
+    RABBITMQ_SERVER_ADDITIONAL_ERL_ARGS: -setcookie benchtop-cookie
+    RABBITMQ_CTL_ERL_ARGS: -setcookie benchtop-cookie
+  # A VM-sized memory cap. RabbitMQ 3.13 reads total RAM from the host, not
+  # this limit, so the course's config sets an absolute watermark.
+  mem_limit: 1g
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+    interval: 10s
+    timeout: 10s
+    retries: 30
+
+x-pipeline: &pipeline
+  <<: *image
+  entrypoint: ["python", "/app/courses/rabbitmq/scenarios/pipeline/app.py"]
+  volumes: [./courses/rabbitmq/scenarios:/app/courses/rabbitmq/scenarios:ro]
+  environment:
+    AMQP_NODES: rmq1:5672,rmq2:5672,rmq3:5672
+    PIPELINE_MGMT_URL: http://rmq1:15672/api
+  restart: unless-stopped
+  depends_on:
+    rmq1: {condition: service_healthy}
+
+# ---------------------------------------------------------------- OpenTelemetry course
+x-shop: &shop
+  <<: *image
+  working_dir: /app/courses/observability/scenarios/shop
+  entrypoint: ["opentelemetry-instrument"]
+  command: ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080", "--log-level", "warning"]
+  volumes: [./courses/observability/scenarios:/app/courses/observability/scenarios:ro]
+  restart: unless-stopped
+  depends_on: [collector]
+
+x-shop-env: &shop-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://collector:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_LOGS_EXPORTER: otlp
+  OTEL_METRIC_EXPORT_INTERVAL: "5000"
+  # Export spans and logs quickly: a learner's trace that calls the shop is graded
+  # as soon as the shop's half arrives, instead of after the default 5 s batch.
+  OTEL_BSP_SCHEDULE_DELAY: "500"
+  OTEL_BLRP_SCHEDULE_DELAY: "500"
+  OTEL_SEMCONV_STABILITY_OPT_IN: http
+  OTEL_PYTHON_DISABLED_INSTRUMENTATIONS: fastapi
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=lab,service.version=1.4.2
+  SHOP_STOREFRONT_URL: http://storefront:8080
+  SHOP_CHECKOUT_URL: http://checkout:8080
+  SHOP_INVENTORY_URL: http://inventory:8080
+  SHOP_PAYMENTS_URL: http://payments:8080
+
+services:
+  benchtop:
+    <<: *image
+    build: .
+    labels: {rabbitmq-lab.project: benchtop, rabbitmq-lab.role: lab}
+    ports: ["${BENCHTOP_PORT:-8000}:8000"]
+    environment:
+      BENCHTOP_TITLE: ${BENCHTOP_TITLE:-Benchtop}
+      BENCHTOP_RUNNER_URL: http://runner:8001
+      BENCHTOP_DATABASE_URL: postgresql://benchtop:${POSTGRES_PASSWORD:-benchtop}@postgres:5432/benchtop
+      # open = no sign-in (your own machine); accounts = local accounts;
+      # ldap = your directory (set BENCHTOP_LDAP_* in .env); auto = ldap if configured, else accounts
+      BENCHTOP_AUTH: ${BENCHTOP_AUTH:-open}
+      BENCHTOP_SIGNUP: ${BENCHTOP_SIGNUP:-open}
+      BENCHTOP_ADMIN_USERNAME: ${BENCHTOP_ADMIN_USERNAME:-}
+      BENCHTOP_ADMIN_PASSWORD: ${BENCHTOP_ADMIN_PASSWORD:-}
+      BENCHTOP_LDAP_URL: ${BENCHTOP_LDAP_URL:-}
+      BENCHTOP_LDAP_BIND_DN: ${BENCHTOP_LDAP_BIND_DN:-}
+      BENCHTOP_LDAP_BIND_PASSWORD: ${BENCHTOP_LDAP_BIND_PASSWORD:-}
+      BENCHTOP_LDAP_USER_BASE: ${BENCHTOP_LDAP_USER_BASE:-}
+      BENCHTOP_LDAP_GROUP_BASE: ${BENCHTOP_LDAP_GROUP_BASE:-}
+      BENCHTOP_LDAP_ADMIN_GROUP: ${BENCHTOP_LDAP_ADMIN_GROUP:-}
+      BENCHTOP_LDAP_REQUIRED_GROUP: ${BENCHTOP_LDAP_REQUIRED_GROUP:-}
+      BENCHTOP_RELOAD: "true"
+      # OpenTelemetry course
+      BENCHTOP_OBSERVABILITY_BACKENDS: ${BENCHTOP_OBSERVABILITY_BACKENDS:-victoriametrics}
+      BENCHTOP_OTEL_OTLP_ENDPOINT: http://collector:4318
+      BENCHTOP_OTEL_COLLECTOR_HEALTH_URL: http://collector:13133/
+      BENCHTOP_OTEL_COLLECTOR_CONFIGS: ${COLLECTOR_CONFIGS:---config=/app/courses/observability/deploy/collector/base.yaml --config=/app/courses/observability/backends/victoriametrics/collector.yaml}
+      BENCHTOP_TAP_URL: http://benchtop:8000/tap
+      SHOP_STOREFRONT_URL: http://storefront:8080
+      SHOP_CHECKOUT_URL: http://checkout:8080
+      SHOP_INVENTORY_URL: http://inventory:8080
+      SHOP_PAYMENTS_URL: http://payments:8080
+      SHOP_LOADGEN_URL: http://loadgen:8080
+      # RabbitMQ course
+      BENCHTOP_RABBITMQ_CONTROLLER_URL: http://controller:8002
+      BENCHTOP_RABBITMQ_MGMT_URL: http://rmq1:15672
+      BENCHTOP_RABBITMQ_AMQP_HOST: rmq1
+      BENCHTOP_RABBITMQ_RUNNER_AMQP_HOST: rmq1
+      BENCHTOP_RABBITMQ_LEDGER_BASE: http://benchtop:8000
+      BENCHTOP_RABBITMQ_PUBLIC_MGMT_URL: http://localhost:15672
+      # shared
+      VICTORIAMETRICS_URL: http://victoriametrics:8428
+      GRAFANA_URL: http://grafana:3000
+      GRAFANA_PUBLIC_URL: http://localhost:3000
+    volumes:
+      # Mounted so lesson and course edits show up without a rebuild.
+      - ./courses:/app/courses:ro
+    depends_on:
+      postgres: {condition: service_healthy}
+      rmq1: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 10s
+    restart: unless-stopped
+
+  # Learner code runs here, not in the site's container: no published ports,
+  # read-only filesystem, unprivileged user, CPU and memory caps.
+  runner:
+    <<: *image
+    command: ["runner"]
+    environment:
+      BENCHTOP_PORT: "8001"
+      BENCHTOP_RUN_TIMEOUT: "60"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1.5
+    restart: unless-stopped
+
+  # The only service with the Docker socket: it stops, kills and partitions
+  # nodes, runs rabbitmqctl inside them, starts sandbox clusters and PerfTest.
+  controller:
+    <<: *image
+    command: ["controller"]
+    user: root
+    labels: {rabbitmq-lab.project: benchtop, rabbitmq-lab.role: controller}
+    environment:
+      BENCHTOP_PORT: "8002"
+      BENCHTOP_CONTROLLER_DRIVER: docker
+      BENCHTOP_RABBITMQ_PROJECT: benchtop
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    restart: unless-stopped
+
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    environment:
+      POSTGRES_USER: benchtop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-benchtop}
+      POSTGRES_DB: benchtop
+    volumes: [pg-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U benchtop -d benchtop"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- OpenTelemetry course
+  collector:
+    image: ${COLLECTOR_IMAGE:-otel/opentelemetry-collector-contrib:0.115.1}
+    command: ${COLLECTOR_CONFIGS:---config=/app/courses/observability/deploy/collector/base.yaml --config=/app/courses/observability/backends/victoriametrics/collector.yaml}
+    environment:
+      BENCHTOP_TAP_URL: http://benchtop:8000/tap
+    volumes:
+      - ./courses/observability:/app/courses/observability:ro
+    ports: ["4317:4317", "4318:4318"]
+    restart: unless-stopped
+
+  storefront:
+    <<: *shop
+    environment: {<<: *shop-env, SHOP_SERVICE: storefront, OTEL_SERVICE_NAME: storefront}
+  checkout:
+    <<: *shop
+    environment: {<<: *shop-env, SHOP_SERVICE: checkout, OTEL_SERVICE_NAME: checkout}
+  inventory:
+    <<: *shop
+    environment: {<<: *shop-env, SHOP_SERVICE: inventory, OTEL_SERVICE_NAME: inventory}
+  payments:
+    <<: *shop
+    environment: {<<: *shop-env, SHOP_SERVICE: payments, OTEL_SERVICE_NAME: payments}
+  loadgen:
+    <<: *shop
+    environment: {<<: *shop-env, SHOP_SERVICE: loadgen, OTEL_SERVICE_NAME: loadgen, SHOP_LOADGEN_RPS: "2"}
+
+  # ---------------------------------------------------------------- RabbitMQ course
+  rmq1:
+    <<: *node
+    hostname: rmq1
+    labels: {rabbitmq-lab.project: benchtop, rabbitmq-lab.node: rmq1}
+    ports: ["5672:5672", "15672:15672", "15692:15692"]
+    volumes:
+      - ./courses/rabbitmq/deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./courses/rabbitmq/deploy/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ./courses/rabbitmq/deploy/rabbitmq/advanced.config:/etc/rabbitmq/advanced.config:ro
+      - rmq1-data:/var/lib/rabbitmq
+  rmq2:
+    <<: *node
+    hostname: rmq2
+    labels: {rabbitmq-lab.project: benchtop, rabbitmq-lab.node: rmq2}
+    ports: ["5673:5672", "15673:15672", "15693:15692"]
+    volumes:
+      - ./courses/rabbitmq/deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./courses/rabbitmq/deploy/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ./courses/rabbitmq/deploy/rabbitmq/advanced.config:/etc/rabbitmq/advanced.config:ro
+      - rmq2-data:/var/lib/rabbitmq
+  rmq3:
+    <<: *node
+    hostname: rmq3
+    labels: {rabbitmq-lab.project: benchtop, rabbitmq-lab.node: rmq3}
+    ports: ["5674:5672", "15674:15672", "15694:15692"]
+    volumes:
+      - ./courses/rabbitmq/deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./courses/rabbitmq/deploy/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+      - ./courses/rabbitmq/deploy/rabbitmq/advanced.config:/etc/rabbitmq/advanced.config:ro
+      - rmq3-data:/var/lib/rabbitmq
+
+  orders:
+    <<: *pipeline
+    command: ["orders"]
+  billing:
+    <<: *pipeline
+    command: ["billing"]
+  shipping:
+    <<: *pipeline
+    command: ["shipping"]
+  email:
+    <<: *pipeline
+    command: ["email"]
+  reporting:
+    <<: *pipeline
+    command: ["reporting"]
+
+  # ---------------------------------------------------------------- shared
+  victoriametrics:
+    image: ${VICTORIAMETRICS_IMAGE:-victoriametrics/victoria-metrics:v1.106.1}
+    command:
+      - -retentionPeriod=7d
+      - -search.latencyOffset=1s
+      # OTLP names like http.server.request.duration become
+      # http_server_request_duration_seconds, as Prometheus users expect.
+      - -opentelemetry.usePrometheusNaming
+      # Scrapes the RabbitMQ nodes and the order pipeline.
+      - -promscrape.config=/etc/vm/scrape.yaml
+    ports: ["8428:8428"]
+    volumes:
+      - ./courses/rabbitmq/deploy/victoriametrics/scrape.yaml:/etc/vm/scrape.yaml:ro
+      - vm-data:/victoria-metrics-data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8428/health"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:11.4.0}
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_ALLOW_EMBEDDING: "true"
+      GF_USERS_DEFAULT_THEME: dark
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    ports: ["3000:3000"]
+    volumes:
+      # Mounted file by file so backends (victorialogs) can add their own data source.
+      - ./courses/observability/backends/victoriametrics/grafana/datasources/victoriametrics.yaml:/etc/grafana/provisioning/datasources/victoriametrics.yaml:ro
+      - ./deploy/compose/grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/benchtop.yaml:ro
+      - ./courses/observability/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/OpenTelemetry:ro
+      - ./courses/rabbitmq/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/RabbitMQ:ro
+    depends_on: [victoriametrics]
+    restart: unless-stopped
+
+volumes:
+  pg-data:
+  rmq1-data:
+  rmq2-data:
+  rmq3-data:
+  vm-data:

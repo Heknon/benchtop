@@ -1,0 +1,10 @@
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+web/dist
+skills
+docs
+server/tests
+.git
+*.md
+!courses/**/*.md
