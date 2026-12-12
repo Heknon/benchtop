@@ -19,6 +19,7 @@ import TerraformStackPage from "./engines/terraform/StackPage";
 import OtelScenarioDrawer from "./engines/otel/ScenarioDrawer";
 import RabbitScenarioDrawer from "./engines/rabbitmq/ScenarioDrawer";
 import S3ScenarioDrawer from "./engines/s3/ScenarioDrawer";
+import KafkaScenarioDrawer from "./engines/kafka/ScenarioDrawer";
 import { AuthGate } from "./auth";
 import CommandPalette from "./components/CommandPalette";
 import TopBar from "./components/TopBar";
@@ -29,6 +30,7 @@ function ScenarioDrawer() {
   if (meta?.engine === "otel") return <OtelScenarioDrawer />;
   if (meta?.engine === "rabbitmq") return <RabbitScenarioDrawer />;
   if (meta?.engine === "s3") return <S3ScenarioDrawer />;
+  if (meta?.engine === "kafka") return <KafkaScenarioDrawer />;
   return null;
 }
 

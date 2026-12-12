@@ -6,7 +6,7 @@
 // Lesson calls need no course: lesson ids are unique across the site.
 
 export type Capability = "traces" | "metrics" | "logs";
-export type EngineName = "otel" | "rabbitmq" | "terraform" | "s3" | "static";
+export type EngineName = "otel" | "rabbitmq" | "terraform" | "s3" | "kafka" | "static";
 
 export interface BackendLink { id: string; label: string; url: string; description?: string }
 export interface Backend {
@@ -374,6 +374,7 @@ export const api = {
   consoleRun: (lesson: string, line: string, node: string) => post<ConsoleEntry>(`/api/lessons/${lesson}/console`, { line, node }),
   /** S3 incidents: a read-only `aws s3api`-style command, run as the scenario's auditor. */
   s3Console: (lesson: string, line: string) => post<{ ok: boolean; output: string }>(`/api/lessons/${lesson}/console`, { line }),
+  kafkaConsole: (lesson: string, line: string) => post<{ ok: boolean; output: string }>(`/api/courses/kafka/lessons/${lesson}/console`, { line }),
   check: (lesson: string) => post<{ checks: CheckResult[] }>(`/api/lessons/${lesson}/check`),
   cluster: () => request<{ nodes: NodeInfo[]; cluster_name: string; version: string; erlang: string; totals: Record<string, number>; object_totals: Record<string, number> }>(c("/cluster")),
   tf: {

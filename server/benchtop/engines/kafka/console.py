@@ -35,6 +35,22 @@ FORBIDDEN = {"--delete", "--alter", "--create", "--execute", "--add-config", "--
              "abort", "force-terminate", "--command-config", "--consumer.config", "--producer.config", "--consumer-property", "--config",
              "--add", "--remove", "--partitions", "--to-earliest", "--to-latest", "--to-offset", "--entity-default"}
 MAX_OUT = 60_000
+HELP = """Read-only commands against the lab cluster. --bootstrap-server and the client
+config are added for you; anything that changes the cluster is refused.
+
+  kafka-topics.sh --describe [--topic T]       partitions, leaders, ISR
+  kafka-consumer-groups.sh --describe --group G   committed offsets, lag, members
+  kafka-consumer-groups.sh --list
+  kafka-get-offsets.sh --topic T [--time -1|-2]   end (-1) or start (-2) offsets
+  kafka-console-consumer.sh --topic T --from-beginning [--partition P --offset O]
+        [--property print.key=true --property print.headers=true]   (20 records at most)
+  kafka-transactions.sh list | describe --transactional-id X | find-hanging --broker-id 1
+  kafka-configs.sh --describe --entity-type topics|brokers|users --entity-name N
+  kafka-metadata-quorum.sh describe --status
+  kafka-log-dirs.sh --describe --topic-list T
+  curl connect:8083/connectors/<name>/status     the Connect worker (GET only)
+  curl registry:8081/subjects/<subject>/versions  the schema registry (GET only)
+  clear                                          clear the screen"""
 
 
 def _admin_props(s) -> str:
@@ -68,6 +84,8 @@ async def run_line(line: str, s, http: httpx.AsyncClient) -> dict:
         return {"ok": False, "output": f"Could not parse the command: {e}"}
     if not argv:
         return {"ok": False, "output": ""}
+    if argv[0] == "help":
+        return {"ok": True, "output": HELP}
     if any(t in ("|", ";", "&&", ">", "<", "`") for t in argv):
         return {"ok": False, "output": "Pipes and redirects are not available; run one command at a time."}
     tool = Path(argv[0]).name

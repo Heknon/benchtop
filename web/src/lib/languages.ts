@@ -102,6 +102,61 @@ const shellParser: StreamParser<{ s: boolean }> = {
   },
 };
 
+// Java (Kafka clients and Streams) and JSON (connector configs): small tokenizers too.
+const JAVA_KEYWORDS = new Set("abstract assert break case catch class continue default do else enum extends final finally for if implements import instanceof interface native new package private protected public return static super switch synchronized this throw throws transient try var void volatile while record yield sealed permits".split(" "));
+const JAVA_TYPES = new Set("boolean byte char double float int long short String Object Integer Long Double Boolean List Map Set Properties Duration".split(" "));
+
+const javaParser: StreamParser<{ blockComment: boolean; textBlock: boolean }> = {
+  name: "java",
+  startState: () => ({ blockComment: false, textBlock: false }),
+  token(stream, state) {
+    if (state.blockComment) {
+      if (stream.match(/.*?\*\//)) state.blockComment = false; else stream.skipToEnd();
+      return "comment";
+    }
+    if (state.textBlock) {
+      if (stream.match(/.*?"""/)) state.textBlock = false; else stream.skipToEnd();
+      return "string";
+    }
+    if (stream.eatSpace()) return null;
+    if (stream.match("//")) { stream.skipToEnd(); return "comment"; }
+    if (stream.match("/*")) { state.blockComment = true; return "comment"; }
+    if (stream.match('"""')) { state.textBlock = true; return "string"; }
+    if (stream.match(/^"(?:[^"\\]|\\.)*"?/) || stream.match(/^'(?:[^'\\]|\\.)*'?/)) return "string";
+    if (stream.match(/^@[\w.]+/)) return "meta";
+    if (stream.match(/^(?:0x[\da-f_]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)[lfd]?/i)) return "number";
+    const word = stream.match(/^[A-Za-z_$][\w$]*/) as RegExpMatchArray | null;
+    if (word) {
+      const w = word[0];
+      if (w === "true" || w === "false" || w === "null") return "atom";
+      if (JAVA_KEYWORDS.has(w)) return "keyword";
+      if (JAVA_TYPES.has(w) || /^[A-Z]/.test(w)) return "typeName";
+      if (stream.match(/^\s*\(/, false)) return "function";
+      return "variableName";
+    }
+    stream.next();
+    return "operator";
+  },
+  languageData: { commentTokens: { line: "//", block: { open: "/*", close: "*/" } } },
+};
+
+const jsonParser: StreamParser<unknown> = {
+  name: "json",
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.match(/^"(?:[^"\\]|\\.)*"?/)) return stream.match(/^\s*:/, false) ? "propertyName" : "string";
+    if (stream.match(/^-?\d+(\.\d+)?([eE][-+]?\d+)?/)) return "number";
+    if (stream.match(/^(true|false|null)\b/)) return "atom";
+    stream.next();
+    return "punctuation";
+  },
+};
+
+export const javaLanguage = StreamLanguage.define(javaParser);
+export const jsonLanguage = StreamLanguage.define(jsonParser);
+export const java = () => new LanguageSupport(javaLanguage);
+export const json = () => new LanguageSupport(jsonLanguage);
+
 export const hclLanguage = StreamLanguage.define(hclParser);
 export const shellLanguage = StreamLanguage.define(shellParser);
 export const hcl = () => new LanguageSupport(hclLanguage);
@@ -117,6 +172,8 @@ export function parserFor(lang: string): Parser | null {
     case "esql": return esqlLanguage.parser;
     case "hcl": case "terraform": case "tf": return hclLanguage.parser;
     case "bash": case "sh": case "shell": case "console": return shellLanguage.parser;
+    case "java": return javaLanguage.parser;
+    case "json": return jsonLanguage.parser;
     default: return null;
   }
 }

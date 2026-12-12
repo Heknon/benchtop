@@ -535,7 +535,8 @@ class KafkaEngine(Engine):
                 raise HTTPException(400, "This lesson has no console.")
             return lesson
 
-        @app.post("/api/lessons/{pack}/{slug}/console")
+        # Course-scoped: the S3 engine owns the generic /api/lessons/.../console path.
+        @app.post(f"/api/courses/{cid}/lessons/{{pack}}/{{slug}}/console")
         async def console(pack: str, slug: str, req: ConsoleRequest) -> dict:
             console_lesson(pack, slug)
             return await kconsole.run_line(req.line, s, self.http)

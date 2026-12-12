@@ -9,7 +9,7 @@ import { classHighlighter } from "@lezer/highlight";
 import { python } from "@codemirror/lang-python";
 import { yaml } from "@codemirror/lang-yaml";
 import { LanguageType, PromQLExtension } from "@prometheus-io/codemirror-promql";
-import { esqlLanguage, hcl, shell } from "../lib/languages";
+import { esqlLanguage, hcl, java, json, shell } from "../lib/languages";
 import { pythonCompletions, pythonIntelligence } from "../lib/pythonIntel";
 
 const theme = EditorView.theme({
@@ -49,7 +49,7 @@ const theme = EditorView.theme({
   ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "underline wavy var(--err)" },
 });
 
-export type EditorLanguage = "python" | "metricsql" | "promql" | "esql" | "logsql" | "yaml" | "hcl" | "shell" | "json" | "markdown" | "text";
+export type EditorLanguage = "python" | "metricsql" | "promql" | "esql" | "logsql" | "yaml" | "hcl" | "shell" | "json" | "java" | "markdown" | "text";
 
 interface Props {
   value: string;
@@ -75,6 +75,8 @@ function languageExtension(lang: EditorLanguage, promqlUrl?: string): Extension 
     case "esql": return esqlLanguage;
     case "hcl": return hcl();
     case "shell": return shell();
+    case "java": return java();
+    case "json": return json();
     case "metricsql":
     case "promql": {
       // MetricsQL is a superset of PromQL: keep PromQL highlighting and completion,
@@ -121,8 +123,8 @@ export default function Editor({ value, onChange, language, onRun, onSave, readO
       languageExtension(language, promqlUrl),
       // CodeMirror's default indent unit is 2 spaces; Python (PEP 8, and every
       // starter here) uses 4, so Enter and Tab must too. YAML keeps 2.
-      indentUnit.of(language === "python" ? "    " : "  "),
-      EditorState.tabSize.of(language === "python" ? 4 : 2),
+      indentUnit.of(language === "python" || language === "java" ? "    " : "  "),
+      EditorState.tabSize.of(language === "python" || language === "java" ? 4 : 2),
       theme,
       EditorView.updateListener.of((u) => { if (u.docChanged) handlers.current.onChange?.(u.state.doc.toString()); }),
       EditorState.readOnly.of(!!readOnly),

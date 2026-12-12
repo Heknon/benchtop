@@ -89,7 +89,7 @@ Lessons shape a run with these front-matter keys:
 | access as another principal | the checker produces or reads with that principal's credentials | 0 s | run-scoped users |
 | the scenario's Kafka state (offsets, lag, members, rebalances per topic and group) | the engine's exporter at `/api/kafka/metrics`, scraped by VictoriaMetrics every 5 s | 5 to 10 s | scenario topics and groups (anything not `run-*`) |
 | the scenario's services (events per service, provider latency, dashboard revenue and freshness, warehouse rows, trial measurements) | `orders:8090/metrics`, scraped every 5 s | 5 to 10 s | the shared scenario |
-| the console (read-only CLI for incidents) | `POST /api/lessons/{pack}/{slug}/console`: an allowlist of read-only `kafka-*` tools and `curl` GET to Connect and the registry | the tool's own runtime | the shared scenario |
+| the console (read-only CLI for incidents) | `POST /api/courses/kafka/lessons/{pack}/{slug}/console` (course-scoped; the S3 engine owns the generic path): an allowlist of read-only `kafka-*` tools and `curl` GET to Connect and the registry | the tool's own runtime | the shared scenario |
 
 ## Check types
 
