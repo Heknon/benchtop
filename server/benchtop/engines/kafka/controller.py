@@ -24,6 +24,7 @@ import json
 import logging
 import os
 import subprocess
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -163,10 +164,37 @@ def wait_in_cluster(broker: str, timeout: float = 120) -> bool:
     while time.time() < deadline:
         try:
             if want in a.list_topics(timeout=5).brokers:
-                return True
+                return heal_scram(conf, a, want)
         except Exception:
             pass
         time.sleep(2)
+    return False
+
+
+def heal_scram(conf: dict, admin, want: int) -> bool:
+    """A restarted broker has come back rejecting the admin's SCRAM login while the others
+    accepted it (seen twice in the lab: the metadata log held the current credential, a second restart did
+    not help). Log in on that broker alone; if it refuses, upsert the admin's credential
+    with the same password, which every broker applies as a fresh record."""
+    from confluent_kafka.admin import AdminClient, ScramCredentialInfo, ScramMechanism, UserScramCredentialUpsertion
+
+    brokers = conf["bootstrap.servers"].split(",")
+    if want - 1 >= len(brokers):
+        return True
+    one = conf | {"bootstrap.servers": brokers[want - 1]}
+    for attempt in range(2):
+        try:
+            AdminClient(one).list_topics(timeout=8)
+            return True
+        except Exception as e:
+            if attempt:
+                log.warning("kafka%s still refuses the admin after re-issuing the credential: %s", want, e)
+                return False
+        log.warning("kafka%s rejects the admin's SCRAM login after restart; re-issuing the credential", want)
+        info = ScramCredentialInfo(ScramMechanism.SCRAM_SHA_512, 8192)
+        for f in admin.alter_user_scram_credentials([UserScramCredentialUpsertion(conf["sasl.username"], info, conf["sasl.password"].encode())]).values():
+            f.result(timeout=15)
+        time.sleep(3)
     return False
 
 
@@ -195,6 +223,8 @@ def create_controller_app():
             faults[broker] = "killed"
         else:
             faults.pop(broker, None)
+            # check the admin login once it has rejoined (and repair it): see heal_scram
+            threading.Thread(target=wait_in_cluster, args=(broker,), daemon=True).start()
         return {"broker": broker, "status": st}
 
     @app.get("/_stats")
