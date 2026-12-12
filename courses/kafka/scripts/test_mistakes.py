@@ -3,7 +3,7 @@
 
 A lesson whose checks pass a realistic wrong program teaches nothing: the learner sees
 green and moves on. Each file in scripts/mistakes/ is a whole submission for one lesson,
-named `<pack>__<lesson>__<what>.<ext>` (ext: py, java, properties, json, yaml). Files
+named `<pack>__<lesson>__<what>.<ext>` (ext: py, java, sh, properties, json, yaml). Files
 listed in ALTERNATIVES are other correct ways to solve the lesson and must pass; every
 other file must fail at least one check. The first line of each file is a comment that
 says what the mistake is.
@@ -28,7 +28,7 @@ from pathlib import Path
 
 LAB = os.getenv("LAB_URL", "http://localhost:8000").rstrip("/")
 HERE = Path(__file__).parent / "mistakes"
-EXTS = {".py", ".java", ".properties", ".json", ".yaml"}
+EXTS = {".py", ".java", ".sh", ".properties", ".json", ".yaml"}
 OPENER = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
 # Valid alternatives: these must PASS.

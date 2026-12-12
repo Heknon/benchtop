@@ -86,9 +86,10 @@ still buffered. Headers are not supported in its batch mode: `produce()` raises
 
 The future resolves inside a delivery callback, and librdkafka runs callbacks only from
 `poll()` or `flush()`. AIOProducer calls `poll(0)` once, right after it hands a batch
-over: too early for that batch's own acks. Nothing else polls, so each request learns
-its fate only when the *next* batch goes out. A small task that keeps polling serves
-reports as soon as the broker answers; `await producer.poll(0.05)` waits on the thread
+over: too early for that batch's own acks. Otherwise a request learns its fate when the
+*next* batch goes out, or when AIOProducer's idle timer calls `flush(0)`, which it checks
+every 0.1 s or more. A small task that keeps polling serves reports as soon as the broker
+answers; `await producer.poll(0.05)` waits on the thread
 pool, not on the loop:
 
 ```python

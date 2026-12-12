@@ -1,3 +1,4 @@
 kafka-producing__compression__gzip.py  # gzip compresses about as well as zstd (about 180 KB here); meets the wire budget
 kafka-streams__joins-that-miss__global-ktable.java  # a GlobalKTable join needs no co-partitioning; valid fix
 kafka-eos__read-committed__default-isolation.py  # librdkafka's default isolation.level is read_committed (Java's is read_uncommitted); passes 3/3
+kafka-production__asyncio__no-poll-task.py  # AIOProducer's idle timer calls flush(0) every 0.1 s+, so reports still arrive; the poller only trims latency (10.8 -> 7.5 ms median)
