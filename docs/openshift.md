@@ -67,8 +67,9 @@ See [auth.md](auth.md).
   `quay.io/ceph/ceph` image, with every capability dropped and no privilege escalation.
   The lab has only been run as root inside the container; under the default
   `restricted-v2` SCC it gets an arbitrary UID instead, which is untested. If it fails
-  to start there, grant the pod's ServiceAccount `anyuid`. Its data is in a memory
-  `emptyDir` sized by `courses.s3.store.memstoreBytes` and is lost when the pod restarts;
+  to start there, grant the pod's ServiceAccount `anyuid`. Its data is held in
+  the OSD's memory, up to `courses.s3.store.memstoreBytes` (a full store needs about 1.8
+  times that in the pod's memory limit), and is lost when the pod restarts;
   runs and docshare recreate what they need. The gateway's admin keys are generated once
   into the `<release>-s3` Secret.
 - **Shared scenarios** (the shop, the order pipeline and docshare) are shared by everyone.

@@ -305,7 +305,9 @@ courses:
         tag: v19.2.3
         pullPolicy: IfNotPresent
       # -- OSD capacity in RAM (`MEMSTORE_BYTES`). Every run's objects and docshare's live here.
-      memstoreBytes: 4294967296
+      # The OSD process needs about 1.8 times this in RAM when the store is full: keep
+      # resources.limits.memory above that.
+      memstoreBytes: 3221225472
       # -- Seconds that stand for one lifecycle "day" (`rgw_lc_debug_interval`). The lessons assume 10.
       lifecycleDaySeconds: 10
       resources:

@@ -7,6 +7,7 @@
 #   CEPH_PY        python that has the rados module, for the ceph CLI (default python3)
 #   MEMSTORE_BYTES OSD capacity in RAM (default 2 GiB)
 #   LC_DEBUG_INTERVAL  seconds that stand for one lifecycle "day" (default 10)
+#   GC_MIN_WAIT    seconds before RGW frees deleted data (default 60)
 #   RGW_PORT       (default 7480)
 #   RGW_ADMIN_KEY / RGW_ADMIN_SECRET  keys of the lab's admin user (Admin Ops API)
 #   CEPH_FOREGROUND=1  stay in the foreground until the gateway exits (containers)
@@ -55,6 +56,11 @@ memstore device bytes = ${MEMSTORE_BYTES:-2147483648}
 [client.rgw]
 rgw frontends = beast port=$PORT
 rgw lc debug interval = ${LC_DEBUG_INTERVAL:-10}
+# Free deleted and overwritten data after a minute, not the default two hours:
+# in RAM, two hours of lessons and docshare traffic fill the OSD.
+rgw gc obj min wait = ${GC_MIN_WAIT:-60}
+rgw gc processor period = 60
+rgw gc processor max time = 60
 rgw crypt require ssl = false
 rgw crypt s3 kms backend = testing
 rgw crypt s3 kms encryption keys = lab-key=YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY=

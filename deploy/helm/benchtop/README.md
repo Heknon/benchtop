@@ -84,7 +84,7 @@ postgres:
 | `courses.rabbitmq.enabled` | `true` | Turns on rmq1–3, the pipeline and the controller. |
 | `courses.rabbitmq.maxSandboxes` | `6` | Maximum number of learner sandbox pods at once. |
 | `courses.s3.enabled` | `true` | Turns on s3store, docshare and the request tap on the api's port 7481. |
-| `courses.s3.store.memstoreBytes` | `4294967296` | Object store capacity, held in RAM. Keep the pod's memory limit above it. |
+| `courses.s3.store.memstoreBytes` | `3221225472` | Object store capacity, held in RAM. A full store needs about 1.8 times this in the pod's memory limit (6 Gi by default). |
 | `courses.s3.adminAccessKey` / `adminSecretKey` | `""` | Keys of the gateway's admin user. If empty, they are generated once and kept in a Secret. |
 | `rabbitmq.image` | `docker.io/library/rabbitmq:3.13-management` | The image for the rmq nodes. |
 | `rabbitmq.imagePrefix` | `""` | Registry prefix for the images the controller starts (sandbox and perf-test). It must end in `/`. If empty, it falls back to `global.imageRegistry`. |
