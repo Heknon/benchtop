@@ -25,6 +25,7 @@ One image runs every role, chosen by its first argument:
 | `api` (default) | 8000 | the site: React UI, API, sign-in, catalog, paths, every course engine, the OTLP tap (`/tap/`) and the RabbitMQ ledger (`/ledger/`) |
 | `runner` | 8001 | runs learner code with CPU, memory and time limits; holds no credentials |
 | `controller` | 8002 | operates the RabbitMQ nodes: stop, kill, pause, partition, rabbitmqctl, PerfTest, sandbox clusters |
+| `terraform-runner` | 8003 | runs learners' terraform and oc commands in their workspace directories, with that workspace's kubeconfig only |
 | `validate` | | checks every course and exits 1 on errors (run during the image build) |
 
 The scenario services (the shop and the order pipeline) run from the same image too:
@@ -43,6 +44,11 @@ The scenario services (the shop and the order pipeline) run from the same image 
   - `rabbitmq`: gives each run and workspace its own vhost, records what the broker
     saw (the ledger plus management API snapshots), runs console commands through the
     controller, and creates sandbox clusters.
+  - `terraform`: gives each learner a workspace (files plus OpenShift projects
+    `<ws>-*` and a ServiceAccount), runs setup, run, command and check as jobs that
+    stream over SSE, and grades what Terraform planned, what it recorded in state and
+    what the cluster holds. It runs the kestrel incident platform and its read-only
+    investigation console. Its routes live under `/api/courses/terraform/`.
   - `static`: reading, quizzes, queries and verifications only. Planned courses use
     no engine.
 

@@ -182,6 +182,24 @@ victoriametrics,jaeger,victorialogs,elastic
 {{- if .Values.courses.rabbitmq.enabled }}true{{ end }}
 {{- end }}
 
+{{/* "true" when the Terraform course is on. */}}
+{{- define "benchtop.tfOn" -}}
+{{- if .Values.courses.terraform.enabled }}true{{ end }}
+{{- end }}
+
+{{/* The Terraform course's apps domain: the value, else the cluster's ingress config. */}}
+{{- define "benchtop.tfAppsDomain" -}}
+{{- $d := .Values.courses.terraform.appsDomain }}
+{{- if not $d }}
+{{- $ing := lookup "config.openshift.io/v1" "Ingress" "" "cluster" }}
+{{- if $ing }}{{ $d = $ing.spec.domain }}{{ end }}
+{{- end }}
+{{- if and (not $d) (.Capabilities.APIVersions.Has "config.openshift.io/v1") }}
+{{- fail "courses.terraform.appsDomain: set it to the cluster's apps domain (oc get ingresses.config cluster -o jsonpath='{.spec.domain}')" }}
+{{- end }}
+{{- default "apps.example.invalid" $d }}
+{{- end }}
+
 {{/* Comma list of backend ids some enabled course uses: those are deployed or pointed at. */}}
 {{- define "benchtop.enabledBackends" -}}
 {{- $want := list }}
@@ -517,11 +535,12 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 {{- $c := .Values.courses }}
 {{- if $c.enabled }}
 {{- join "," $c.enabled }}
-{{- else if and $c.observability.enabled $c.rabbitmq.enabled }}
+{{- else if and $c.observability.enabled $c.rabbitmq.enabled $c.terraform.enabled }}
 {{- else }}
 {{- $out := list }}
 {{- if $c.observability.enabled }}{{ $out = append $out "observability" }}{{ end }}
 {{- if $c.rabbitmq.enabled }}{{ $out = append $out "rabbitmq" }}{{ end }}
+{{- if $c.terraform.enabled }}{{ $out = append $out "terraform" }}{{ end }}
 {{- join "," (concat $out ($c.planned | default list)) }}
 {{- end }}
 {{- end }}

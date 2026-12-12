@@ -2,13 +2,14 @@
 
 Hands-on courses on real infrastructure, on one site. Every exercise runs against
 the real system (a real OpenTelemetry Collector and backends, a real three-node
-RabbitMQ cluster) and is graded on what that system actually did.
+RabbitMQ cluster, real Terraform against a real OpenShift cluster) and is graded on
+what that system actually did.
 
 | Course | Status | Lessons | Hours | Recommended paths |
 |---|---|---|---|---|
 | OpenTelemetry & Observability | live | 80 | 11.5 | instrumenting a service, SRE on call, platform/Collector, Elastic teams, incident fast track, full course |
 | RabbitMQ | live | 84 | 13.5 | app developer (new), app developer (experienced), cluster operator, incident fast track, full course |
-| Terraform on OpenShift | planned | – | – | outline published |
+| Terraform on OpenShift | live | 40 | 7.5 | new to Terraform, developer deploying to OpenShift, platform engineer, incident fast track, full course |
 | Kubernetes & OpenShift, S3, Redis | planned | – | – | outline published |
 
 Each course offers **recommended paths** for different roles. A path lists its
@@ -25,6 +26,11 @@ follow a path, and the course outline, Next/Previous and their progress then fol
 ./benchtop use jaeger    # optional: more OpenTelemetry backends (victorialogs, elastic)
 ./benchtop validate      # check every course's content and paths.yaml
 ```
+
+The Terraform course runs a single-node OpenShift (MicroShift) in a privileged
+container; `./benchtop up` starts it first and prepares it (a few minutes the first
+time). Where privileged containers aren't allowed, set `BENCHTOP_TERRAFORM_CLUSTER=off`
+in `.env`: the course still loads, without a cluster for its exercises.
 
 **OpenShift, for a team**: `helm install benchtop deploy/helm/benchtop`. See
 [docs/openshift.md](docs/openshift.md) and the chart's README.
@@ -43,7 +49,7 @@ courses/<id>/          one folder per course
   scenarios/<id>/      the shared system lessons break (plugin.yaml, app.py)
   deploy/              config the course's infrastructure needs
   docs/                the course's design artifacts (concept map, outline, ...)
-server/benchtop/       the API, auth, catalog and course engines (otel, rabbitmq, static)
+server/benchtop/       the API, auth, catalog and course engines (otel, rabbitmq, terraform, static)
 web/                   the React site
 deploy/helm/benchtop   the Helm chart (OpenShift)
 skills/                the interactive-course-builder skill that builds new courses

@@ -31,6 +31,10 @@ backendRoutes:
     grafana: grafana-benchtop.apps.example.com
     jaeger: jaeger-benchtop.apps.example.com
 courses:
+  terraform:
+    appsDomain: apps.example.com
+    images:
+      mirrorSet: true
   rabbitmq:
     publicManagementUrl: https://rmq-benchtop.apps.example.com
 rabbitmq:

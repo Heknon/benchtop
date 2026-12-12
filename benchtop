@@ -37,12 +37,37 @@ use() {
   echo "Run ./benchtop up to apply."
 }
 
+# The Terraform course's MicroShift needs a privileged container. Set
+# BENCHTOP_TERRAFORM_CLUSTER=off (in .env or the environment) where that isn't
+# allowed: the course still loads, but its exercises have no cluster to run on.
+tf_cluster() { local v=${BENCHTOP_TERRAFORM_CLUSTER:-$(grep -E '^BENCHTOP_TERRAFORM_CLUSTER=' .env 2>/dev/null | cut -d= -f2)}; [ "${v:-on}" != off ]; }
+prepare_cluster() {
+  bold "Waiting for MicroShift (the first start takes a few minutes)"
+  local cid; cid=$(compose ps -q microshift)
+  timeout 900 bash -c "until [ \"\$($engine exec $cid systemctl is-active microshift 2>/dev/null)\" = active ]; do sleep 5; done"
+  local env=()
+  if [ -n "${LAB_EXTRA_CA:-}" ]; then
+    "$engine" cp "$LAB_EXTRA_CA" "$cid:/root/lab-extra-ca.crt"
+    env=(-e LAB_EXTRA_CA=/root/lab-extra-ca.crt)
+  fi
+  "$engine" exec "${env[@]}" "$cid" bash /lab/prepare.sh
+}
+
 open_url() { command -v xdg-open >/dev/null && xdg-open "$1" >/dev/null 2>&1 || command -v open >/dev/null && open "$1" || echo "$1"; }
 
 case "${1:-help}" in
   up)
     shift
-    compose up -d --build --remove-orphans "$@"
+    if [ $# -eq 0 ] && tf_cluster; then
+      compose build
+      compose up -d microshift
+      prepare_cluster
+      compose up -d --no-build --remove-orphans
+    elif [ $# -eq 0 ]; then
+      compose up -d --build --remove-orphans --scale microshift=0
+    else
+      compose up -d --build --remove-orphans "$@"
+    fi
     bold "Benchtop is starting: http://localhost:${BENCHTOP_PORT:-8000}"
     echo "OpenTelemetry backends: $(current | xargs || true)   ·   ./benchtop status to check health"
     ;;
@@ -57,6 +82,7 @@ case "${1:-help}" in
   validate) shift; PYTHONPATH=server python3 -m benchtop validate courses "$@" ;;
   status) compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' ;;
   logs) shift; compose logs -f --tail=100 "$@" ;;
+  oc) shift; compose exec -e KUBECONFIG=/etc/benchtop/terraform/admin.kubeconfig benchtop oc "$@" ;;
   open) open_url "http://localhost:${BENCHTOP_PORT:-8000}" ;;
   *)
     cat <<USAGE
@@ -64,6 +90,7 @@ Benchtop: hands-on courses on real infrastructure.
 
   ./benchtop up              build and start everything
   ./benchtop down            stop (keeps data)
+  ./benchtop oc <args>       oc against the Terraform course's cluster, as admin
   ./benchtop reset           stop and delete all data
   ./benchtop use <ids...>    choose the OpenTelemetry backends (victoriametrics is always on)
   ./benchtop backends        list them

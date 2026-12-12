@@ -253,8 +253,9 @@ class Cluster:
             # The API certificate names localhost, microshift and api.lab; a different
             # host (a docker bridge address) still verifies against the CA by name.
             host = self.settings.api_server.split("://", 1)[-1].split(":", 1)[0]
-            if host not in ("localhost", "microshift", "api.lab") and not host.endswith(".lab"):
-                cluster["tls-server-name"] = "microshift"
+            name = getattr(self.settings, "tls_server_name", "microshift")
+            if name and host not in ("localhost", name, "api.lab") and not host.endswith(".lab"):
+                cluster["tls-server-name"] = name
         else:
             raise ClusterError("no certificate authority in the admin kubeconfig; workspace kubeconfigs need one")
         return json.dumps({

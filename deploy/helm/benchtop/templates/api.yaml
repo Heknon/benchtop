@@ -75,6 +75,30 @@ spec:
               value: {{ .Values.image.coursesDir | quote }}
             - name: BENCHTOP_COURSES
               value: {{ include "benchtop.coursesList" . | quote }}
+            {{- if include "benchtop.tfOn" . }}
+            {{- $t := .Values.courses.terraform }}
+            # Terraform course
+            - name: BENCHTOP_TERRAFORM_RUNNER_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "terraform-runner" "port" $t.runner.service.port) | quote }}
+            - name: BENCHTOP_TERRAFORM_WORKSPACES
+              value: /workspaces
+            - name: BENCHTOP_TERRAFORM_ADMIN_KUBECONFIG
+              value: /etc/benchtop/terraform/admin.kubeconfig
+            - name: BENCHTOP_TERRAFORM_API_SERVER
+              value: {{ $t.apiServer | quote }}
+            - name: BENCHTOP_TERRAFORM_TLS_SERVER_NAME
+              value: {{ $t.tlsServerName | quote }}
+            - name: BENCHTOP_TERRAFORM_ROUTER_URL
+              value: {{ $t.routerUrl | quote }}
+            - name: BENCHTOP_TERRAFORM_APPS_DOMAIN
+              value: {{ include "benchtop.tfAppsDomain" . | quote }}
+            - name: BENCHTOP_TERRAFORM_SCENARIO
+              value: {{ $t.scenario | toString | quote }}
+            {{- with $t.packs }}
+            - name: BENCHTOP_TERRAFORM_PACKS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- end }}
             - name: BENCHTOP_RUNNER_URL
               value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "runner" "port" .Values.runner.service.port) | quote }}
             - name: BENCHTOP_RUNS_ENABLED
@@ -306,6 +330,15 @@ spec:
               mountPath: /etc/benchtop/ldap-ca
               readOnly: true
             {{- end }}
+            {{- if include "benchtop.tfOn" . }}
+            - name: tf-workspaces
+              mountPath: /workspaces
+            - name: tf-scenario
+              mountPath: /var/lib/benchtop/terraform-scenario
+            - name: tf-admin
+              mountPath: /etc/benchtop/terraform
+              readOnly: true
+            {{- end }}
             {{- with $a.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -313,6 +346,24 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        {{- if include "benchtop.tfOn" . }}
+        {{- $admin := printf "%s-terraform-admin" (include "benchtop.fullname" .) }}
+        - name: tf-workspaces
+          persistentVolumeClaim:
+            claimName: {{ include "benchtop.fullname" . }}-terraform-workspaces
+        # The incident platform's repository checkout, rebuilt at start.
+        - name: tf-scenario
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: tf-admin
+          projected:
+            sources:
+              - secret:
+                  name: {{ $admin }}-token
+                  items: [{key: token, path: token}, {key: ca.crt, path: ca.crt}]
+              - configMap:
+                  name: {{ $admin }}-kubeconfig
+        {{- end }}
         {{- if $otel }}
         - name: collector-config
           configMap:

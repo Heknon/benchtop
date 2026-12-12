@@ -98,7 +98,7 @@ courses:
   enabled: []
   # -- Planned (outline-only) courses in the image. Only used to build `BENCHTOP_COURSES`
   # when `enabled` is empty and a live course is switched off.
-  planned: [terraform, kubernetes, s3, redis]
+  planned: [kubernetes, s3, redis]
 
   observability:
     # -- Serve the OpenTelemetry & Observability course and deploy its lab (Collector, Signal Shop, backends).
@@ -195,6 +195,83 @@ courses:
       extraEnv: []
       # -- Annotations for the pipeline pods.
       podAnnotations: {}
+      # -- Node selector.
+      nodeSelector: {}
+      # -- Tolerations.
+      tolerations: []
+      # -- Affinity rules.
+      affinity: {}
+
+  terraform:
+    # -- Serve the Terraform on OpenShift course. Learners run Terraform against the
+    # cluster Benchtop runs on, each in their own workspace: projects named `<ws>-*`
+    # and a ServiceAccount that can act only there. Installing it needs cluster-admin
+    # (it creates ClusterRoles and a ValidatingAdmissionPolicy); see docs/openshift.md.
+    enabled: true
+    # -- Lesson packs to load (`BENCHTOP_TERRAFORM_PACKS`). Empty loads every pack.
+    packs: []
+    # -- The cluster's apps domain, as in `oc get ingresses.config cluster -o jsonpath='{.spec.domain}'`.
+    # Route hosts in lessons are `<route>-<namespace>.<appsDomain>`. Required.
+    appsDomain: ""
+    # -- Where the grader sends requests for Route hosts: the default router's internal Service.
+    routerUrl: http://router-internal-default.openshift-ingress.svc
+    # -- The API server URL written into workspace kubeconfigs (reached from terraform-runner).
+    apiServer: https://kubernetes.default.svc
+    # -- TLS server name to verify the API certificate against, when `apiServer` names a host
+    # the certificate doesn't. Empty keeps the host.
+    tlsServerName: ""
+    # -- The ClusterRole bound to the engine's admin ServiceAccount. It bootstraps the
+    # course (ClusterRoles, the admission policy, workspace ServiceAccounts), creates and
+    # deletes workspace projects and applies the incident platform. Learners never get it:
+    # their kubeconfigs hold their workspace ServiceAccount's token.
+    clusterRole: cluster-admin
+    # -- Run the kestrel incident platform the incident lessons investigate
+    # (`BENCHTOP_TERRAFORM_SCENARIO`). It lives in projects `kestrel-*`.
+    scenario: true
+    # Learners' workspaces, shared by the API and terraform-runner.
+    workspaces:
+      # -- Storage class for the workspaces volume. It must support ReadWriteMany if the
+      # API and terraform-runner can land on different nodes. Empty uses the default class.
+      storageClass: ""
+      # -- Access mode.
+      accessMode: ReadWriteMany
+      # -- Size. A workspace with providers initialised is about 100 MB.
+      size: 20Gi
+    # The images lessons deploy (`localhost/kestrel/web:1.0`, `1.1`, `2.0`): UBI httpd with
+    # a page naming the version. MicroShift tags them locally; on OpenShift they are built
+    # into an ImageStream and lessons' pulls are redirected to it.
+    images:
+      # -- Build the images with a BuildConfig into ImageStream `kestrel-web` in this namespace.
+      build: true
+      # -- Base image for the build.
+      base: registry.access.redhat.com/ubi9/httpd-24:latest
+      # -- Create an ImageTagMirrorSet sending pulls of `localhost/kestrel/web` to the
+      # ImageStream. Cluster-wide, and the Machine Config Operator rolls it out to every
+      # node (draining them one by one): leave off on shared clusters and mirror by hand.
+      mirrorSet: false
+    # terraform-runner: runs learners' terraform and oc commands in their workspaces.
+    runner:
+      # -- Replicas. Workspaces are on a shared volume, so more than one works with RWX storage.
+      replicaCount: 1
+      # -- Longest run allowed, in seconds (`BENCHTOP_TERRAFORM_RUN_TIMEOUT_MAX`).
+      maxTimeout: 600
+      # -- Commands run at once per replica (`BENCHTOP_TERRAFORM_RUNNER_CONCURRENCY`).
+      concurrency: 6
+      service:
+        # -- Service port.
+        port: 8003
+      # -- Resources. `terraform init` and plans with the kubernetes provider are memory-hungry.
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "2"
+          memory: 2Gi
+      # -- Size limit of the /tmp emptyDir.
+      tmpSizeLimit: 1Gi
+      # -- Extra environment variables (list of EnvVar objects).
+      extraEnv: []
       # -- Node selector.
       nodeSelector: {}
       # -- Tolerations.

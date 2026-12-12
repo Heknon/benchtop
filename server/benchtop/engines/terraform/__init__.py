@@ -61,6 +61,9 @@ class TerraformSettings:
     admin_kubeconfig: str = field(default_factory=lambda: env("BENCHTOP_TERRAFORM_ADMIN_KUBECONFIG", "/etc/benchtop/terraform/admin.kubeconfig"))
     api_server: str = field(default_factory=lambda: env("BENCHTOP_TERRAFORM_API_SERVER", "https://microshift:6443"))
     router_url: str = field(default_factory=lambda: env("BENCHTOP_TERRAFORM_ROUTER_URL", "http://microshift"))
+    # The name to verify the API certificate against when api_server names a host the
+    # certificate doesn't (MicroShift reached by a bridge address). Empty: don't override.
+    tls_server_name: str = field(default_factory=lambda: env("BENCHTOP_TERRAFORM_TLS_SERVER_NAME", "microshift"))
     apps_domain: str = field(default_factory=lambda: env("BENCHTOP_TERRAFORM_APPS_DOMAIN", "apps.lab"))
     # Workspace id when nobody signs in (open mode).
     default_ws: str = field(default_factory=lambda: env("BENCHTOP_TERRAFORM_DEFAULT_WS", "lab1"))
@@ -132,7 +135,10 @@ class TerraformEngine(Engine):
 
             self.scenario = Scenario(_LabView(self), kestrel)
             self._drills = Drills(self.scenario.apply, self.scenario.load, self.scenario.reset, self.scenario.query)
-            await self.scenario.start()
+            try:
+                await self.scenario.start()
+            except Exception as e:  # no cluster yet: lessons still load, incidents report it
+                log.error("kestrel scenario failed to start: %s", e)
 
     # ------------------------------------------------------------ helpers
     def lesson(self, lesson_id: str):

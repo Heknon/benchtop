@@ -1,4 +1,5 @@
 # Plain Kubernetes: fixed UIDs, an Ingress instead of Routes, Elastic bundled.
+# The Terraform course teaches OpenShift (Routes, SCCs, projects), so it is off.
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001
@@ -23,6 +24,8 @@ backendRoutes:
 courses:
   observability:
     backends: [victoriametrics, jaeger, victorialogs, elastic]
+  terraform:
+    enabled: false
 ingress:
   enabled: true
   className: nginx

@@ -7,6 +7,8 @@ courses:
       enabled: false
   rabbitmq:
     enabled: false
+  terraform:
+    enabled: false
 api:
   auth:
     mode: open

@@ -10,6 +10,8 @@
 #   postgres     user state (sign-in and progress)
 #   OpenTelemetry course: the Collector and the Signal Shop (5 services)
 #   RabbitMQ course: a three-node RabbitMQ 3.13 cluster and the order pipeline (5 services)
+#   Terraform course: a single-node OpenShift (MicroShift, OKD) and terraform-runner,
+#     which runs learners' terraform and oc commands in their workspaces
 #   shared: VictoriaMetrics and Grafana
 #
 # On OpenShift use the Helm chart in deploy/helm/benchtop instead.
@@ -116,6 +118,12 @@ services:
       BENCHTOP_RABBITMQ_RUNNER_AMQP_HOST: rmq1
       BENCHTOP_RABBITMQ_LEDGER_BASE: http://benchtop:8000
       BENCHTOP_RABBITMQ_PUBLIC_MGMT_URL: http://localhost:15672
+      # Terraform course: MicroShift's admin kubeconfig is written by ./benchtop up
+      BENCHTOP_TERRAFORM_RUNNER_URL: http://terraform-runner:8003
+      BENCHTOP_TERRAFORM_ADMIN_KUBECONFIG: /etc/benchtop/terraform/admin.kubeconfig
+      BENCHTOP_TERRAFORM_API_SERVER: https://microshift:6443
+      BENCHTOP_TERRAFORM_ROUTER_URL: http://microshift
+      BENCHTOP_TERRAFORM_APPS_DOMAIN: apps.lab
       # shared
       VICTORIAMETRICS_URL: http://victoriametrics:8428
       GRAFANA_URL: http://grafana:3000
@@ -123,6 +131,10 @@ services:
     volumes:
       # Mounted so lesson and course edits show up without a rebuild.
       - ./courses:/app/courses:ro
+      - tf-workspaces:/workspaces
+      - tf-cluster-config:/etc/benchtop/terraform:ro
+      # The kestrel incident platform's repository; it applies as admin, so it is not in a workspace.
+      - tf-scenario:/var/lib/benchtop/terraform-scenario
     depends_on:
       postgres: {condition: service_healthy}
       rmq1: {condition: service_healthy}
@@ -146,6 +158,48 @@ services:
     pids_limit: 256
     mem_limit: 1g
     cpus: 1.5
+    restart: unless-stopped
+
+  # Learners' terraform and oc commands for the Terraform course. Like runner,
+  # but with the shared workspaces volume. It holds no cluster credentials of
+  # its own: each workspace's kubeconfig is for that workspace's ServiceAccount.
+  terraform-runner:
+    <<: *image
+    command: ["terraform-runner"]
+    environment:
+      BENCHTOP_PORT: "8003"
+      BENCHTOP_TERRAFORM_WORKSPACES: /workspaces
+    volumes:
+      - tf-workspaces:/workspaces
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2
+    restart: unless-stopped
+
+  # The Terraform course's cluster. MicroShift runs systemd, CRI-O and its own
+  # containers, so it needs a privileged container; ./benchtop up runs
+  # courses/terraform/deploy/microshift/prepare.sh in it.
+  microshift:
+    image: ${MICROSHIFT_IMAGE:-ghcr.io/microshift-io/microshift:4.20.0_g153ff0ca9_4.20.0_okd_scos.16-amd64}
+    hostname: microshift
+    privileged: true
+    cgroup: host
+    tmpfs: [/run, /tmp]
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+      - ./courses/terraform/deploy/microshift:/lab:ro
+      - ./courses/terraform/deploy/microshift/etc/microshift/config.d/10-cgroupfs.yaml:/etc/microshift/config.d/10-cgroupfs.yaml:ro
+      - ./courses/terraform/deploy/microshift/etc/microshift/config.d/20-lab.yaml:/etc/microshift/config.d/20-lab.yaml:ro
+      - ./courses/terraform/deploy/microshift/etc/crio/crio.conf.d/99-cgroupfs.conf:/etc/crio/crio.conf.d/99-cgroupfs.conf:ro
+      - microshift-data:/var/lib/microshift
+      - microshift-containers:/var/lib/containers
+      - microshift-volumes:/var/lib/tf-lab
+      - tf-cluster-config:/lab-out
+    ports: ["127.0.0.1:6443:6443"]
     restart: unless-stopped
 
   # The only service with the Docker socket: it stops, kills and partitions
@@ -298,3 +352,9 @@ volumes:
   rmq2-data:
   rmq3-data:
   vm-data:
+  tf-workspaces:
+  tf-scenario:
+  tf-cluster-config:
+  microshift-data:
+  microshift-containers:
+  microshift-volumes:
