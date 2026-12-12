@@ -1,4 +1,5 @@
 import json
+import time
 
 from confluent_kafka import Consumer
 
@@ -9,20 +10,21 @@ TOPIC = kafkalab.topic("orders")
 consumer = Consumer(kafkalab.client_config(
     group_id=kafkalab.group("billing"),
     auto_offset_reset="earliest",
+    session_timeout_ms=6000,    # a killed member leaves the group after 6 s
     enable_auto_commit=False,
 ))
 consumer.subscribe([TOPIC])
 
-idle, since_commit = 0, 0
+since_commit = 0
+started, last = time.time(), None
 try:
-    while idle < 10:
+    while time.time() - (last or started) < (5 if last else 40):
         msg = consumer.poll(0.5)
         if msg is None:
-            idle += 1
             continue
         if msg.error():
             raise RuntimeError(msg.error())
-        idle = 0
+        last = time.time()
         order = json.loads(msg.value())
         kafkalab.work(15)
         kafkalab.sink({"order_id": order["order_id"], "total": order["total"]})
@@ -32,6 +34,7 @@ try:
         if since_commit >= 50:
             consumer.commit(asynchronous=False)
             since_commit = 0
-    consumer.commit(asynchronous=False)
+    if since_commit:
+        consumer.commit(asynchronous=False)
 finally:
     consumer.close()

@@ -301,9 +301,9 @@ class KafkaEngine(Engine):
 
     async def side_effects(self, run: Run, lesson: Lesson) -> None:
         """What the lab does while the program runs: produce more records, join a group
-        as an extra member (a rebalance), add partitions, change a topic's config (an
-        outage for this run only: ``min.insync.replicas`` above the replica count makes
-        every acks=all write fail with the retriable NOT_ENOUGH_REPLICAS until reverted)."""
+        as an extra member (a rebalance), add partitions, change a topic's config. (Kafka
+        4.3 caps ``min.insync.replicas`` at the replica count, so raising it above that does
+        not make acks=all writes fail; a ``quota`` step is the per-run slow broker.)"""
         spec = lesson.meta.get("kafka") or {}
         steps = sorted(spec.get("during", []), key=lambda s: float(s.get("at_s", 0)))
         t0 = time.monotonic()

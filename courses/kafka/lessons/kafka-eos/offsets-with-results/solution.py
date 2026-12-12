@@ -1,4 +1,5 @@
 import json
+import time
 
 from confluent_kafka import OFFSET_BEGINNING, Consumer
 
@@ -9,32 +10,32 @@ TOPIC = kafkalab.topic("orders")
 
 def on_assign(consumer, partitions):
     # The sink is the source of truth: resume each partition after the last offset stored there.
-    last = {}
+    done = {}
     for row in kafkalab.sink_rows():
         if row["topic"] == TOPIC:
-            last[row["partition"]] = max(last.get(row["partition"], -1), row["offset"])
+            done[row["partition"]] = max(done.get(row["partition"], -1), row["offset"])
     for tp in partitions:
-        tp.offset = last[tp.partition] + 1 if tp.partition in last else OFFSET_BEGINNING
+        tp.offset = done[tp.partition] + 1 if tp.partition in done else OFFSET_BEGINNING
         print(f"partition {tp.partition}: starting at {'the beginning' if tp.offset < 0 else tp.offset}")
     consumer.assign(partitions)
 
 
 consumer = Consumer(kafkalab.client_config(
     group_id=kafkalab.group("billing"),
+    session_timeout_ms=6000,       # a killed member leaves the group after 6 s
     enable_auto_commit=False,      # the group's committed offsets are not used at all
 ))
 consumer.subscribe([TOPIC], on_assign=on_assign)
 
-idle = 0
+started, last = time.time(), None
 try:
-    while idle < 10:
+    while time.time() - (last or started) < (5 if last else 40):
         msg = consumer.poll(0.5)
         if msg is None:
-            idle += 1
             continue
         if msg.error():
             raise RuntimeError(msg.error())
-        idle = 0
+        last = time.time()
         order = json.loads(msg.value())
         kafkalab.work(15)
         # One write holds the result and the position it came from: they succeed or fail together.

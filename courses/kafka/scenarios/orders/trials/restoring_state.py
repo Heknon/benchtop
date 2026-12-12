@@ -2,15 +2,21 @@
 after the instance that owned a stateful task leaves, without and with a standby replica.
 
 The trial writes `records` records with distinct keys to a one-partition topic, then runs
-`java/RestoreTrial.java` twice on fresh application ids: first with
-`num.standby.replicas = 0`, then with 1. Each run starts instance A, lets it count every
-record into a store (so the store's changelog holds `records` entries), starts instance B,
-waits for B's standby to catch up when there is one, closes A with a leave-group, and
-measures the time until B writes its first output. Published: `seconds_to_first_output`
-(the steady-state metric; it holds the latest run's value), `first_output_s_no_standby`,
-`first_output_s_standby`, `restored_no_standby` and `restored_standby` (records B read
-from the changelog before taking over), and `records`. The second run starts
-`phase2_at_s` after the trial starts, so each value holds for a predictable window.
+`java/RestoreTrial.java` twice on fresh application ids. Instance A counts every record
+into a store, so the store's changelog holds `records` entries (about 24 MB for 1M).
+Run one, `num.standby.replicas = 0`: A leaves the group and instance B starts as its
+replacement with an empty state directory, so B restores the whole changelog. Run two,
+`num.standby.replicas = 1`: B runs next to A with a standby copy, then A leaves. The
+trial puts a consumer byte-rate quota (`restore_bytes_per_s`) on B's restore consumer
+client id for the run and removes it afterwards; it stands in for the restore bandwidth
+of a production store of many GB.
+
+Published: `seconds_to_first_output` (the steady-state metric; it holds the latest run's
+value), `first_output_s_no_standby`, `first_output_s_standby`, `restored_no_standby` and
+`restored_standby` (changelog records B read before taking over), `records` and
+`restore_bytes_per_s`. The second run starts `phase2_at_s` after the trial starts.
+Measured here (1M records, 2 MB/s, phase2_at_s 90): 13.98 s and 13.75 s without a
+standby, published at T+49-50 s; 3.79 s and 3.84 s with one, published at T+144-156 s.
 """
 
 from __future__ import annotations
@@ -92,7 +98,7 @@ def _drop_internal(t: Trial, app_id: str) -> None:
 
 
 @trial("restoring-state")
-def restoring_state(t: Trial, records: int = 1_000_000, restore_bytes_per_s: int = 2_000_000, phase2_at_s: float = 100) -> None:
+def restoring_state(t: Trial, records: int = 1_000_000, restore_bytes_per_s: int = 2_000_000, phase2_at_s: float = 90) -> None:
     start = time.monotonic()
     src = t.topic("in", 1)
     outs = {phase: t.topic(f"out-{phase}", 1) for phase in ("no_standby", "standby")}

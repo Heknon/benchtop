@@ -314,6 +314,8 @@ async def compare(c: dict, run, ctx: dict) -> dict:
         other = f"`{run.short(b_name)}`"
     missing = list((left - right).elements())
     extra = list((right - left).elements())
+    if not left and not c.get("allow_empty"):  # two empty sides match, and prove nothing
+        return result(c, FAIL, (c.get("fail") or f"`{run.short(a_name)}` holds no records to compare.") + hint(c))
     if missing:
         return result(c, FAIL, (c.get("fail") or f"{len(missing)} of {sum(left.values())} from `{run.short(a_name)}` are missing from {other}, for example {_fmt(missing, 3)}.") + hint(c))
     if extra and not c.get("allow_extra"):

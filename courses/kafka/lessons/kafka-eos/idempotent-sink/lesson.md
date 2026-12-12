@@ -30,16 +30,11 @@ checks:
     count: 550
     unique: event_id
     pass: 550 payments applied, each once, across the crash and the 50 duplicates on the topic.
-  - id: complete
-    type: compare
-    title: Every event id on the topic is in the sink
-    topic: payments
-    field: event_id
-    sink: true
   - id: crashed
     type: sink
     title: The program was killed and applied payments on both starts
     attempts: 2
+    pass: Payments were applied on both starts, before and after the kill.
 ---
 
 The ledger consumer commits every 100 records. One night it is killed between

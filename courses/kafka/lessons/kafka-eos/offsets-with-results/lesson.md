@@ -74,11 +74,11 @@ committed offsets and decides where to start itself:
 
 ```python
 def on_assign(consumer, partitions):
-    last = {}
+    done = {}
     for row in kafkalab.sink_rows():
-        last[row["partition"]] = max(last.get(row["partition"], -1), row["offset"])
+        done[row["partition"]] = max(done.get(row["partition"], -1), row["offset"])
     for tp in partitions:
-        tp.offset = last[tp.partition] + 1 if tp.partition in last else OFFSET_BEGINNING
+        tp.offset = done[tp.partition] + 1 if tp.partition in done else OFFSET_BEGINNING
     consumer.assign(partitions)
 
 consumer.subscribe([TOPIC], on_assign=on_assign)
