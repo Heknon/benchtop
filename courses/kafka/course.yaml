@@ -15,6 +15,7 @@ scenarios: [orders]
 scenario:
   default_rps: 4
   max_rps: 20
+  reset_loadgen: true    # checkout is the load generator and a fault target (bulk import, bad schema record)
 order: 25
 icon: workflow
 color: "#231f20"
