@@ -60,62 +60,70 @@ hints:
 - "`complete_multipart_upload(..., MultipartUpload={'Parts': parts})` returns the ETag of the finished object."
 ---
 
-A single `PutObject` sends the whole object in one request. For a few
-megabytes that is fine. For a 2 GB database dump it means one long request
-that, if the connection drops at 1.9 GB, starts again from zero, and that uses
-one connection when the network could carry several. AWS caps a single PUT at
-5 GB; above that there is no choice.
+A single `PutObject` sends the entire object in one HTTP request. For a few
+megabytes that is fine. For a 2 GB database dump, a dropped connection at
+1.9 GB forces you to restart from byte zero, and a single connection leaves
+available bandwidth idle. Above 5 GB, AWS does not even allow a single
+`PutObject`.
 
-A **multipart upload** splits the object into parts that travel as separate
-requests, then asks the store to stitch them together:
+A **multipart upload** breaks a large object into numbered parts that can be
+uploaded independently (even in parallel), then asks the store to assemble them
+into one object:
 
 ```text
-CreateMultipartUpload  -> UploadId
-UploadPart 1 (8 MiB)   -> ETag "a1..."
-UploadPart 2 (8 MiB)   -> ETag "b2..."     parts can go in any
-UploadPart 3 (8 MiB)   -> ETag "c3..."     order, or at once
-CompleteMultipartUpload(UploadId, [1:"a1..", 2:"b2..", 3:"c3.."])
-                       -> the object exists
+1. CreateMultipartUpload  -> UploadId
+2. UploadPart 1 (8 MiB)   -> ETag "a1..."
+   UploadPart 2 (8 MiB)   -> ETag "b2..."   (any order or in parallel)
+   UploadPart 3 (8 MiB)   -> ETag "c3..."
+3. CompleteMultipartUpload(UploadId, [1:"a1..", 2:"b2..", 3:"c3.."])
+                          -> object appears atomically
 ```
 
 ```python
 upload_id = s3.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
-r = s3.upload_part(Bucket=bucket, Key=key, UploadId=upload_id,
-                   PartNumber=1, Body=chunk)
+r = s3.upload_part(
+    Bucket=bucket, Key=key, UploadId=upload_id, PartNumber=1, Body=chunk
+)
 parts.append({"PartNumber": 1, "ETag": r["ETag"]})
-s3.complete_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id,
-                             MultipartUpload={"Parts": parts})
+resp = s3.complete_multipart_upload(
+    Bucket=bucket, Key=key, UploadId=upload_id, MultipartUpload={"Parts": parts}
+)
 ```
 
-A failed part is retried on its own. Until `CompleteMultipartUpload`, the key
-does not exist for readers: a listing doesn't show it and a GET answers
-`NoSuchKey`, although every part sent so far is stored.
+If one part fails mid-transfer, you only retry that part. Until
+`CompleteMultipartUpload` succeeds, the object is completely invisible to
+readers: `ListObjectsV2` does not show it and `GetObject` returns `NoSuchKey`,
+even though the store is already holding every part you uploaded.
 
-### The rules
+## Rules that trip people up
 
-- Part numbers run from 1 to 10,000. Every part except the last must be at
-  least 5 MiB. The store checks this at **complete**, not when the small part
-  arrives: on this gateway, a 1 MiB first part was accepted and the complete
-  then failed with `EntityTooSmall`, after every byte had been uploaded.
-- Complete lists each part's number and the ETag that `UploadPart` returned
-  for it, in ascending order. A wrong ETag fails the complete with `InvalidPart`.
-- Uploading the same part number again replaces that part.
+- **1-based part numbers (1 to 10,000).** Starting at `0` fails immediately.
+  Re-uploading an existing `PartNumber` replaces that part cleanly.
+- **5 MiB minimum per part—checked at `Complete`.** Every part except the last
+  must be at least 5 MiB. Because parts can arrive in any order, the store does
+  not know which part is last until `CompleteMultipartUpload`—so a 1 MiB first
+  part is accepted during upload and then fails at the very end with
+  `EntityTooSmall`.
+- **Sorted ETags at `Complete`.** `CompleteMultipartUpload` requires the list
+  of `{"PartNumber": n, "ETag": etag}` dicts in ascending `PartNumber` order.
+  Passing a mismatched ETag fails with `InvalidPart`.
 
-### The ETag of a multipart object
+## Why multipart ETags end with `-<parts>`
 
-For a simple upload, the ETag is the MD5 of the bytes (for unencrypted
-objects). For a multipart object it is not: it is the MD5 of the parts' MD5s
-joined together, followed by `-` and the number of parts. This gateway
-returned `"daebcb5e72f14b690c18018c9f92af05-2"` for a two-part object. Code
-that compares the ETag with a local MD5 of the file fails on every large
-upload; you will verify content properly in the checksums lesson.
+For a single-part unencrypted upload, the ETag is the MD5 of the object's
+bytes. For a multipart object, the store does not re-hash the entire assembled
+file; instead, it computes the MD5 of the concatenated binary MD5s of all parts
+and appends `-<part_count>` (for example, `"daebcb5e72f14b690c18018c9f92af05-2"`
+for a two-part object). That is why comparing an object's ETag against a local
+file MD5 breaks the moment uploads switch to multipart.
 
-### The task
+## The task
 
-Upload the 24 MiB `data` the starter builds to `backups/db.dump` as a
-multipart upload in parts of 8 MiB (`PART`): create the upload, send each part,
-complete it, and print the ETag the complete returns. The starter already
-creates the upload, and leaves it open.
+The starter creates a 24 MiB `data` buffer and starts a multipart upload for
+`backups/db.dump`, then leaves it open. Finish the upload in 8 MiB (`PART`)
+chunks: send all three parts, complete the upload, and print the ETag returned
+by `complete_multipart_upload`.
 
-The checks look at the object's size, count the `UploadPart` and complete
-requests your program sent, and list the bucket's open uploads.
+The checks verify the final object's size, count your `UploadPart` and
+`CompleteMultipartUpload` requests, confirm the printed ETag ends in `-3`, and
+check that no open multipart upload was left behind.

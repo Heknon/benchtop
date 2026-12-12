@@ -63,69 +63,77 @@ hints:
 - "The response's `Errors` list holds the keys that could not be deleted; the request itself still answers 200."
 ---
 
-A test suite leaves export files under `tmp/exports/`, and a cleanup job
-removes them each night. It deletes one object per request: 2,300 objects are
-2,300 round trips, and on a busy store the job runs into rate limits before it
-finishes. Worse, someone changed its prefix to `tmp/exports` "to match the
-other jobs", and the next night the finished exports in `tmp/exports-final/`
-disappeared too.
+A test suite leaves temporary export files under `tmp/exports/`, and a nightly
+cleanup job removes them one object per request. Deleting 2,300 objects takes
+2,300 round trips, hitting rate limits on a busy store before the job finishes.
+Worse, someone changed the prefix to `tmp/exports` without the trailing slash,
+and the next night the finished exports in `tmp/exports-final/` vanished too.
 
-### DELETE is quiet
+## Deleting is quiet and idempotent
 
-`DeleteObject` removes one key. It answers **204** whether or not the key
-existed: measured here, a DELETE of a key that was never written answered 204.
-That makes deletes idempotent, which is what you want for retries, and it
-means a typo in a key fails silently. There is no "delete folder" either: to
-empty a prefix you list it and delete every key you find.
+`DeleteObject` removes a single key and returns **204 No Content** whether the
+key existed or not. That idempotency makes deletes safe to retry, but it also
+means a typo in a key name fails silently without raising an error. And because
+S3 has no folders, there is no "delete folder" API: to empty a prefix, you list
+its keys and delete them.
 
-In a versioned bucket a DELETE does not remove data; it adds a delete marker
-(the versioning pack covers that). This bucket is not versioned: a deleted
-object is gone.
+In a versioned bucket, a plain delete hides the object behind a delete marker
+rather than freeing its bytes. This bucket is not versioned, so deleted objects
+are permanently removed.
 
-### DeleteObjects: up to 1,000 keys per request
+## Batching with `DeleteObjects`
 
-`DeleteObjects` (a POST with the `delete` subresource) takes a list of up to
-**1,000 keys** and deletes them in one request. In the evidence run, a list of
-1,001 keys was refused with `400`. That limit matches a listing page, so the
-natural loop deletes each page as it reads it:
+`DeleteObjects` accepts up to **1,000 keys** in a single `POST` request
+(sending 1,001 keys fails with `400`). Because a `ListObjectsV2` page also caps
+out at 1,000 keys, the two APIs fit together cleanly—delete each page as you
+read it:
 
 ```python
-for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
-    keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
-    if keys:
-        r = s3.delete_objects(Bucket=bucket, Delete={"Objects": keys, "Quiet": True})
+paginator = s3.get_paginator("list_objects_v2")
+for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+    batch = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+    if not batch:
+        continue
+    r = s3.delete_objects(Bucket=bucket, Delete={"Objects": batch, "Quiet": True})
+    for err in r.get("Errors", []):
+        print(err["Key"], err["Code"])
 ```
 
-In this lab, the starter's 2,320 single deletes ran for about 18 s; three
-`DeleteObjects` requests of up to 1,000 keys took about 0.5 s each, and the
-whole program under 3 s.
+The speedup is dramatic: in this lab, 2,320 single `DeleteObject` calls take
+about 18 seconds, whereas three batched `DeleteObjects` calls finish in under
+3 seconds.
 
-The request answers **200 even when some keys failed**. Each failure (for
-instance `AccessDenied` on a key your policy does not cover) is listed in the
-response's `Errors`, so read it: a cleanup that ignores `Errors` reports
-success and leaves data behind. With `Quiet: True` the response lists only the
-failures; without it, it also lists every key deleted. Keys that don't exist
-count as deleted, as with a single DELETE: the evidence run asked to delete
-`ghost`, a key never written, and got it back under `Deleted`.
+Deleting while paginating is safe because each continuation token resumes from
+the last key returned rather than a numeric offset, so removing keys behind the
+cursor never skips entries ahead of it.
 
-Deleting while you list is safe here: each page continues from the last key
-returned, not from a position, so removing keys behind the cursor does not
-skip any.
+## Watch out for HTTP 200 partial failures
 
-### The task
+A `DeleteObjects` request returns **HTTP 200 even when some keys could not be
+deleted** (for example, if your policy denies deleting one of the keys). Those
+failures are reported inside `r.get("Errors", [])`, not raised as exceptions.
+Always check `Errors`; otherwise a cleanup job reports success while silently
+leaving data behind.
+
+Passing `"Quiet": True` tells the store to omit the list of successfully
+deleted keys and return only failures, keeping responses small. As with
+`DeleteObject`, asking to delete a key that does not exist counts as success.
+
+## The task
 
 The bucket holds 2,300 objects under `tmp/exports/`, 20 under
-`tmp/exports-final/` and 10 under `reports/`. Fix the starter so that it
-empties `tmp/exports/` with `DeleteObjects` batches, deletes nothing else, and
-prints any key the store could not delete.
+`tmp/exports-final/`, and 10 under `reports/`. Fix the starter so that it
+empties `tmp/exports/` using `DeleteObjects` batches, leaves every other prefix
+untouched, and prints any key the store could not delete.
 
-The checker lists what is left, and counts your delete requests in the tap.
+The checker inspects what remains in the bucket and verifies your delete
+requests in the request list.
 
-### Common traps
+## Common traps
 
-- **The prefix without its trailing slash.** A prefix is a string match;
-  `tmp/exports` deletes `tmp/exports-final/` as well.
-- **Deleting only the first page.** 1,000 objects disappear, 1,300 stay, and
-  the job reports success.
-- **Ignoring `Errors`.** A 200 from `DeleteObjects` does not mean every key
-  was deleted.
+- **Dropping the trailing slash on the prefix.** `tmp/exports` matches
+  `tmp/exports-final/` as well as `tmp/exports/`.
+- **Deleting only the first listing page.** The first 1,000 keys vanish, 1,300
+  stay behind, and the script exits cleanly.
+- **Ignoring `r.get("Errors", [])`.** HTTP 200 from `DeleteObjects` does not
+  guarantee every key in the batch was deleted.

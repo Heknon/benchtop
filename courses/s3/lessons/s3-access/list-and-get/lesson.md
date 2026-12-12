@@ -53,59 +53,62 @@ hints:
 - "A condition block has the form `{\"StringLike\": {\"s3:prefix\": [...]}}`; `*` in a `StringLike` value matches any characters."
 ---
 
-The partner from the last lesson can read `reports/q3.csv`, but their sync tool
-starts by listing `reports/` to find new files, and that fails:
+A partner can read `reports/2026-q3.csv` by exact key, yet their sync tool
+fails immediately when it tries to list `reports/` for new files:
 
 ```text
 peer cannot list reports/ AccessDenied
 ```
 
-Reading and listing are different actions on different resources:
+Reading an object and listing a bucket are two completely different actions
+evaluated against two different ARNs:
 
-| Request | Action | Resource it is checked against |
+| Request | Action | Resource checked |
 |---|---|---|
-| `GetObject reports/2026-q3.csv` | `s3:GetObject` | `arn:aws:s3:::<bucket>/reports/2026-q3.csv` |
-| `ListObjectsV2 ?prefix=reports/` | `s3:ListBucket` | `arn:aws:s3:::<bucket>` |
+| `GetObject reports/2026-q3.csv` | `s3:GetObject` | `arn:aws:s3:::<bucket>/reports/2026-q3.csv` (object ARN) |
+| `ListObjectsV2 ?prefix=reports/` | `s3:ListBucket` | `arn:aws:s3:::<bucket>` (bucket ARN) |
 
-A listing is a request on the **bucket**. Its prefix is a parameter of the
-request, not part of a resource name, so a statement for
-`s3:ListBucket` on `arn:aws:s3:::<bucket>/reports/*` matches nothing and grants
-nothing. The store accepts such a policy without complaint; the lab's evidence
-run shows the listing still denied.
+Because `ListObjectsV2` targets the **bucket** itself, the `Prefix` is only a
+query parameter—not part of the resource ARN. Writing `s3:ListBucket` with
+`Resource: "arn:aws:s3:::<bucket>/reports/*"` saves without error, yet matches
+nothing and grants nothing.
 
-To allow listing, the resource must be the bucket itself. On its own that
-allows *every* listing, including the bucket root, which reveals every key
-name in the bucket. Names leak information: `payroll/2026-12-bonus.csv` says
-there was a bonus in December. To narrow it, add a **condition** on the
-request's prefix:
+## Narrowing `s3:ListBucket` with `s3:prefix`
+
+Granting `s3:ListBucket` on `arn:aws:s3:::<bucket>` with no condition lets the
+caller list the *entire* bucket—including key names under `payroll/`. File
+names alone leak sensitive information (`payroll/2026-12-bonus.csv`). Add a
+**condition** on `s3:prefix` to restrict which prefixes the caller may list:
 
 ```json
 "Condition": {"StringLike": {"s3:prefix": ["invoices/*"]}}
 ```
 
-`s3:prefix` is the `Prefix` parameter the client sent. `StringLike` compares
-with wildcards (`*` matches any characters, `?` one). `StringEquals` compares
-exactly, so `["invoices/"]` would allow `Prefix=invoices/` but not
-`Prefix=invoices/2026/`.
+`s3:prefix` holds the `Prefix` parameter the client sent. `StringLike` allows
+wildcards (`*` matches any characters, `?` matches one), so `"invoices/*"`
+allows both `Prefix="invoices/"` and `Prefix="invoices/2026/"`. (`StringEquals`
+would require an exact match and block deeper sub-prefixes.)
 
-Without list permission a reader also learns less from errors: a `GET` for a
-missing key answers `404 NoSuchKey` to a caller who may list the bucket, and
-`403 AccessDenied` to one who may not, so missing and forbidden keys look
-the same. The lab's evidence run shows both.
+Note also how `s3:ListBucket` affects `GetObject` errors: when a caller asks
+for a nonexistent key, a store returns `404 NoSuchKey` if they have list
+permission, and `403 AccessDenied` if they do not—preventing callers from
+probing which keys exist.
 
 ## Common traps
 
-- **`s3:ListBucket` on an object ARN.** Accepted, and grants nothing.
-- **`s3:ListBucket` on the bucket, unconditioned.** The listing works, and so
-  does a listing of the whole bucket.
-- **Granting `s3:ListBucket` and expecting reads.** Listing returns names and
-  sizes; reading still needs `s3:GetObject`.
+- **Putting `s3:ListBucket` on an object ARN (`<bucket>/reports/*`).** The
+  store accepts the policy, and every listing still gets `AccessDenied`.
+- **Granting `s3:ListBucket` on the bucket without a condition.** The partner
+  can list the bucket root and see every key name in `payroll/`.
+- **Expecting `s3:ListBucket` to allow reading objects.** Listing only returns
+  key names and metadata; downloading bytes still requires `s3:GetObject`.
 
-### The task
+## The task
 
-The starter attaches the policy someone wrote: the read statement from last
-time, plus a list statement that does not work. Fix the list statement so the
-peer can list `reports/` and nothing else, and keep the reads as they are.
+The starter attaches a bucket policy with a working read statement and a broken
+list statement. Fix the list statement so the peer can list `reports/` (and
+sub-prefixes under it) without listing the bucket root or `payroll/`, while
+keeping reads working on `reports/` only.
 
-After your program ends, the checker lists `reports/`, the bucket root and
-`payroll/` as the peer, and reads a report and a payroll file.
+The checker tests listings of `reports/`, the bucket root, and `payroll/` as
+the peer, alongside reads of both a report and a payroll file.

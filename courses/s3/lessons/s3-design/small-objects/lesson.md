@@ -69,12 +69,11 @@ object. It works, and the bill and the dashboards say otherwise:
   allocate space in fixed-size units. A billion tiny objects is a large index, whatever
   the bytes add up to.
 
-### Batch at write time
+## Batch at write time
 
-Collect events in memory (or on local disk) and write them as one object per
-time window, in a format a reader can stream: **JSON Lines** (one JSON
-document per line) or CSV, compressed with gzip if they are large, or a
-columnar format such as Parquet for analytics.
+Buffer small events in memory (or on local disk) and flush them as one object
+per time window in a streamable format—**JSON Lines** (one JSON object per
+line), CSV (optionally gzipped), or Parquet for analytics:
 
 ```text
 events/2026-12-11/00.jsonl   250 lines
@@ -83,18 +82,19 @@ events/2026-12-11/01.jsonl   250 lines
 events/2026-12-11/23.jsonl   250 lines
 ```
 
-The window is a trade: a longer window means fewer, larger objects, and
-events that wait longer before they are durable. An hour suits a daily
-report; a stream processor might flush every minute or every few megabytes,
-whichever comes first. Objects of a few MiB to a few hundred MiB are where
-object stores are at their best.
+Choosing the flush window is a trade-off between request overhead and
+durability latency: an hour works well for daily analytics, while a stream
+processor might flush every minute or every few megabytes, whichever comes
+first. Object stores perform best on objects from a few MiB to a few hundred
+MiB.
 
-### The task
+## The task
 
-The starter writes each event to its own object, 16 at a time. Change it to
-write one object per hour at `events/2026-12-11/<HH>.jsonl` (`00` to `23`),
-with one event per line as JSON, then read the 24 objects back and print how
-many events they hold.
+The starter writes all 6,000 events as individual objects across 16 threads
+(which takes around 15–20 seconds and sends 6,000 PUTs). Rewrite it to batch
+events by hour into 24 objects at `events/2026-12-11/<HH>.jsonl` (`00` through
+`23`), one JSON object per line, then read the 24 objects back and print the
+total event count.
 
-Compare the request counts of the two runs in the request list: the starter
-makes 6,000 PUTs; your version should make 24 PUTs and 24 GETs.
+Compare the request list before and after: 6,000 PUTs drops to 24 PUTs and
+24 GETs.

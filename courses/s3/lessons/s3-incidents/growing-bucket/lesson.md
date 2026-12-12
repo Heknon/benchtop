@@ -8,8 +8,10 @@ assumes: [What old versions cost]
 tools: [victoriametrics:dashboards, victoriametrics:explore]
 console:
   examples:
+  - bucket-stats --bucket docshare-state
   - list-objects-v2 --bucket docshare-state
   - list-object-versions --bucket docshare-state --prefix index/fernwood --max-keys 5
+  - list-multipart-uploads --bucket docshare-state
   - get-bucket-versioning --bucket docshare-state
   - get-bucket-lifecycle-configuration --bucket docshare-state
 incident:
@@ -22,16 +24,16 @@ incident:
     set:
       retention: {versioned_rewrites: true}
 hints:
-- A listing of `docshare-state` shows six objects. What counts that a listing doesn't show?
-- How often does `uploads` write each tenant's index?
-- Check the bucket's versioning, then whether any lifecycle rule removes old versions.
+- A listing of `docshare-state` shows six objects. What else can accumulate in a bucket without showing up in `ListObjectsV2`?
+- Check how frequently `uploads` overwrites each tenant's index file in `docshare-state`.
+- Inspect `docshare-state`'s bucket configuration (versioning and lifecycle) in the console.
 quiz:
   questions:
   - id: start
     kind: time
     prompt: When did the bucket start to grow? (to the minute)
     tolerance_s: 120
-    hint: Compare `s3_bucket_versions` and `s3_bucket_objects` for `docshare-state`.
+    hint: Look at the bucket metrics for `docshare-state` on the dashboard to see when total stored entries diverged from `s3_bucket_objects`.
   - id: cause
     prompt: What is accumulating in `docshare-state`?
     options:
@@ -82,26 +84,26 @@ sources:
 an hour, but the app only keeps one small file per tenant. A listing shows six
 files. What's going on?"*
 
-The app team insists they write six keys and nothing else, and a listing agrees
-with them. The storage metrics don't. Both are right.
+The app team insists they only ever write six keys, and `ListObjectsV2` agrees
+with them. The storage metrics tell a different story—and both are right.
 
 ## How to investigate
 
-- **What's growing?** The *docshare on S3* dashboard plots objects and versions
-  per bucket. In **Explore**, `s3_bucket_objects` and `s3_bucket_versions` have
-  a `bucket` label.
-- **Who writes to the bucket, and how often?** `s3tap_requests_total` per
-  service and operation.
-- **What is in the bucket?** In the console, compare `list-objects-v2` with
-  `list-object-versions`, and read the bucket's versioning and lifecycle.
+- **What is growing?** Check the *docshare on S3* dashboard for
+  `docshare-state`'s object and storage metrics over time.
+- **Who writes to the bucket, and how often?** Inspect `s3tap_requests_total`
+  broken down by `service` and `op`.
+- **What does the bucket hold?** Use the console (`bucket-stats`, listings, and
+  bucket settings) to see what `ListObjectsV2` is not showing.
 
 ## Your job
 
-1. Press **Start incident**. docshare runs normally for a few minutes. The
-   incident runs for 15 minutes.
-2. Find **when** the growth started, **what** accumulates and **what** would
-   stop it.
+1. Press **Start incident**. docshare runs normally for a few minutes before
+   the fault triggers. The incident runs for 15 minutes.
+2. Find **when** the growth started, **what** is accumulating, and **what**
+   stops it cleanly.
 3. Prove it with a MetricsQL query in **Explore**.
 
 > [!TIP]
-> `ListObjectsV2` shows current versions only. The bill counts all of them.
+> When `ListObjectsV2` and bucket storage stats disagree, inspect everything
+> the bucket holds—not just current keys.

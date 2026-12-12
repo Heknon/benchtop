@@ -51,62 +51,67 @@ hints:
 - "`put_object_legal_hold(Bucket=..., Key=..., LegalHold={'Status': 'ON'})` protects the current version of the key."
 ---
 
-Versioning protects you from a delete without a version id: that only adds a
-marker. It does nothing against a DELETE that names a version, which removes
-the data for good. A buggy cleanup job, a compromised key or ransomware that
-lists versions and deletes each one wipes a versioned bucket in minutes.
+Versioning protects against a plain `DELETE` without a version id, because that
+only pushes a delete marker. It does **not** stop a `DELETE` that names a
+`VersionId`—which permanently erases those bytes. A buggy cleanup script, a
+stolen admin key, or ransomware that lists versions and deletes each one by id
+can wipe a versioned bucket in minutes.
 
-**Object Lock** makes versions undeletable (WORM: write once, read many). A
-locked version cannot be deleted or overwritten in place until its
-**retention** date passes; a PUT to the same key still adds a new version.
-On this lab, a DELETE of a locked version answers `403 AccessDenied` with the
-message `forbidden by object lock`.
+## Write-once, read-many with Object Lock
 
-Object Lock is switched on per bucket: at creation with
-`ObjectLockEnabledForBucket=True`, or later on a bucket that is already
-versioned (AWS and this lab both accept that). It needs versioning and keeps it
-on for good: this lab refuses to suspend versioning on a locked bucket with
-`InvalidBucketState`. Each version can then carry two independent protections:
+**Object Lock** enforces WORM (write once, read many) immutability on object
+versions. A locked version cannot be deleted or modified until its protection
+ends; calling `PUT` on the same key simply creates a new version alongside it.
+Deleting a locked version fails with `403 AccessDenied` (`forbidden by object
+lock`).
 
-| Protection | Ends | Who can remove it early |
+Object Lock requires versioning and prevents anyone from suspending it
+(`InvalidBucketState`). Once enabled on a bucket, each version can carry two
+independent locks:
+
+| Protection | When it ends | Who can override it early |
 |---|---|---|
-| retention, `GOVERNANCE` mode | on its retain-until date | anyone with the bypass permission, sending `x-amz-bypass-governance-retention: true` |
-| retention, `COMPLIANCE` mode | on its retain-until date | nobody, not even the account root |
-| legal hold | when it is turned off | anyone allowed to `PutObjectLegalHold` |
+| Retention (`GOVERNANCE` mode) | on its retain-until date | principals with bypass permission sending `x-amz-bypass-governance-retention: true` |
+| Retention (`COMPLIANCE` mode) | on its retain-until date | **nobody**—not even the account root |
+| Legal hold (`ON` / `OFF`) | when explicitly turned `OFF` | principals with `s3:PutObjectLegalHold` (governance bypass does **not** lift it) |
 
-A bucket's **default retention** applies a mode and a period to every version
-written after it is set:
+Retention can be set either per object version or automatically via a bucket's
+**default retention**, which applies to every new version written *after* the
+default is configured (existing versions are unaffected):
 
 ```json
-{"ObjectLockEnabled": "Enabled",
- "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 1}}}
+{
+  "ObjectLockEnabled": "Enabled",
+  "Rule": {"DefaultRetention": {"Mode": "GOVERNANCE", "Days": 30}}
+}
 ```
 
-Versions written before that carry no retention. A **legal hold** is set per
-object version and has no date: it is for "keep this until the lawyers say
-otherwise". It protects even where governance retention can be bypassed.
+A **legal hold** has no expiration date—it is an indefinite freeze ("keep this
+until legal clears it") that holds even against an administrator using
+governance bypass.
 
-### Governance first
+> [!WARNING]
+> **Start with `GOVERNANCE`.** `COMPLIANCE` mode is irreversible: locking
+> objects for seven years by mistake means paying to store them for seven years
+> with no way to shorten the lock. Test in `GOVERNANCE` mode first, restrict
+> the bypass permission tightly, and switch to `COMPLIANCE` only when your
+> retention period is verified.
 
-Start with GOVERNANCE. Compliance mode is for regulations that demand it, and
-it is final: a version locked for seven years by mistake stays, and is billed,
-for seven years. Nobody can shorten it, and on AWS the only way out is closing
-the account. Use governance while you test, give the bypass permission to very
-few principals, and switch to compliance only when the period is right.
+## The drill
 
-### The drill
+This lesson includes `drill.py`, which your program invokes at the end. It
+simulates a worst-case night: a runaway cleanup script attempts to delete every
+version in the bucket by id, and then an administrator with governance bypass
+attempts to delete the contract.
 
-The lesson ships `drill.py`, which your program runs at the end. It plays a
-bad night: a cleanup job deletes every version in the bucket, then an
-administrator with the governance bypass deletes the contract. Watch which of
-its deletes the store refuses.
+## The task
 
-### The task
+The `records` bucket already has Object Lock enabled. Before the starter writes
+three invoices and a contract:
 
-The `records` bucket was created with Object Lock enabled. Before the program
-writes three invoices and a contract, give the bucket a default retention of
-one day in GOVERNANCE mode. After writing, put a legal hold on
-`contracts/fernwood.pdf`. Every version must survive the drill.
+1. Configure a bucket default retention of **1 day** in **`GOVERNANCE`** mode.
+2. After the objects are written, place a **legal hold** on
+   `contracts/fernwood.pdf`.
 
-Retention here is one real day, not a lab day; the lab removes the run's
-buckets with an administrative purge, which locks do not stop.
+Every version must survive the drill. (Retention here uses 1 real day rather
+than a lab day; the lab tears down run buckets afterwards with an admin purge.)

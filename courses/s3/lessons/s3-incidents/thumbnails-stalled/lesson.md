@@ -8,7 +8,9 @@ assumes: [When a Deny wins]
 tools: [victoriametrics:dashboards, victoriametrics:explore]
 console:
   examples:
+  - bucket-stats --bucket docshare-docs
   - get-bucket-policy --bucket docshare-docs
+  - get-bucket-lifecycle-configuration --bucket docshare-docs
   - list-objects-v2 --bucket docshare-docs --prefix previews/fernwood/ --max-keys 5
   - list-objects-v2 --bucket docshare-docs --prefix docs/fernwood/ --max-keys 5
 incident:
@@ -21,9 +23,9 @@ incident:
     set:
       retention: {policy_deny: true}
 hints:
-- Is the thumbnailer slow, or is it failing? Look at its status codes.
-- A 403 means the request was refused. Who decides what the thumbnailer may do?
-- "Read the bucket policy. Look for a statement whose Effect is Deny."
+- Is the thumbnailer slow, or are its requests failing? Check its HTTP status codes.
+- A 403 means the store refused the request. Check what governs access to `docshare-docs`.
+- Read the bucket policy carefully and check which statements match the thumbnailer's `GetObject` calls.
 quiz:
   questions:
   - id: start
@@ -82,27 +84,28 @@ sources:
 lunchtime. Three changes went out this morning: a links deploy, a reports deploy
 and a bucket policy update."*
 
-The thumbnailer team sees their queue growing and is about to add more workers.
-Before they do, find out whether the thumbnailer is slow or whether something
-stops it.
+The thumbnailer team sees their backlog climbing and is about to add more
+workers. Before they scale up, find out whether the thumbnailer is actually
+slow or whether something is stopping it.
 
 ## How to investigate
 
 - **What is the thumbnailer getting back?** The *docshare on S3* dashboard
   breaks requests down by service and status code. In **Explore**,
   `s3tap_requests_total{service="thumbnailer"}` has `op` and `code` labels.
-- **What does the thumbnailer have a backlog of?**
-  `docshare_thumbnail_backlog` counts documents waiting for a preview.
-- **What may it do?** The console reads the bucket policy as the read-only
-  auditor.
+- **How is the queue behaving?** `docshare_thumbnail_backlog` tracks documents
+  waiting for a preview.
+- **What does the bucket look like?** Use the console to inspect bucket
+  settings, policies, and recent objects under `docs/` and `previews/`.
 
 ## Your job
 
-1. Press **Start incident**. docshare runs normally for a few minutes. The
-   incident runs for 15 minutes.
-2. Find **when** previews stopped, **which** change caused it and **why** the
-   Allow doesn't help.
+1. Press **Start incident**. docshare runs normally for a few minutes before
+   the fault triggers. The incident runs for 15 minutes.
+2. Find **when** previews stopped, **which** change caused it, and **why** the
+   thumbnailer is being blocked.
 3. Prove it with a MetricsQL query in **Explore**.
 
 > [!TIP]
-> More workers won't fix requests that are refused.
+> Adding more workers will not help if every worker's requests are being
+> rejected.

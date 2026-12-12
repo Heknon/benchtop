@@ -69,84 +69,89 @@ hints:
 ---
 
 A service asks the store for `invoices/INV-1042.pdf`. When the lookup fails, it
-shows "not found" and the user re-uploads the invoice. Except that the object
-was there all along: the service's key had lost its read permission, and the
-store had answered **403**, not 404. Another service retries every failed
-lookup three times "to be safe", so each typo in a key costs four requests
-and a second of latency, and a misconfigured client multiplies its load on the
-store by four.
+displays "not found" and prompts the user to re-upload the invoice. In reality,
+the object was there all along: the service's credentials had lost read access,
+and the store answered **403**, not 404. Meanwhile, another service retries
+every failed lookup three times "just to be safe," turning every missing key or
+permission bug into 4× the request load and extra latency.
 
-### Status codes and error codes
+## Status codes and error codes
 
-A failed S3 request has an HTTP status and, in an XML body, an error **code**
-that says more:
+Every failed S3 `GET` or `PUT` returns an HTTP status code plus an XML body
+with a specific error **code**:
 
 ```xml
 <Error><Code>NoSuchKey</Code><BucketName>run-…-data</BucketName>…</Error>
 ```
 
-| Status | Code | Means | Retry? |
+| Status | Code | Meaning | Retry? |
 |---|---|---|---|
-| 404 | `NoSuchKey` | the bucket exists; no object under this key | no |
-| 404 | `NoSuchBucket` | no bucket of that name | no |
-| 403 | `AccessDenied` | you may not do this (whether the object exists or not) | no |
-| 403 | `SignatureDoesNotMatch`, `InvalidAccessKeyId` | wrong secret, clock or key | no |
-| 400 | `InvalidBucketName`, `InvalidArgument`, ... | the request itself is wrong | no |
+| 404 | `NoSuchKey` | the bucket exists, but no object has this key | no |
+| 404 | `NoSuchBucket` | no bucket with this name exists | no |
+| 403 | `AccessDenied` | you lack permission (whether the object exists or not) | no |
+| 403 | `SignatureDoesNotMatch`, `InvalidAccessKeyId` | bad secret key, wrong key id, or skewed clock | no |
+| 400 | `InvalidBucketName`, `InvalidArgument`, … | malformed request | no |
 | 503 | `SlowDown` | the store is shedding load | yes, with backoff |
-| 500 | `InternalError` | the store failed | yes, with backoff |
+| 500 | `InternalError` | transient store failure | yes, with backoff |
 
-The 4xx errors are answers: the same request will get the same answer until
-something else changes (an object is written, a policy edited). 5xx errors are
-failures of the store, and botocore retries them, and 503s, on its own. A loop
-that retries everything multiplies the load caused by every bug.
+The split is clean: **4xx** responses are definite answers that will not change
+until something else changes (an object is uploaded, a policy is updated).
+**5xx** responses are transient store failures, and `botocore` already retries
+them (including `503 SlowDown`) automatically. Writing your own retry loop
+around every exception just amplifies 4xx bugs.
 
-In boto3 both arrive as `botocore.exceptions.ClientError`; the details are in
-`e.response`:
+In `boto3`, both arrive as `botocore.exceptions.ClientError`. Inspect the code
+and re-raise anything you do not explicitly handle:
 
 ```python
 except ClientError as e:
-    e.response["Error"]["Code"]                       # "NoSuchKey"
-    e.response["ResponseMetadata"]["HTTPStatusCode"]  # 404
+    code = e.response["Error"]["Code"]
+    if code == "NoSuchKey":
+        return "missing"
+    raise
 ```
 
-### HEAD has no body
+## Why `HEAD` cannot tell `NoSuchKey` from `NoSuchBucket`
 
-`HeadObject` returns headers only, so when it fails there is no XML to carry
-the code: boto3 reports the code as `"404"` or `"403"`. Measured in this lab,
-a HEAD on a key in a bucket that doesn't exist answered `404` with the code
-`404`, exactly like a missing key. When you need to know *which* 404, use GET,
-or check the bucket separately.
+HTTP `HEAD` responses never carry a body, so a failed `HeadObject` has no XML
+error document for `boto3` to parse. Instead, `e.response["Error"]["Code"]` is
+just `"404"` or `"403"`. Calling `head_object` on a key in a nonexistent bucket
+looks identical to a missing key in an existing bucket. When you need to tell
+those two 404s apart, use `get_object` (or check the bucket separately).
 
-### Why a missing key can answer 403
+## Why a missing key sometimes returns 403
 
-Measured in this lab: a user allowed only `s3:GetObject` asked for a key that
-doesn't exist and got **403 AccessDenied**. The same user with `s3:ListBucket`
-as well got **404 NoSuchKey**. Telling someone "there is no such key" reveals
-what the bucket holds, which is what `ListBucket` protects, so without it the
-store will not say. AWS documents the same rule.
+If a user has `s3:GetObject` on a prefix *without* `s3:ListBucket` on the
+bucket, requesting a nonexistent key returns **403 AccessDenied** rather than
+**404 NoSuchKey**. Saying "that key does not exist" leaks information about
+which keys are in the bucket—and `s3:ListBucket` is the permission that guards
+that knowledge. Once the user also has `s3:ListBucket`, missing keys return a
+clean **404 NoSuchKey**. Both AWS S3 and Ceph RGW follow this rule.
 
-This run's peer has both permissions on the bucket, but may read only
-`shared/`. So for the peer, a missing key under `shared/` is a clean 404, and
-anything under `private/` is 403, whether it exists or not.
+In this lab, the peer user has `s3:ListBucket` on the bucket and `s3:GetObject`
+on `shared/*`. As a result, a missing key under `shared/` returns `404
+NoSuchKey`, while anything under `private/` returns `403 AccessDenied` whether
+or not an object exists there.
 
-### The task
+## The task
 
-The program looks up four objects as the peer and prints one line for each,
-`<bucket>/<key>: <result>`, where the result is one of `found`, `missing`
-(no such key), `no-bucket` (no such bucket) or `forbidden`. The starter
-retries every error three times and calls every failure `missing`. Fix
-`lookup` so that it tells the cases apart, makes one request per lookup, and
-lets errors it can't classify propagate instead of hiding them.
+The program looks up four objects as the peer and prints one line per lookup in
+the form `<bucket>/<key>: <result>`, where `<result>` is `found`, `missing`
+(no such key), `no-bucket` (no such bucket), or `forbidden`.
 
-The checker reads your output lines and counts, in the tap, the requests that
-were answered with a 4xx status.
+The starter retries every failure three times and labels every error `missing`.
+Fix `lookup` so that it distinguishes all four outcomes in a single request per
+lookup and re-raises any unexpected error instead of swallowing it.
 
-### Common traps
+The checker verifies your output lines and checks the request list to ensure
+each failing lookup sent only one 4xx request.
 
-- **Treating 403 as "doesn't exist".** The object may well exist; the caller
-  can't see it. Report it as a permission problem, or you send users to
-  re-create data that is there.
-- **Using HEAD to classify.** It can't tell a missing key from a missing
-  bucket.
-- **Retrying 4xx.** The answer does not change, and the extra requests count
-  against your rate limits and your bill.
+## Common traps
+
+- **Treating 403 as "not found".** The object may exist; the caller simply
+  cannot access it. Surface permission failures distinctly so users do not
+  re-upload or assume data loss.
+- **Using `head_object` to classify 404s.** Without a response body, `HEAD`
+  cannot distinguish `NoSuchKey` from `NoSuchBucket`.
+- **Retrying 4xx errors.** The store's answer will not change, and extra
+  attempts waste latency, rate limits, and request budget.

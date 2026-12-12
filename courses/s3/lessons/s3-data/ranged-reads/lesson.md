@@ -56,47 +56,59 @@ hints:
 - "The header is `HEADER_SIZE` bytes and each record `RECORD_SIZE` bytes; both are in `sensorlog.py`."
 ---
 
-The station's sensor log is a 4 MiB object: a 64-byte header, then 131,072
-fixed-width readings. A dashboard needs two things from it: who wrote it (the
-header) and the latest readings (the end). The obvious code downloads all of
-it, slices off 160 bytes and throws away the rest. One dashboard refresh moves
-4 MiB; a hundred clients refreshing every minute move about 23 GiB an hour, and with
-a cloud store you pay for every byte that leaves it.
+The station's sensor log is a 4 MiB binary object: a 64-byte header followed by
+131,072 fixed-width readings. A dashboard only needs two pieces of it—the
+station name from the header and the latest three readings at the end. Downloading
+the whole object, slicing off 160 bytes, and throwing away the other 99.99% moves
+4 MiB per refresh. With a hundred clients refreshing every minute, that wastes
+23 GiB per hour of egress bandwidth.
 
-HTTP has a better answer, and every S3 store supports it: a **Range**
-request asks for some bytes of the object only. The store answers
-`206 Partial Content` with exactly those bytes and a `Content-Range` header
-that says which part of how much you got.
+## Fetching only the bytes you need
+
+Every S3 store supports HTTP **`Range`** requests. Instead of returning the
+entire object, the store responds with `206 Partial Content`, just the requested
+slice, and a `Content-Range` header confirming what you received:
+
+```text
+0      63 64                             4194272  4194367
++--------+------------------------------+---------------+
+| Header | 131,072 records (32 B each)  | Last 3 (96 B) |
++--------+------------------------------+---------------+
+bytes=0-63                                bytes=-96
+```
 
 ```python
 r = s3.get_object(Bucket=bucket, Key=key, Range="bytes=0-63")
-r["Body"].read()        # 64 bytes
-r["ContentRange"]       # 'bytes 0-63/4194368'
+header = r["Body"].read()       # 64 bytes
+print(r["ContentRange"])        # 'bytes 0-63/4194368'
 ```
 
-| Range | Bytes returned |
+| `Range` header | Bytes returned |
 |---|---|
-| `bytes=0-63` | the first 64 (positions 0 to 63: **both ends included**) |
-| `bytes=1000-` | from position 1000 to the end |
-| `bytes=-96` | the last 96 (a **suffix range**; no need to know the size) |
+| `bytes=0-63` | the first 64 bytes (positions 0 through 63—**both ends inclusive**) |
+| `bytes=1000-` | byte 1000 through the end of the object |
+| `bytes=-96` | the last 96 bytes (a **suffix range**; no need to know the object's size) |
 
-A range that ends past the object's end is cut short to what exists; one
-that starts past the end gets `416` with the error code `InvalidRange`. S3
-serves one range per request: AWS documents that it does not support several
-ranges in one header, and this gateway, asked for `bytes=0-9,20-29`, quietly
-returned the first 10 bytes only. Make one request per range.
+Keep two edge cases in mind:
 
-Ranges are what make object formats like Parquet, ZIP and indexed video work
-over S3: readers fetch a footer or index first, then only the pieces it points
-to. Fixed-width records, as here, are the simplest case: record `n` starts at
-`HEADER_SIZE + n * RECORD_SIZE`.
+- A range ending past the end of the object is clamped to the actual length,
+  while a range *starting* past the end fails with `416 InvalidRange`.
+- S3 only serves **one range per request**. Sending multiple comma-separated
+  ranges (`bytes=0-9,20-29`) is unsupported on AWS and quietly returns only the
+  first slice on this gateway. Issue one `get_object` per range instead.
 
-### The task
+Ranged reads are what make formats like Parquet, ZIP, and seekable video fast
+over object storage: a reader fetches a small header or footer first, then
+downloads only the specific byte ranges it needs. With fixed-width records,
+record `n` starts right at `HEADER_SIZE + n * RECORD_SIZE`.
 
-`sensorlog.py` (read-only, next to your program) publishes the log and
-describes its layout. The starter downloads the whole log and prints the
-header's `station` and `records` fields and the last three records. Keep the
-output the same, but read only the bytes you need.
+## The task
 
-The checks compare your output with the log, and add up the bytes your GET
-requests brought back.
+`sensorlog.py` (read-only, next to your program) seeds the log and defines
+`HEADER_SIZE` and `RECORD_SIZE`. The starter downloads the entire log and
+prints the header's `station` and `records` fields followed by the last three
+records. Keep the exact same output, but fetch only the bytes you need with
+ranged `GetObject` calls.
+
+The checks verify your output and sum the total bytes your `GetObject` requests
+transferred from the store.

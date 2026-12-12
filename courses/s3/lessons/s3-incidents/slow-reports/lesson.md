@@ -30,7 +30,7 @@ quiz:
     kind: time
     prompt: When did the reports get slower? (to the minute)
     tolerance_s: 120
-    hint: Look at the rate of `ListObjectsV2` requests from `reports`.
+    hint: Look at `docshare_report_seconds` or the request rate from `reports`.
   - id: cause
     prompt: What makes the reports slower?
     options:

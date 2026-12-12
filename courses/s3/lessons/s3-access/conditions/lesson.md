@@ -49,8 +49,8 @@ hints:
 - "The `Null` operator tests whether a key is present: `{\"Null\": {\"<key>\": \"true\"}}` matches when it is absent."
 ---
 
-Security asked for a rule: nothing lands in `uploads/` unless it is encrypted
-with the platform's KMS key. Someone found the standard policy for this,
+Security asked for a guardrail: reject any upload to `uploads/` that is not
+encrypted with the platform's KMS key. Someone copied the standard AWS policy,
 deployed it, and closed the ticket:
 
 ```json
@@ -64,15 +64,14 @@ deployed it, and closed the ticket:
 }
 ```
 
-Nobody tried an unencrypted upload. On this store, it is accepted.
+Nobody tested an unencrypted upload. On this Ceph RGW store, unencrypted
+uploads sail right through.
 
-### Conditions
+## How conditions handle missing headers
 
-A **condition** makes a statement match only when the request's context
-satisfies it. The context is a set of **condition keys**: some describe the
-caller (`aws:SourceIp`, `aws:SecureTransport`), some the request
-(`s3:prefix`, `s3:x-amz-server-side-encryption`, which holds the value of the
-`x-amz-server-side-encryption` header, `aws:kms` or `AES256`).
+A **condition** restricts a statement using context keys from the caller
+(`aws:SourceIp`, `aws:SecureTransport`) or request (`s3:prefix`,
+`s3:x-amz-server-side-encryption`):
 
 ```text
 "Condition": { "<operator>": { "<key>": "<value or list>" } }
@@ -80,53 +79,60 @@ caller (`aws:SourceIp`, `aws:SecureTransport`), some the request
 
 | Operator | Matches when |
 |---|---|
-| `StringEquals` / `StringNotEquals` | the key's value is / is not one of the values |
-| `StringLike` | the value matches a pattern with `*` and `?` |
+| `StringEquals` / `StringNotEquals` | the key's value is / is not one of the listed values |
+| `StringLike` | the value matches a wildcard pattern (`*`, `?`) |
 | `Bool` | the value is `"true"` / `"false"` |
-| `IpAddress` / `NotIpAddress` | the source address is / is not in a CIDR range |
-| `Null` | `"true"`: the key is absent from the request; `"false"`: it is present |
+| `IpAddress` / `NotIpAddress` | the source IP is / is not inside a CIDR range |
+| `Null` | `"true"`: the key is **absent** from the request; `"false"`: it is present |
 
-The hard case is a key the request does not carry. An upload without
-encryption sends no `x-amz-server-side-encryption` header, so the key has no
-value. Whether `StringNotEquals` against a missing value counts as a match is
-exactly where stores differ. AWS documents that a negated operator matches
-when the key is absent, so the policy above works there. Ceph RGW 19.2 does
-not match it, as the lab's evidence run shows, so the Deny never applies to
-the requests it was written for. The `Null` operator says what you mean on any
-store.
+The subtle case is an **absent** header. A plain upload sends no
+`x-amz-server-side-encryption` header at all, so the condition key has no
+value. Stores diverge here:
 
-The same lab found another Deny that quietly does nothing here: a Deny on
-`aws:SecureTransport: "false"` still let plain-HTTP requests through. A policy
-copied from AWS documentation is a hypothesis about your store until a test
-says otherwise.
+- **AWS S3** evaluates `StringNotEquals` as **true** when the key is missing,
+  so the policy above blocks unencrypted uploads on AWS.
+- **Ceph RGW 19.2** evaluates `StringNotEquals` as **false** when the key is
+  missing—so the Deny silently never fires on plain uploads!
 
-### Testing a policy
+To block missing headers reliably across stores, use the **`Null`** operator
+(`{"Null": {"s3:x-amz-server-side-encryption": "true"}}`).
 
-A policy is code, and the only proof it works is a request that should fail
-and does. Test both sides: the request the Deny must refuse, and the request
-it must still allow. A Deny that refuses everything passes the first test.
+> [!IMPORTANT]
+> **Multiple operators inside one `Condition` block are ANDed together.** If
+> you add `"Null"` *next to* `"StringNotEquals"` in the same statement, *both*
+> must be true for the Deny to fire—which fails on Ceph RGW whenever the header
+> is missing. Either replace the condition with `"Null"` (to block missing
+> headers) or use **two separate Deny statements** (one with `Null` for missing
+> headers, one with `StringNotEquals` for wrong encryption types).
+
+A policy copied from AWS docs is only a hypothesis until you test it on your
+target store. Always test both sides: the forbidden request must fail, and the
+legitimate request must still succeed.
 
 ## Common traps
 
-- **Trusting the policy text.** The store accepts a policy it will never apply
-  the way you read it.
-- **Testing as the owner only.** The owner's requests go through the same
-  bucket policy here, but your test should use the identity that really
-  uploads: the peer.
-- **Fixing it so tightly that encrypted uploads fail too.** Check both sides.
+- **Putting `Null` and `StringNotEquals` in the same `Condition` block.**
+  Conditions in one statement are ANDed, so `StringNotEquals` still prevents
+  the Deny from firing on missing headers here. Use separate statements or
+  replace the condition.
+- **Trusting the policy JSON without running a negative test.** A store will
+  happily save a Deny that never triggers.
+- **Testing only the blocked case.** A broken Deny that blocks *everything*
+  passes the unencrypted test—verify encrypted uploads still succeed too.
 
-### The task
+## The task
 
-The starter attaches the policy above, plus the peer's `PeerUploads` Allow.
-Write the test first: as the peer, upload to `uploads/` once without
-encryption and once with SSE-KMS (`ServerSideEncryption="aws:kms"`,
-`SSEKMSKeyId="lab-key"`), and print one line for each:
+The starter attaches the broken Deny above alongside `PeerUploads`.
 
-```text
-unencrypted upload: allowed     (or: denied)
-encrypted upload: allowed       (or: denied)
-```
+1. Write the test first: as the peer, upload to `uploads/` once without
+   encryption and once with SSE-KMS (`ServerSideEncryption="aws:kms"`,
+   `SSEKMSKeyId="lab-key"`), printing:
+   ```text
+   unencrypted upload: allowed     (or: denied)
+   encrypted upload: allowed       (or: denied)
+   ```
+2. Run it to observe the bug, then fix the bucket policy so unencrypted uploads
+   are denied while SSE-KMS uploads succeed.
 
-Run it and see the problem. Then fix the Deny so the unencrypted upload is
-refused and the encrypted one is not. The checker makes both uploads itself as
-the peer, and compares with what your test printed.
+The checker runs both uploads itself as the peer and compares against your
+printed test results.

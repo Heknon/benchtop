@@ -58,57 +58,73 @@ hints:
 - "Pass the same config as `Config=` to both `upload_file` and `download_file`."
 ---
 
-Writing multipart uploads by hand is worth doing once. In real code you want
-the same thing with retries per part, several parts in flight, and the same
-for downloads, without writing a thread pool. boto3 ships one: the **transfer
-manager** behind `upload_file`, `download_file`, `upload_fileobj`,
-`download_fileobj` and `copy`.
+Hand-rolling a multipart uploader and a parallel ranged downloader means
+maintaining thread pools, per-part retries, abort-on-failure handlers, and
+offset reassembly in every service. `boto3` ships all of that in its **transfer
+manager**, which powers `upload_file`, `download_file`, `upload_fileobj`,
+`download_fileobj`, and `copy`.
 
 ```python
 from boto3.s3.transfer import TransferConfig
 
-config = TransferConfig(multipart_threshold=8 * MB,
-                        multipart_chunksize=8 * MB,
-                        max_concurrency=10)
+MB = 1024 * 1024
+config = TransferConfig(
+    multipart_threshold=8 * MB,
+    multipart_chunksize=8 * MB,
+    max_concurrency=10,
+)
 s3.upload_file("export.bin", bucket, "exports/export.bin", Config=config)
 s3.download_file(bucket, "exports/export.bin", "copy.bin", Config=config)
 ```
 
-Above the **threshold**, an upload becomes a multipart upload: create, one
-`UploadPart` per **chunk**, complete (and an abort if a part fails for good). A
-download of an object above the threshold becomes several GETs with a `Range`
-header, one per chunk, written into the right place in the file. Below it,
-each is a single `PutObject` or `GetObject`.
+Notice the notorious argument-order difference between the two calls:
+`upload_file(Filename, Bucket, Key)` puts the local file first, while
+`download_file(Bucket, Key, Filename)` puts it last.
 
-| Setting | Default | What it decides |
+## How `TransferConfig` controls transfers
+
+When a file is larger than `multipart_threshold`, the transfer manager splits
+it automatically:
+
+- **Uploads** switch to `CreateMultipartUpload`, parallel `UploadPart` calls
+  of size `multipart_chunksize`, `CompleteMultipartUpload`, and automatic
+  `AbortMultipartUpload` if a part fails permanently.
+- **Downloads** switch to parallel ranged `GetObject` calls, writing each
+  chunk directly to its byte offset in the local file.
+- **Below the threshold**, both fall back to a single `PutObject` or
+  `GetObject`.
+
+| Setting | Default | What it controls |
 |---|---|---|
-| `multipart_threshold` | 8 MiB | the size from which parts and ranges are used |
-| `multipart_chunksize` | 8 MiB | the size of each part or range |
-| `max_concurrency` | 10 | threads making requests for one transfer |
-| `use_threads` | True | `False`: everything in the calling thread, one request at a time |
-| `num_download_attempts` | 5 | retries of a download whose body failed midway |
+| `multipart_threshold` | 8 MiB | size above which parts and ranges are used |
+| `multipart_chunksize` | 8 MiB | size of each part or range |
+| `max_concurrency` | 10 | worker threads for a single transfer |
+| `use_threads` | `True` | `False` disables concurrency completely, regardless of `max_concurrency` |
+| `num_download_attempts` | 5 | retries if a download stream breaks mid-transfer |
 
-### Choosing the numbers
+## Choosing the numbers
 
-- **Part size** trades requests for resilience. A failed part is sent again
-  whole: 8 MiB parts waste little on a flaky link; 512 MiB parts waste a lot.
-  But there are at most 10,000 parts, so a 1 TB object needs parts of at
-  least 100 MiB. The transfer manager raises the chunk size by itself when a
-  file would need more than 10,000 parts.
-- **Concurrency** helps until something else is the limit: your uplink, the
-  gateway, or botocore's connection pool (`max_pool_connections`, 10 by
-  default). More threads than pooled connections gives `Connection pool is
-  full` warnings and no extra speed.
-- **Memory:** each thread holds a chunk while it sends it, so roughly
-  `max_concurrency × multipart_chunksize` for an upload.
+- **Part size and the 10,000-part limit.** Smaller parts (like 8 MiB) waste
+  less work when a flaky link drops a part; larger parts mean fewer requests.
+  Because S3 caps multipart uploads at 10,000 parts, the transfer manager's
+  `ChunksizeAdjuster` automatically **doubles** `multipart_chunksize` (8 → 16 →
+  32 → 64 → 128 MiB, and so on) whenever a file would otherwise exceed 10,000
+  parts. Your chunk size is a preference, not a hard promise.
+- **Concurrency and connection pools.** Raising `max_concurrency` above
+  `botocore`'s default connection pool (`max_pool_connections=10`) makes extra
+  threads wait and triggers `Connection pool is full` warnings—raise both
+  together if you tune higher.
+- **Memory.** Each active upload thread buffers one chunk in RAM, so peak
+  buffer memory is roughly `max_concurrency × multipart_chunksize`.
 
-### The task
+## The task
 
-The starter uploads a 25 MiB export and downloads it again, with a
-configuration someone wrote to "keep it simple". Change the configuration so
-that the file goes up in **5 MiB parts** (the smallest part size S3 allows),
-**several at a time**, and comes back down as parallel ranged GETs. Print the
-SHA-256 of the downloaded copy.
+The starter uploads a 25 MiB export and downloads it back using a
+`TransferConfig` someone simplified to single-threaded single-part transfers.
+Update the configuration so the file uploads in **5 MiB parts** (S3's minimum
+part size) with **multiple parts in flight concurrently**, and downloads back
+via parallel ranged `GetObject` requests. Print the SHA-256 of the downloaded
+file.
 
-The checks count the parts and ranges in the request list and measure how
-many overlapped in time.
+The checks verify the hash, count the parts and ranged downloads in the request
+list, and confirm that transfers overlapped in time.

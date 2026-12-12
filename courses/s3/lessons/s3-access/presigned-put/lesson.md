@@ -86,23 +86,25 @@ the store sends back when it is downloaded. An "avatar" stored as `text/html`
 is a web page, served from your storage domain, that runs whatever script the
 uploader put in it.
 
-What a presigned PUT does **not** limit:
+## What a presigned PUT does **not** limit
 
-- **Size.** A signed PUT accepts any body length up to the store's single-PUT
-  limit (5 GiB on AWS). Signing `ContentLength` is possible but awkward for
-  clients; the next lesson's POST policies limit size properly.
-- **How many times.** Until it expires, the URL can overwrite the object again
-  and again. Keep `ExpiresIn` as short as the client needs.
+- **File size.** A signed `PUT` accepts any body up to the store's single-PUT
+  limit (5 GiB on AWS). Signing an exact `ContentLength` is awkward for
+  clients; browser POST policies handle size ranges much better.
+- **Upload count.** Until it expires, the URL can overwrite the key repeatedly.
+  Keep `ExpiresIn` as short as the client actually needs.
 
 ## Common traps
 
-- **Not signing the content type.** The upload works, and so does any other type.
-- **A long expiry "to be safe".** An upload URL that lives for a day is a day
-  in which anyone who sees it can replace the file.
+- **Omitting `ContentType` from `Params`.** Without it in the signature, an
+  uploader can store `text/html` under an avatar key and serve active scripts
+  from your storage domain.
+- **Setting a generous expiry "just in case."** A 24-hour upload URL leaves a
+  24-hour window in which anyone who sees the link can overwrite the object.
 
-### The task
+## The task
 
-Print a presigned PUT URL that lets a client upload `avatars/user-1042.png`
-as `image/png`, valid for 5 minutes, on a line of its own. The checker uploads
-with it, with the right type and with a wrong one, tries it on another user's
-avatar, and tries to download with it.
+Print a presigned `PUT` URL on its own line that lets a client upload
+`avatars/user-1042.png` with `Content-Type: image/png`, valid for 5 minutes.
+The checker tests uploading with both `image/png` and `text/html`, swapping the
+key to another user's avatar, and attempting a `GET`.

@@ -26,7 +26,7 @@ quiz:
     - {id: denied, label: "403, because folders can be listed but not read"}
     answer: notfound
     hint: Think of a bucket as a map from strings to objects. Which strings are keys in it?
-    explanation: "Measured in this lab: a HEAD on a \"folder\" with no marker object answered 404, with objects below it. Keys are plain strings; `invoices/2026/` exists only if something wrote that exact key, as consoles do when you click \"create folder\". To ask whether a folder has anything in it, list with that prefix and `MaxKeys=1`."
+    explanation: "Keys are plain strings, not directories. `HEAD` on `invoices/2026/` returns 404 unless someone explicitly wrote a zero-byte marker object under that exact key (as web consoles do when you click 'Create folder'). To check whether any objects live under a prefix, call `ListObjectsV2` with that prefix and `MaxKeys=1`."
   - id: keycount
     prompt: |
       `list_objects_v2(Bucket=b, Prefix='tenants/', Delimiter='/')` answers with
@@ -39,7 +39,7 @@ quiz:
     - {id: markers, label: "There are 10 zero-byte folder markers and no other objects"}
     answer: prefixes
     hint: What does a delimiter do to every key that has another `/` after the prefix?
-    explanation: "`KeyCount` counts the entries in the response, and with a delimiter each common prefix is one entry however many keys it stands for. In the lab's evidence run this exact listing answered `KeyCount: 10` over 10 tenants holding 300 objects each, 3,001 keys in all (one of them a folder marker). To count objects, list without a delimiter and count `Contents` on every page."
+    explanation: "`KeyCount` counts the entries returned in the response, and with a delimiter each common prefix counts as one entry no matter how many keys sit underneath it. Ten tenants holding 300 objects each still answer `KeyCount: 10` here. To count actual objects, list without a delimiter and count `Contents` across every page."
   - id: prefix-match
     multiple: true
     prompt: |
@@ -57,7 +57,7 @@ quiz:
     prompt: |
       A thumbnail service's only permission is `s3:GetObject` on `uploads/*`.
       It asks for `uploads/7f3a.png`, which has not been uploaded yet.
-      What does it get from the store in this lab?
+      What does the store answer?
     options:
     - {id: denied, label: "403 AccessDenied"}
     - {id: nokey, label: "404 NoSuchKey"}
@@ -65,7 +65,7 @@ quiz:
     - {id: nobucket, label: "404 NoSuchBucket"}
     answer: denied
     hint: Saying "no such key" tells the caller something about what the bucket holds. Which permission protects that?
-    explanation: "Measured in this lab: a user with only `s3:GetObject` got 403 AccessDenied for a missing key, and 404 NoSuchKey once it also had `s3:ListBucket`. AWS behaves the same way. So a 403 from a GET does not prove that the object exists, and code that waits for a 404 to decide \"not uploaded yet\" never sees one. Grant `s3:ListBucket` when callers need to tell the two apart."
+    explanation: "Without `s3:ListBucket`, S3 refuses to reveal whether a key exists and answers `403 AccessDenied` even when the key is missing (both AWS S3 and Ceph RGW behave this way). Code that waits for a `404` to detect 'not uploaded yet' will never see one unless the caller is also granted `s3:ListBucket`."
   - id: writers
     prompt: |
       Eight workers each PUT a different JSON body to `state/index.json` at the same
@@ -77,13 +77,12 @@ quiz:
     - {id: mixed, label: "All eight succeed; the object may mix bytes of several bodies"}
     answer: lastwins
     hint: Does a plain PUT carry anything the store could use to refuse it?
-    explanation: "Measured in this lab: all eight PUTs succeeded and the object held one complete body (`{\"writer\": 6}`). Each PUT replaces the whole object atomically, so readers never see a mix, and the store takes no locks, so seven updates are lost without an error. To refuse a second writer, make the write conditional: `If-None-Match: *` for create-only, which this store supports."
+    explanation: "All eight PUTs succeed and the object holds whichever writer finished last, intact. Each PUT replaces the whole object atomically so readers never see mixed bytes, but the store takes no locks, so seven updates are silently lost. To refuse a second writer, attach a conditional header such as `If-None-Match: *` for create-only writes."
 ---
 
-Five short situations, each taken from code that people write against object
-stores. Every answer was observed on this lab's Ceph RGW 19.2.3 in the course's
-evidence runs (`docs/evidence/listing.out` and `docs/evidence/semantics.out`),
-and where AWS behaves differently the explanation says so.
+Before moving on to large transfers and access control, test your mental model
+against five situations pulled straight from real application bugs.
 
-Read each one as the store sees it: a flat map from keys to whole objects,
-listed in pages, answering each request on its own.
+Approach every question the way an object store actually sees it: a flat map
+from string keys to whole objects, listed in pages, answering each HTTP request
+on its own.

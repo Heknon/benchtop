@@ -40,63 +40,86 @@ checks:
   title: The program finished without an error
 hints:
 - "`boto3.client('s3')` with no arguments reads the endpoint, keys and region from the environment the lab sets."
-- "The bucket's name is in the `BUCKET` environment variable: `os.environ['BUCKET']`."
-- "`s3.put_object(Bucket=bucket, Key='hello.txt', Body=b'...')`, then `s3.get_object(Bucket=bucket, Key='hello.txt')['Body'].read()`."
+- "Read the bucket name from `os.environ['BUCKET']`, and pass `Body` as `bytes` (`b'...'`), not a `str`."
+- "Use `put_object(Bucket=..., Key=..., Body=...)` to write and `get_object(Bucket=..., Key=...)['Body'].read()` to read the bytes back."
 ---
 
-An object store keeps **objects** in **buckets**. An object is a blob of bytes
-plus a little metadata, stored under a **key**, a string you choose. There is
-no file system underneath you can walk, no directories to create first, and no
-partial overwrite: you write a whole object, and you read it back whole (or a
-byte range of it, later in the course).
+If you are used to a local filesystem, object storage can feel oddly strict at
+first. You cannot `mkdir` a directory, you cannot open a file to append a line
+at the end, and you cannot edit ten bytes in the middle. That simplicity is the
+reason object stores scale to billions of files across thousands of disks: every
+write replaces a whole blob, and every read fetches it by name.
 
-Every operation is an HTTP request. `PutObject` is `PUT /bucket/key` with the
-bytes as the body; `GetObject` is `GET /bucket/key`. Every request is signed
-with your secret key (AWS Signature Version 4), and the store checks the
-signature before doing anything. The SDK, boto3 here, builds and signs these
-requests for you.
+## Buckets, keys, and objects
 
-### Where the SDK gets its settings
+An object store keeps **objects** inside **buckets**:
 
-You will not see a URL or a key in a well-written program. boto3 reads them
-from the environment, in a fixed order: explicit arguments, then environment
-variables, then config files. The lab sets these for every run:
+- A **bucket** is a top-level container with a name (similar to a database or
+  volume).
+- A **key** is the full string name you store an object under, such as
+  `hello.txt` or `notes/2026/today.txt`.
+- An **object** is the raw bytes you store plus a small set of metadata
+  headers.
+
+```text
+PUT /<bucket>/hello.txt  --> stores bytes under "hello.txt"
+GET /<bucket>/hello.txt  <-- returns bytes + headers
+```
+
+Every S3 operation is an HTTP request. `PutObject` is a `PUT` with the object's
+bytes as the request body; `GetObject` is a `GET` that streams those bytes back.
+Each request is signed with your secret key using **AWS Signature Version 4**
+(SigV4) so the store can verify who sent it before touching any data. An SDK
+like `boto3` builds, signs, and parses these HTTP requests for you.
+
+## Where the SDK gets its settings
+
+Well-written S3 code does not hard-code endpoints or keys. Instead, `boto3`
+reads settings in a fixed order: explicit arguments first, then environment
+variables, then config files. For every run, the lab sets:
 
 | Variable | What it is |
 |---|---|
 | `AWS_ENDPOINT_URL` | the store's address (here, a request recorder in front of Ceph RGW) |
-| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | credentials for a user created just for this run |
-| `AWS_DEFAULT_REGION` | `us-east-1`; RGW accepts it, and SigV4 signatures include a region |
-| `BUCKET` | a bucket the lab created for this run |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | credentials for a temporary user created for this run |
+| `AWS_DEFAULT_REGION` | `us-east-1`; SigV4 signatures always include a region name |
+| `BUCKET` | the name of the bucket created for this run |
 
-The same program runs against AWS S3, Ceph RGW, StorageGRID or MinIO by
-changing only these values. That is the point of S3 as an API: vendors differ
-in what they implement (you will meet the differences), not in how you talk to
-them.
-
-### The task
-
-Write a program that:
-
-1. creates an S3 client from the environment,
-2. writes an object with key `hello.txt` and body `hello, object storage`
-   to the bucket named in `BUCKET`,
-3. reads it back and prints the body.
-
-The checks read your bucket afterwards and look at the requests your program
-made.
+Because configuration lives outside your code, the same program works against
+AWS S3, Ceph RGW, StorageGRID, or MinIO just by changing those environment
+variables.
 
 ```python
+import os
 import boto3
 
 s3 = boto3.client("s3")
-s3.put_object(Bucket="my-bucket", Key="notes/today.txt", Body=b"...")
-data = s3.get_object(Bucket="my-bucket", Key="notes/today.txt")["Body"].read()
+bucket = os.environ["BUCKET"]
+
+s3.put_object(Bucket=bucket, Key="notes/today.txt", Body=b"draft")
+body = s3.get_object(Bucket=bucket, Key="notes/today.txt")["Body"].read()
+print(body.decode("utf-8"))
 ```
 
-### What to notice in the results
+Notice two details: `put_object` expects `bytes` (like `b"draft"`), and
+`get_object` returns a dictionary whose `"Body"` is a stream you read with
+`.read()` and decode to text if you want to print it cleanly.
 
-Open the request list after your run. You will see two requests, each with an
-operation name, a status and byte counts. Writing the same key again replaces
-the object completely; there is no append. You will rely on that later when
-you learn why concurrent writers lose updates.
+## The task
+
+Write a program that:
+
+1. creates an S3 client using the environment variables,
+2. writes an object with key `hello.txt` and exact body `hello, object storage`
+   (no trailing newline) to the bucket named in `BUCKET`,
+3. reads it back from the store and prints the text.
+
+The checks inspect your bucket afterwards and verify the HTTP requests your
+program sent.
+
+### What to look for
+
+Open the request list after your run. You should see two requests—one
+`PutObject` and one `GetObject`—each with its HTTP status and byte count.
+Writing to the same key a second time replaces the entire object; there is no
+append operation.

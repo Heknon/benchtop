@@ -71,42 +71,63 @@ without the key answered `400 InvalidArgument`, and so did a `GET` with the
 wrong one.
 
 ```python
-s3.put_object(Bucket=bucket, Key="invoices/INV-1042.pdf", Body=data,
-              SSECustomerAlgorithm="AES256", SSECustomerKey=key)    # key: 32 bytes
-s3.get_object(Bucket=bucket, Key="invoices/INV-1042.pdf",
-              SSECustomerAlgorithm="AES256", SSECustomerKey=key)
+import os
+
+# SSE-KMS: the store asks KMS to encrypt/decrypt on your behalf
+s3.put_object(
+    Bucket=bucket, Key="invoices/INV-1042.pdf", Body=data,
+    ServerSideEncryption="aws:kms", SSEKMSKeyId="lab-key",
+)
+
+# SSE-C: your app supplies a 32-byte (256-bit) key on every PUT and GET
+key = os.urandom(32)
+s3.put_object(
+    Bucket=bucket, Key="invoices/INV-1043.pdf", Body=data,
+    SSECustomerAlgorithm="AES256", SSECustomerKey=key,
+)
+s3.get_object(
+    Bucket=bucket, Key="invoices/INV-1043.pdf",
+    SSECustomerAlgorithm="AES256", SSECustomerKey=key,
+)
 ```
 
-### What this store supports
+## What this store supports
 
-Measured in the lab: SSE-S3 (`AES256`) is refused with `400 InvalidArgument`,
-because it needs a key backend this store does not have configured; SSE-KMS
-with the key id `lab-key` works, and `HeadObject` reports
-`ServerSideEncryption: aws:kms` and `SSEKMSKeyId: lab-key`; SSE-KMS without a
-key id, or with an unknown one, is refused. A bucket default
-(`put_bucket_encryption` with `aws:kms` and `lab-key`) is accepted and applies
-to plain uploads. AWS encrypts every new object with SSE-S3 by default; on
-Ceph RGW and StorageGRID, encryption is whatever the operator configured.
+Unlike AWS S3 (which encrypts every new object with SSE-S3 by default), private
+stores only support the encryption backends their operator configured. On this
+Ceph RGW gateway:
 
-The lab serves plain HTTP and has `rgw_crypt_require_ssl` turned off. RGW's
-default is on: it refuses requests that send or ask for encryption keys
-without TLS, since an SSE-C key in a plain HTTP header is a key given away.
+- **SSE-S3 (`AES256`)** is refused with `400 InvalidArgument`.
+- **SSE-KMS (`aws:kms`)** works with `SSEKMSKeyId="lab-key"` (missing or
+  unknown key ids are refused), and objects read back transparently with a
+  plain `GET`.
+- **SSE-C** works with any 32-byte key; reading without the key or with a
+  wrong key fails with `400 InvalidArgument`.
+
+(The lab runs over plain HTTP with `rgw_crypt_require_ssl` disabled. In
+production RGW keeps it on by default so SSE-C keys are never sent in the clear
+over unencrypted HTTP.)
 
 ## Common traps
 
-- **Falling back silently.** Code that catches the encryption error and
-  stores the file unencrypted "for now" is how unencrypted data ends up in a
-  bucket everyone believes is encrypted.
-- **SSE-C without a plan for the key.** It must be stored somewhere safe and
-  sent with every read, by every service, forever.
-- **Assuming SSE-S3 exists.** It is the AWS default and is missing here.
+- **Falling back silently to unencrypted storage.** Catching an encryption
+  error and storing the object in the clear "for now" is how sensitive files
+  end up unencrypted in a bucket everyone assumes is protected.
+- **Using SSE-C without a key-management plan.** Lose the 32-byte key and the
+  object is permanently unreadable.
+- **Assuming SSE-S3 is always available.** Always test your store's encryption
+  modes before deploying.
 
-### The task
+## The task
 
-The starter asks for SSE-S3, gets refused, and stores both files in the clear.
-Store `payroll/2026-12.csv` with SSE-KMS and the lab's key, and
-`contracts/supplier-2027.pdf` with SSE-C under a key your program generates.
-Read the SSE-C object back with its key to prove the round trip.
+The starter asks for SSE-S3, catches the error, and falls back to storing both
+files unencrypted. Fix it so that:
 
-The checker looks at how each object is stored, and reads both as the owner
-without sending any key.
+1. `payroll/2026-12.csv` is stored with **SSE-KMS** using `lab-key`.
+2. `contracts/supplier-2027.pdf` is stored with **SSE-C** using a 32-byte key
+   your program generates, then read back with that same key to confirm the
+   round trip.
+
+The checker verifies each object's encryption state and confirms that the
+owner can read the SSE-KMS object without a key while the SSE-C object cannot
+be read without its key.
