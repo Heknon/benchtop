@@ -128,7 +128,7 @@ execution path. Count parameters take a number (exactly), `{min, max}` or a stri
   - Services:
     - `checkout` produces Avro orders and a `created` update. It is the load generator.
     - `payments` is a three-member cooperative-sticky group on `orders`. It calls a payment-provider stub, writes `paid` updates and counts duplicate charges.
-    - `notifications` (group `notifications-v2`) sends an email for every order.
+    - `notifications` (group `notifications`; the `notifications-group-renamed` fault moves it to `notifications-v2`, and its reset deletes that group) sends an email for every order.
     - `ledger` is a transactional consume-process-produce from `order-updates` into `ledger-entries`.
     - `dashboard` reads `ledger-entries` with read_committed and shows revenue.
     - `fulfilment` is a Kafka Streams app in Java. It joins `created` and `paid` updates within two minutes into `shipments`.

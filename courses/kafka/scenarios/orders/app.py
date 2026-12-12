@@ -547,6 +547,20 @@ def reset(svc: str) -> list[dict]:  # noqa: C901
     if svc == "notifications":
         restart("notifications")
         steps.append({"step": "notifications on group notifications", "ok": True})
+        # Forget the renamed deploy's group, so the next drill's renamed consumer starts at latest again.
+        admin = AdminClient(CONF)
+        for attempt in range(10):
+            try:
+                admin.delete_consumer_groups(["notifications-v2"])["notifications-v2"].result(10)
+                steps.append({"step": "group notifications-v2 deleted", "ok": True})
+                break
+            except Exception as e:
+                if "GROUP_ID_NOT_FOUND" in str(e):
+                    break
+                if attempt == 9 or "NON_EMPTY_GROUP" not in str(e):
+                    steps.append({"step": "group notifications-v2 deleted", "ok": False, "error": str(e)[:200]})
+                    break
+                time.sleep(2)  # the renamed consumer is still leaving
     if svc == "ledger":
         if S.hung is not None:
             try:
