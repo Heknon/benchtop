@@ -23,9 +23,11 @@ import uuid
 from . import Trial, trial
 
 
-def _scene(t: Trial, topic: str, strategy: str, settle_s: float, after_s: float, record_ms: float) -> list[float]:
-    """Three members, then a fourth joins. Returns, for each of the first three, the seconds
-    it spent after the join holding no partition at all (nothing it could process)."""
+def _scene(t: Trial, topic: str, strategy: str, settle_s: float, after_s: float, record_ms: float,
+           publish) -> bool:
+    """Three members, then a fourth joins. Passes `publish`, for each of the first three, the
+    seconds it spent after the join holding no partition at all (nothing it could process),
+    as soon as the window closes: before the members leave, which can take several seconds."""
     group = f"trial-cooperative-rebalancing-{strategy.split('-')[0]}-{uuid.uuid4().hex[:6]}"
     done = threading.Event()
     joined = [0.0]
@@ -65,7 +67,7 @@ def _scene(t: Trial, topic: str, strategy: str, settle_s: float, after_s: float,
         th.start()
     if not t.sleep(settle_s):
         done.set()
-        return []
+        return False
     joined[0] = time.time()
     th = threading.Thread(target=member, args=(3,), daemon=True)
     th.start()
@@ -75,11 +77,11 @@ def _scene(t: Trial, topic: str, strategy: str, settle_s: float, after_s: float,
         if empty_since[n] is not None:
             stopped[n] += time.time() - max(empty_since[n], joined[0])
             empty_since[n] = time.time()
-    snapshot = stopped[:3]
+    publish(stopped[:3])
     done.set()
     for th in threads:
         th.join(15)
-    return snapshot
+    return True
 
 
 @trial("cooperative-rebalancing")
@@ -104,13 +106,15 @@ def cooperative_rebalancing(t: Trial, partitions: int = 6, rate: int = 300, sett
     try:
         for code, strategy in ((1, "range"), (2, "cooperative-sticky")):
             t.set("strategy", code)
-            gaps = _scene(t, topic, strategy, settle_s, after_s, record_ms)
-            if not gaps:
+
+            def publish(gaps: list[float], name: str = strategy.split("-")[0]) -> None:
+                t.set("pause_ms", 1000 * sum(gaps) / len(gaps))
+                t.set("max_pause_ms", 1000 * max(gaps))
+                t.set("members_paused", sum(1 for g in gaps if g > 1.0))
+                t.set(f"pause_ms_{name}", 1000 * sum(gaps) / len(gaps))
+
+            if not _scene(t, topic, strategy, settle_s, after_s, record_ms, publish):
                 return
-            t.set("pause_ms", 1000 * sum(gaps) / len(gaps))
-            t.set("max_pause_ms", 1000 * max(gaps))
-            t.set("members_paused", sum(1 for g in gaps if g > 1.0))
-            t.set(f"pause_ms_{strategy.split('-')[0]}", 1000 * sum(gaps) / len(gaps))
     finally:
         stop_load.set()
         load.join(15)

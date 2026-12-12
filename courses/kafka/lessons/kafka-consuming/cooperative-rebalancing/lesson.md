@@ -18,7 +18,7 @@ experiment:
     threshold: 500
   baseline_s: 30
   inject: {lab: {trial: cooperative-rebalancing, partitions: 6, rate: 300, settle_s: 15, after_s: 15, record_ms: 20}}
-  duration_s: 80
+  duration_s: 100
   recovery_s: 25
 quiz:
   questions:
@@ -45,7 +45,7 @@ quiz:
     - id: cooperative
       kind: value
       prompt: In the second scene (`cooperative-sticky`), how long on average was each original member left without any partition?
-      window: [110, 132]
+      window: [105, 128]
       unit: " ms"
       options:
         - {id: none, label: "Under 0.1 s", min: -1, max: 100}
@@ -114,9 +114,9 @@ The first scene uses `range`, the second `cooperative-sticky`. The metric
 `members_paused` counts the original members that were empty-handed for over a
 second.
 
-Timeline: 30 s baseline, then the trial (the first value appears about 35
-seconds into the inject phase, the second about 35 seconds later), then 25 s of
-recovery.
+Timeline: 30 s baseline, then 100 s of trial (the first value appears about 35
+seconds into it, the second about 30 seconds later and stays until the trial
+ends), then 25 s of recovery.
 
 ## Try it
 
