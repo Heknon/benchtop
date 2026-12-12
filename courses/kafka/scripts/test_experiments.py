@@ -112,11 +112,16 @@ def one(lid: str) -> tuple[bool, list[str], dict]:
     if act.get("status") not in ("done", "aborted"):
         notes.append(f"run ended {act.get('status')}: {act.get('reason')}")
     samples = act.get("samples") or []
+    # A lab trial's value (keys moved, records skipped) exists only while the trial runs, so a
+    # trial experiment has samples during inject only. Every other experiment needs all phases.
+    exp = meta.get("experiment") or {}
+    trial = any(isinstance(v, dict) and "trial" in v for v in (exp.get("inject") or {}).values()) or any(
+        isinstance(v, dict) and "trial" in v for st in exp.get("steps") or [] for v in (st.get("faults") or {}).values())
     for ph in act.get("phases") or []:
         vals = [v for t, v in samples if ph["start"] <= t / 1000 < ph["end"]]
         mean = round(sum(vals) / len(vals), 2) if vals else None
         print(f"     {ph['name']:<9} n={len(vals):<3} mean={mean}", flush=True)
-        if not vals:
+        if not vals and not (trial and ph["name"] != "inject"):
             notes.append(f"no samples in {ph['name']}")
     extra: dict = {"status": act.get("status"), "answers": {}}
     for q in (meta.get("quiz") or {}).get("questions", []):
