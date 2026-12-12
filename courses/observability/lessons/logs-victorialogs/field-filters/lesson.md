@@ -5,6 +5,9 @@ kind: query
 minutes: 6
 concepts: [field filter, exact match, service.name, severity_text, resource attributes]
 assumes: [LogsQL word filters and _time]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 query:
   backend: victorialogs
   language: logsql

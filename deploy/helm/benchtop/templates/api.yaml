@@ -73,9 +73,11 @@ spec:
             - name: BENCHTOP_RELOAD
               value: "false"
             - name: BENCHTOP_COURSES_DIR
-              value: {{ .Values.image.coursesDir | quote }}
+              value: {{ include "benchtop.coursesDir" . | quote }}
             - name: BENCHTOP_COURSES
               value: {{ include "benchtop.coursesList" . | quote }}
+            - name: BENCHTOP_COURSES_DISABLED
+              value: {{ include "benchtop.coursesDisabled" . | quote }}
             {{- if include "benchtop.tfOn" . }}
             {{- $t := .Values.courses.terraform }}
             # Terraform course
@@ -382,6 +384,11 @@ spec:
               mountPath: /etc/benchtop/terraform
               readOnly: true
             {{- end }}
+            {{- if .Values.courses.extra.volume }}
+            - name: team-courses
+              mountPath: {{ .Values.courses.extra.mountPath }}
+              readOnly: true
+            {{- end }}
             {{- with $a.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -389,6 +396,10 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 256Mi
+        {{- with .Values.courses.extra.volume }}
+        - name: team-courses
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         {{- if include "benchtop.tfOn" . }}
         {{- $admin := printf "%s-terraform-admin" (include "benchtop.fullname" .) }}
         - name: tf-workspaces

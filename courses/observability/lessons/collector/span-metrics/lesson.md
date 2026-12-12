@@ -6,6 +6,9 @@ filename: collector.yaml
 minutes: 9
 concepts: [connectors, spanmetrics, RED metrics]
 assumes: [Collector pipelines, Histograms]
+sources:
+  - "deploy/collector/base.yaml"
+  - "target/opentelemetry-collector-contrib/connector/spanmetricsconnector/config.go#Config"
 runtime:
   service: catalog
 collector:

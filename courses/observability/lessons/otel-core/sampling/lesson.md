@@ -5,6 +5,12 @@ kind: code
 minutes: 8
 concepts: [head sampling, TraceIdRatioBased, ParentBased, tail sampling]
 assumes: [Setting up the SDK yourself]
+sources:
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/resources/__init__.py#Resource"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/__init__.py#TracerProvider"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/sampling.py#ParentBased"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/sampling.py#TraceIdRatioBased"
+  - "target/opentelemetry-python/exporter/opentelemetry-exporter-otlp-proto-http/src/opentelemetry/exporter/otlp/proto/http/trace_exporter/__init__.py#OTLPSpanExporter"
 runtime:
   service: search-api
   auto_instrument: false

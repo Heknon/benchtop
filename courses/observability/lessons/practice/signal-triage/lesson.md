@@ -5,6 +5,11 @@ kind: quiz
 minutes: 12
 concepts: [signal choice, metrics vs spans vs logs, span events, baggage, profiling, cardinality, PII]
 assumes: [Spans, Metrics, Structured logs]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#add_event"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/baggage/__init__.py#set_baggage"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/_logs/_internal/__init__.py#LoggingHandler"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
 quiz:
   questions:
     - id: dashboard-rate

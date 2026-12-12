@@ -5,6 +5,10 @@ kind: code
 minutes: 8
 concepts: [structured logging, log attributes, extra]
 assumes: [Python logging]
+sources:
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/_logs/_internal/__init__.py#LoggingHandler"
+  - "scenarios/shop/app.py#apply_chaos"
+  - "backends/victorialogs/collector.yaml"
 runtime:
   service: order-service
 checks:

@@ -5,7 +5,10 @@ grounded in its real code and configuration.
 
 **Read:** `docs/environment.md`, then the target codebase or technology:
 source, configs, docs, examples, tests, changelog, and the way it's deployed.
-Use only what is on disk; there is no issue tracker or web search.
+Then the research sources `environment.md` lists: web search and vendor docs
+when online; on an air-gapped network, the internal ones (Sourcegraph across
+every repo that uses the target, the internal docs site or wiki, runbooks,
+postmortems, internal tickets). Use only sources that report lists.
 
 **Produce:** `docs/concept-map.md`, from [`templates/concept-map.md`](../templates/concept-map.md).
 
@@ -22,6 +25,12 @@ Use only what is on disk; there is no issue tracker or web search.
      changelog entries; regression tests; `FIXME`, `XXX` and "note:" comments;
      warnings and "common mistakes" in the docs folder; FAQ or troubleshooting pages
    - the "getting started" path in the official docs
+   - beyond the disk, if `environment.md` lists them: the project's issue
+     tracker and release notes, known-issue and troubleshooting pages, Stack
+     Overflow and forum threads (online); internal runbooks, postmortems,
+     tickets and Sourcegraph searches for how teams configure and call the
+     target (air-gapped). Cite them as `url:<address>` in "Confusion
+     evidence"; they count as evidence for confusion and frequency scores
 3. [ ] **List candidate concepts.** One concept is one idea a learner can use or
    misuse: "context propagation", "connection pool sizing", "retry policy".
    Size by core source (all of the main package, excluding tests, docs and
@@ -43,8 +52,9 @@ Use only what is on disk; there is no issue tracker or web search.
    incidents in phase 2. **Confirm each one** by reading the code path or
    running a short script against the installed target, at the exact version
    the course pins; keep the script and its output in `docs/evidence/` and
-   mark the row "confirmed". Memory of how a system behaves is often wrong,
-   and versions differ: RabbitMQ 3.13.7 stops setting `redelivered` on a queue
+   mark the row "confirmed". Memory, web pages and wikis about how a system
+   behaves are often wrong or describe another version, so use them to find
+   failure modes, never to confirm them: RabbitMQ 3.13.7 stops setting `redelivered` on a queue
    that recovered transient messages, which no documentation says.
 7. [ ] **Write the deliberate gaps.** Concepts you saw and chose not to teach,
    each with a reason (out of scope, deprecated, too rare, needs hardware...).
@@ -72,3 +82,6 @@ Use only what is on disk; there is no issue tracker or web search.
   organised for reference, not for learning.
 - Scoring everything 4–5. Force a spread: at most a quarter of the concepts get priority ≥ 12.
 - Citing a directory when the concept lives in one file or one config key.
+- Citing only a URL. A web page or wiki entry supports a score; every concept
+  still needs at least one artifact in the target itself.
+- Marking a failure mode "confirmed" because a blog post or runbook says so.

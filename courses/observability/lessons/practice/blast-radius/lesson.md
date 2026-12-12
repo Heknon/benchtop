@@ -5,6 +5,13 @@ kind: experiment
 minutes: 8
 concepts: [blast radius, error propagation, dependencies]
 assumes: [Your first experiment, Error ratios]
+sources:
+  - "scenarios/shop/app.py#apply_chaos"
+  - "scenarios/shop/app.py#set_chaos"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ["victoriametrics:explore", "victoriametrics:dashboards"]
 experiment:
   hypothesis: Storefront checkout success stays above 90% when 30% of payment calls fail.

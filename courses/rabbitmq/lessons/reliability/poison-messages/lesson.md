@@ -5,7 +5,7 @@ kind: code
 minutes: 10
 sources:
 - "metric:rabbitmq_global_messages_redelivered_total"
-- "course/evidence/amqp_basics.py"
+- "docs/evidence/amqp_basics.py"
 concepts: [poison-messages, nack-requeue, dead-lettering]
 assumes: [Nack, reject and requeue]
 runtime: {timeout: 25}

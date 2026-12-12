@@ -71,13 +71,13 @@ with a near miss.
 
 | Incident | Fault applied | Evidence during fault | Evidence when healthy | Start-time answer |
 |---|---|---|---|---|
-| incidents/payments-permission-denied | `ci-apply:namespace-labels`, `pod-restart:payments` | PASS | FAILS as expected | recorded start within 2 s of the CI run's start (tolerance 90 s) |
-| incidents/capacity-dips | `oc-create:hpa-shop`, `ci-apply:docs-only` | PASS | FAILS as expected | within 10 s of the first drop in ready replicas |
-| incidents/stuck-lock | `ci-apply-killed`, `ci-apply:docs-only` | PASS | FAILS as expected | within 9 s of the lock Lease's creation |
-| incidents/legacy-cleanup | `ci-apply:remove-legacy`, `ci-apply:docs-only` | PASS | FAILS as expected | within 14 s of the first failed request to the shop |
-| incidents/staging-in-prod | `ci-apply:wrong-varfile` | PASS | FAILS as expected | within 6 s of the CI run's start |
-| incidents/hardening-503 | `ci-apply:module-bump` | PASS | FAILS as expected | within 2 s of the CI run's start |
-| incidents/config-not-live | `ci-apply:configmap-only` | PASS | FAILS as expected | within 2 s of the CI run's start; every pod started before it (the proof answer) |
+| terraform-incidents/payments-permission-denied | `ci-apply:namespace-labels`, `pod-restart:payments` | PASS | FAILS as expected | recorded start within 2 s of the CI run's start (tolerance 90 s) |
+| terraform-incidents/capacity-dips | `oc-create:hpa-shop`, `ci-apply:docs-only` | PASS | FAILS as expected | within 10 s of the first drop in ready replicas |
+| terraform-incidents/stuck-lock | `ci-apply-killed`, `ci-apply:docs-only` | PASS | FAILS as expected | within 9 s of the lock Lease's creation |
+| terraform-incidents/legacy-cleanup | `ci-apply:remove-legacy`, `ci-apply:docs-only` | PASS | FAILS as expected | within 14 s of the first failed request to the shop |
+| terraform-incidents/staging-in-prod | `ci-apply:wrong-varfile` | PASS | FAILS as expected | within 6 s of the CI run's start |
+| terraform-incidents/hardening-503 | `ci-apply:module-bump` | PASS | FAILS as expected | within 2 s of the CI run's start |
+| terraform-incidents/config-not-live | `ci-apply:configmap-only` | PASS | FAILS as expected | within 2 s of the CI run's start; every pod started before it (the proof answer) |
 
 Each drill also checks its answers on the live system: the commit and CI log that caused it, the
 objects the fault left (an HPA on the cluster and none in the repository; a default-deny
@@ -107,6 +107,6 @@ through `env_from`), and resets in 3–57 s afterwards.
 | Accounts and progress against a real Postgres | No database in this sandbox; the tests skip the Postgres variant without `TF_LAB_TEST_DATABASE_URL` | The CI `server` job runs them against `postgres:17-alpine`. |
 | Deployment chart | The lab has no Helm chart; Compose plus MicroShift is the deployment | Not applicable. |
 | Lesson and incident suites with no network at all | The cluster is a separate host, so with networking disabled there is nothing to grade against. The air-gap test (cluster reachable, internet not) covers the offline promise. | Not applicable. |
-| NetworkPolicy enforcement (hardening-503's 503s, network-policy's traffic probe denying) | The sandbox CNI doesn't enforce policy; the lessons detect this with a canary and fall back to checking the policy objects | On a cluster that enforces NetworkPolicy, run `verify_lessons.py openshift/network-policy` and `incident_suite.py incidents/hardening-503`, and expect the shop's availability to drop during the drill. |
+| NetworkPolicy enforcement (hardening-503's 503s, network-policy's traffic probe denying) | The sandbox CNI doesn't enforce policy; the lessons detect this with a canary and fall back to checking the policy objects | On a cluster that enforces NetworkPolicy, run `verify_lessons.py openshift/network-policy` and `incident_suite.py terraform-incidents/hardening-503`, and expect the shop's availability to drop during the drill. |
 | `check_sources.py` in CI | It reads `target/` (source copies without history), which isn't committed | Run locally (above). |
 | The CI workflow itself | Written (`.github/workflows/ci.yml`); not yet run on GitHub | Push to the default branch or open a PR. |

@@ -4,6 +4,9 @@
 # On OpenShift, use the Helm chart in deploy/helm/benchtop instead.
 set -euo pipefail
 cd "$(dirname "$0")"
+# Git Bash (Windows) rewrites arguments like /lab/prepare.sh into Windows paths;
+# every path this script passes to a container is a Linux path inside it.
+export MSYS_NO_PATHCONV=1
 
 if [ -n "${BENCHTOP_ENGINE:-}" ]; then engine=$BENCHTOP_ENGINE
 elif command -v docker >/dev/null 2>&1; then engine=docker
@@ -47,7 +50,9 @@ prepare_cluster() {
   timeout 900 bash -c "until [ \"\$($engine exec $cid systemctl is-active microshift 2>/dev/null)\" = active ]; do sleep 5; done"
   local env=()
   if [ -n "${LAB_EXTRA_CA:-}" ]; then
-    "$engine" cp "$LAB_EXTRA_CA" "$cid:/root/lab-extra-ca.crt"
+    local ca=$LAB_EXTRA_CA
+    command -v cygpath >/dev/null 2>&1 && ca=$(cygpath -m "$ca")
+    "$engine" cp "$ca" "$cid:/root/lab-extra-ca.crt"
     env=(-e LAB_EXTRA_CA=/root/lab-extra-ca.crt)
   fi
   "$engine" exec "${env[@]}" "$cid" bash /lab/prepare.sh
@@ -79,7 +84,7 @@ case "${1:-help}" in
       mark=" "; for c in victoriametrics $(current); do [ "$c" = "$b" ] && mark="●"; done
       printf ' %s %-16s %s\n' "$mark" "$b" "$(grep -m1 '^title:' "$OTEL/backends/$b/plugin.yaml" | cut -d: -f2- | xargs)"
     done ;;
-  validate) shift; PYTHONPATH=server python3 -m benchtop validate courses "$@" ;;
+  validate) shift; BENCHTOP_COURSES_DIR="${BENCHTOP_COURSES_DIR:-courses}" PYTHONPATH=server python3 -m benchtop validate "$@" ;;
   status) compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' ;;
   logs) shift; compose logs -f --tail=100 "$@" ;;
   oc) shift; compose exec -e KUBECONFIG=/etc/benchtop/terraform/admin.kubeconfig benchtop oc "$@" ;;

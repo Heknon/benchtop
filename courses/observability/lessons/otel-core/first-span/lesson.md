@@ -5,6 +5,10 @@ kind: code
 minutes: 4
 concepts: [span, tracer, auto-configuration]
 assumes: []
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
 runtime:
   service: hello-otel
 checks:

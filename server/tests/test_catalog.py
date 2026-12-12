@@ -126,6 +126,10 @@ def test_course_api_exposes_paths(make_client):
 
     detail = c.get("/api/courses/rabbitmq").json()
     assert detail["packs_outline"] and detail["paths"][0]["steps"]
+    # The Python code editors turn intellisense on from the course's engine_meta.
+    from benchtop import intellisense
+    for cid in ("rabbitmq", "observability"):
+        assert c.get(f"/api/courses/{cid}").json()["engine_meta"]["intellisense"] is intellisense.available()
     one = c.get("/api/courses/rabbitmq/paths/cluster-operator").json()
     assert one["title"] == "Cluster operator" and one["lessons"]
     assert c.get("/api/courses/rabbitmq/paths/nope").status_code == 404
@@ -177,3 +181,71 @@ def test_terraform_course_is_served_by_its_engine(make_client, tmp_path):
     # Engine routes live under the course, apart from the rabbitmq engine's lesson routes.
     ws = c.get("/api/courses/terraform/lessons/core/first-apply/workspace")
     assert ws.status_code == 200, ws.text
+
+
+# ---------------------------------------------------------------- choosing courses
+
+
+def _static_course(root: Path, cid: str, pack: str) -> None:
+    (root / cid / "lessons" / pack / "intro").mkdir(parents=True)
+    (root / cid / "course.yaml").write_text(textwrap.dedent(f"""\
+        id: {cid}
+        title: {cid.title()}
+        tagline: A team course.
+        description: Our own stack.
+        engine: static
+        status: live
+        order: 1
+        icon: book
+        color: "#336699"
+        topics: [team]
+        """))
+    (root / cid / "lessons" / pack / "pack.yaml").write_text(textwrap.dedent(f"""\
+        id: {pack}
+        title: Basics
+        order: 1
+        modules: [{{id: m1, title: Start, lessons: [intro]}}]
+        """))
+    (root / cid / "lessons" / pack / "intro" / "lesson.md").write_text(
+        "---\nkind: read\ntitle: Intro\nminutes: 5\nsummary: Start here.\n---\n\nHello.\n")
+
+
+def test_disabled_courses_are_not_served(catalog):
+    cat = Catalog.load(ROOT / "courses", disabled=["rabbitmq", "redis"])
+    assert "rabbitmq" not in cat.courses and "redis" not in cat.courses
+    assert "observability" in cat.courses
+    assert {"rabbitmq", "redis"} <= set(cat.skipped)
+    rabbit_pack = next(p for p, c in catalog.pack_course.items() if c == "rabbitmq")
+    assert cat.course_of(f"{rabbit_pack}/anything") is None
+
+
+def test_a_team_folder_alongside_the_builtin_courses(tmp_path):
+    _static_course(tmp_path, "payments", "payments-basics")
+    cat = Catalog.load([ROOT / "courses", tmp_path], disabled=["builtin"])
+    assert list(cat.courses) == ["payments"]
+    assert cat.errors == []
+    assert cat.lesson("payments-basics/intro")
+    both = Catalog.load([ROOT / "courses", tmp_path])
+    assert {"payments", "observability", "rabbitmq"} <= set(both.courses)
+
+
+def test_disabling_wins_over_enabling(tmp_path):
+    _static_course(tmp_path, "payments", "payments-basics")
+    cat = Catalog.load([tmp_path], enabled=["payments"], disabled=["payments"])
+    assert cat.courses == {}
+
+
+def test_a_missing_courses_folder_is_reported(tmp_path):
+    cat = Catalog.load([tmp_path / "nope"])
+    assert any("does not exist" in e for e in cat.errors)
+
+
+def test_settings_read_several_course_folders(monkeypatch, tmp_path):
+    from benchtop.config import Settings
+
+    monkeypatch.setenv("BENCHTOP_COURSES_DIR", f"{ROOT / 'courses'}:{tmp_path}")
+    monkeypatch.setenv("BENCHTOP_COURSES_DISABLED", "builtin, redis")
+    s = Settings()
+    assert s.courses_dirs == [ROOT / "courses", tmp_path]
+    assert s.courses_dir == ROOT / "courses"
+    assert s.courses_disabled == ["builtin", "redis"]

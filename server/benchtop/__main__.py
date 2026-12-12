@@ -4,7 +4,8 @@
 * ``runner``     the sandboxed code runner (no secrets, no cluster access)
 * ``controller`` the RabbitMQ controller (Docker socket or Kubernetes API)
 * ``terraform-runner`` runs learners' terraform and oc commands in their workspaces
-* ``validate``   load every course and exit non-zero if a course, a lesson pack
+* ``validate``   load every served course (``validate [folder ...]`` for other
+                 folders) and exit non-zero if a course, a lesson pack
                  or a ``paths.yaml`` is broken. Run in CI and in the image build.
 """
 
@@ -23,15 +24,16 @@ def validate(argv: list[str]) -> int:
     from .config import Settings
 
     settings = Settings()
-    root = settings.courses_dir
+    roots = settings.courses_dirs
     as_json = "--json" in argv
     args = [a for a in argv if not a.startswith("--")]
-    if args:
+    if args:  # one or more course folders: validate [folder ...]
         from pathlib import Path
 
-        root = Path(args[0])
+        roots = [Path(a) for a in args]
     logging.getLogger("benchtop").setLevel(logging.CRITICAL)
-    cat = Catalog.load(root)
+    # Validate what this deployment serves: BENCHTOP_COURSES and BENCHTOP_COURSES_DISABLED apply.
+    cat = Catalog.load(roots, settings.courses or None, settings.courses_disabled)
     report = []
     for c in cat.ordered():
         report.append({
@@ -49,6 +51,8 @@ def validate(argv: list[str]) -> int:
             print(f"\n{len(cat.errors)} error(s):", file=sys.stderr)
             for e in cat.errors:
                 print(f"  - {e}", file=sys.stderr)
+        elif not cat.courses:
+            print("no courses to serve: check BENCHTOP_COURSES_DIR, BENCHTOP_COURSES and BENCHTOP_COURSES_DISABLED", file=sys.stderr)
         else:
             print("\nall courses valid")
     return 1 if cat.errors or not cat.courses else 0

@@ -5,6 +5,9 @@ kind: quiz
 minutes: 7
 concepts: [trace waterfall, span, critical path, labels]
 assumes: [Kibana APM transactions]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 tools: ["elastic:apm"]
 quiz:
   questions:

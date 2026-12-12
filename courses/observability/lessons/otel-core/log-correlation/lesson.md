@@ -5,6 +5,12 @@ kind: code
 minutes: 5
 concepts: [log correlation, trace_id, span_id]
 assumes: [Structured logs, Creating a span]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#Status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#StatusCode"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
 runtime: {service: refund-service}
 checks:
 - id: correlated

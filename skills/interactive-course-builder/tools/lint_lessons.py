@@ -11,7 +11,7 @@ Usage:
 
 In course mode it also checks: every pack has a unique id across all courses; every
 lesson is listed in its pack; code-running kinds are ones the course's engine runs
-(read from server/benchtop/engines/<engine>/__init__.py `run_kinds`); paths.yaml
+(read from server/benchtop/engines/<engine>/__init__.py `code_kinds`, else `run_kinds`); paths.yaml
 references real packs, modules and lessons (needs PyYAML; `python -m benchtop validate`
 is the authority) and prints each path's hours.
 """
@@ -222,6 +222,7 @@ def packed_lessons(root: Path) -> set[str]:
 
 
 ENGINE_RUN_KINDS = re.compile(r"run_kinds\s*=\s*\(([^)]*)\)")
+ENGINE_CODE_KINDS = re.compile(r"^\s*code_kinds\s*=\s*\(([^)]*)\)", re.M)
 
 
 def engine_run_kinds(course: Course, engine: str) -> set[str] | None:
@@ -234,7 +235,9 @@ def engine_run_kinds(course: Course, engine: str) -> set[str] | None:
     init = root.parent / "server" / "benchtop" / "engines" / engine / "__init__.py"
     if not init.exists():
         return None
-    m = ENGINE_RUN_KINDS.search(init.read_text(encoding="utf-8"))
+    text = init.read_text(encoding="utf-8")
+    # code_kinds (kinds run by any route, e.g. an engine's own jobs) wins over run_kinds.
+    m = ENGINE_CODE_KINDS.search(text) or ENGINE_RUN_KINDS.search(text)
     return set(re.findall(r"[\"']([\w-]+)[\"']", m.group(1))) if m else set()
 
 

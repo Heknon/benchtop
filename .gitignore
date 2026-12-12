@@ -6,4 +6,7 @@ web/dist/
 .venv/
 *.egg-info/
 .env
-courses/s3/target/
+
+# Extracted product installs and pinned sources (scripts/extract-target.sh); not committed.
+courses/*/target/
+team-courses/*/target/

@@ -5,6 +5,9 @@ kind: quiz
 minutes: 10
 concepts: [Grafana Explore, VictoriaLogs data source, log volume, root cause, trace_id]
 assumes: [LogsQL field filters, LogsQL stats by]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 tools: ["victorialogs:grafana", "victorialogs:explore"]
 scenario:
   chaos:

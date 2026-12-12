@@ -1,8 +1,12 @@
 # Phase 0: Check the environment
 
-**Goal:** know exactly what this machine has before deciding anything, so no
-later phase depends on a download. Assume there is **no network**: no package
-registry, no image registry, no web search, no online docs, no issue tracker.
+**Goal:** know exactly what this machine has and can reach before deciding
+anything, so no later phase depends on a source that isn't there. Reachable
+means one of three things: the **public internet** (web search, vendor docs,
+issue trackers, public registries), an **air-gapped network with internal
+resources** (Sourcegraph, an internal docs site or wiki, internal Git,
+Artifactory or Nexus, an internal image registry), or **nothing** beyond this
+disk. Find out which; don't assume.
 
 **Read:** [air-gapped operation](../references/air-gapped.md),
 [platform](../references/platform.md) (what every Benchtop course must do).
@@ -16,9 +20,18 @@ registry, no image registry, no web search, no online docs, no issue tracker.
    `courses/`. It names the folder and prefixes pack ids that might collide
    (`incidents`, `basics`, `operations` are taken).
 2. [ ] **Run the preflight.**
-   `python <skill>/tools/preflight.py --target <target> --course courses/<course>`.
-   It makes no network connections. Pass `--probe host:port` only if you were
-   told the machine is online and want to confirm it.
+   `python <skill>/tools/preflight.py --target <target> --course courses/<course> --online --resource sourcegraph=https://sourcegraph.example.internal ...`
+   - `--online` tests whether the public internet answers (one TCP connection
+     each to a few well-known hosts).
+   - `--resource name=url` (repeat it) tests each internal resource you were
+     given or found configured: Sourcegraph, the docs site or wiki, internal
+     Git, the artifact repository, the image registry. Preflight also lists
+     ones the environment already names (`SRC_ENDPOINT`, `PIP_INDEX_URL`,
+     `.npmrc`, `GOPROXY`...).
+   - Without either flag it makes no network connections.
+   Also list the MCP connectors this session has (a Sourcegraph, Confluence or
+   Git server connector is a research source too) and add them to the report's
+   Research sources table by hand.
 3. [ ] **Read the report:** the target's size and history; which runtimes and
    build tools exist (Python modules, Node or Bun, Go, Docker or Podman, Helm,
    `kubectl`, `oc`, `kind`); which container images are already loaded; a
@@ -47,10 +60,18 @@ registry, no image registry, no web search, no online docs, no issue tracker.
    - **Evidence for phase 1:** git history depth; docs, tests and changelog
      present. For a product (a broker, a database) with no repository: extract
      its install from the image into `target/` (not committed) so citations
-     can be checked.
-6. [ ] **Never install from the internet** to fill a gap. Use a local mirror or
-   cache if the report lists one; otherwise choose something that is installed,
-   and record the gap.
+     can be checked, with a `scripts/extract-target.sh` that rebuilds it at the
+     pinned version (Docker if a daemon answers, otherwise
+     `tools/extract_image.py` from the registry or its internal mirror). Code held in Sourcegraph or internal Git is cloned into
+     `target/` with its history, so citations resolve to local files.
+   - **Research sources:** which of the public web, internal resources and
+     connectors phase 1 will use, and for what (vendor docs, internal runbooks,
+     postmortems, code search across other repos that use the target).
+6. [ ] **Install only from a source the report lists** (a reachable public
+   registry, an internal mirror, a local cache), pinned to exact versions.
+   Whatever you install while building must also be available to the
+   deployment's internal registry or baked into an image; record anything that
+   isn't.
 
 ## Exit criteria
 
@@ -59,6 +80,10 @@ registry, no image registry, no web search, no online docs, no issue tracker.
 
 ## Common mistakes
 
-- Running `pip install`, `npm install`, `docker pull` or a web search "just to check".
+- Assuming "air-gapped" means "no resources": most air-gapped networks have
+  Sourcegraph, a wiki and an artifact mirror. Ask for their URLs, test them,
+  and use them.
+- Using a source preflight did not list, or installing from a public registry
+  something the air-gapped deployment cannot pull.
 - Planning a stack first and discovering at phase 4 that half of it isn't installed.
 - Choosing an engine without checking its `run_kinds`: a `static` course cannot grade code.

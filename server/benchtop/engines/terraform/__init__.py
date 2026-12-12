@@ -95,6 +95,7 @@ class CommandBody(BaseModel):
 class TerraformEngine(Engine):
     name = "terraform"
     run_kinds = ()  # runs go through jobs, not POST /api/runs
+    code_kinds = ("config",)  # the workbench runs terraform and oc for config lessons
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)

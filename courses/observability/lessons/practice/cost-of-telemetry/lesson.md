@@ -5,6 +5,12 @@ kind: quiz
 minutes: 10
 concepts: [cardinality, series count, span volume, log volume, head sampling, tail sampling, aggregation]
 assumes: [Metrics, Spans, Structured logs]
+sources:
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/sampling.py#TraceIdRatioBased"
+  - "target/opentelemetry-collector-contrib/processor/tailsamplingprocessor/config.go#Config"
+  - "target/opentelemetry-collector-contrib/processor/filterprocessor/config.go#Config"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/metrics/_internal/view.py#View"
+  - "scenarios/shop/app.py#start_checkout"
 quiz:
   questions:
     - id: series

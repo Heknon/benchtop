@@ -16,6 +16,9 @@
 #     which runs learners' terraform and oc commands in their workspaces
 #   shared: VictoriaMetrics and Grafana
 #
+# Only your team's courses, none of the built-in ones or their labs:
+#   docker compose -f compose.yaml -f compose.team.yaml up -d benchtop
+#
 # On OpenShift use the Helm chart in deploy/helm/benchtop instead.
 
 name: benchtop
@@ -86,6 +89,9 @@ services:
     ports: ["${BENCHTOP_PORT:-8000}:8000"]
     environment:
       BENCHTOP_TITLE: ${BENCHTOP_TITLE:-Benchtop}
+      # Which courses to serve: an allow-list, and ids never to serve ("builtin" = every built-in course).
+      BENCHTOP_COURSES: ${BENCHTOP_COURSES:-}
+      BENCHTOP_COURSES_DISABLED: ${BENCHTOP_COURSES_DISABLED:-}
       BENCHTOP_RUNNER_URL: http://runner:8001
       BENCHTOP_DATABASE_URL: postgresql://benchtop:${POSTGRES_PASSWORD:-benchtop}@postgres:5432/benchtop
       # open = no sign-in (your own machine); accounts = local accounts;
@@ -101,7 +107,9 @@ services:
       BENCHTOP_LDAP_GROUP_BASE: ${BENCHTOP_LDAP_GROUP_BASE:-}
       BENCHTOP_LDAP_ADMIN_GROUP: ${BENCHTOP_LDAP_ADMIN_GROUP:-}
       BENCHTOP_LDAP_REQUIRED_GROUP: ${BENCHTOP_LDAP_REQUIRED_GROUP:-}
-      BENCHTOP_RELOAD: "true"
+      # Re-read lessons on each request so edits show up live. Set it to false in .env
+      # where ./courses is slow to read (Docker or Podman on Windows and macOS).
+      BENCHTOP_RELOAD: ${BENCHTOP_RELOAD:-true}
       # OpenTelemetry course
       BENCHTOP_OBSERVABILITY_BACKENDS: ${BENCHTOP_OBSERVABILITY_BACKENDS:-victoriametrics}
       BENCHTOP_OTEL_OTLP_ENDPOINT: http://collector:4318

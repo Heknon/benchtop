@@ -32,6 +32,7 @@ from .db import create_db
 from .engines import engine_class
 from .engines.base import Engine
 from .plugins import Lesson
+from .reloading import Reloader
 
 log = logging.getLogger("benchtop.api")
 
@@ -48,7 +49,7 @@ class CodeAtRequest(BaseModel):
 
 def create_app(settings: Settings | None = None, catalog: Catalog | None = None) -> FastAPI:  # noqa: C901
     settings = settings or Settings()
-    catalog = catalog or Catalog.load(settings.courses_dir, settings.courses or None)
+    catalog = catalog or Catalog.load(settings.courses_dirs, settings.courses or None, settings.courses_disabled)
     app = FastAPI(title=settings.title, version=__version__)
     app.state.settings = settings
     app.state.catalog = catalog
@@ -93,13 +94,14 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
         await db.close()
 
     # ------------------------------------------------------------ lookups
-    reload_seen: dict[str, float] = {}
+    reloaders: dict[str, Reloader] = {}
 
     def maybe_reload(course: Course) -> None:
-        if not settings.reload or time.monotonic() - reload_seen.get(course.id, 0) < 1:
+        if not settings.reload:
             return
-        reload_seen[course.id] = time.monotonic()
-        catalog.reload(course)
+        if course.id not in reloaders:
+            reloaders[course.id] = Reloader(lambda: catalog.reload(course), course.id)
+        reloaders[course.id].poke()
 
     def course_or_404(course_id: str) -> Course:
         course = catalog.courses.get(course_id)

@@ -5,6 +5,13 @@ kind: quiz
 minutes: 4
 concepts: [API, SDK, OTLP, Collector, backend]
 assumes: []
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/trace/__init__.py#TracerProvider"
+  - "target/opentelemetry-python/opentelemetry-sdk/src/opentelemetry/sdk/environment_variables/__init__.py#OTEL_EXPORTER_OTLP_ENDPOINT"
+  - "target/opentelemetry-python-contrib/opentelemetry-instrumentation/src/opentelemetry/instrumentation/auto_instrumentation/__init__.py#run"
+  - "target/opentelemetry-collector/receiver/otlpreceiver/config.go#Config"
+  - "deploy/collector/base.yaml"
 quiz:
   questions:
     - id: api-sdk

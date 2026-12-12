@@ -5,6 +5,12 @@ kind: code
 minutes: 8
 concepts: [histogram, buckets, percentiles]
 assumes: [Counters]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#create_histogram"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/instrument.py#record"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#get_meter"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
 runtime:
   service: order-service
 checks:

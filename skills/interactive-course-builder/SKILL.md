@@ -35,7 +35,10 @@ met.** If you are unsure, re-read the phase file; don't improvise.
 | 7 | [Review the UI](phases/7-review-the-ui.md) | the running site | `docs/ui-review.md` + screenshots |
 
 Paths in this skill are relative to the course folder, `courses/<course>/`,
-unless they start with `server/`, `web/` or `deploy/` (the Benchtop root).
+unless they start with `server/`, `web/` or `deploy/` (the Benchtop root). On a
+team's own platform the course folder may be `team-courses/<course>/` instead,
+served with the built-in courses switched off; see
+[platform](references/platform.md#adding-a-course-to-benchtop).
 Templates for every artifact are in [`templates/`](templates).
 
 ## Benchtop layout
@@ -65,7 +68,8 @@ deploy/helm/benchtop/  the one Helm chart (OpenShift)
   `static` when lessons are reading, quizzes, queries and verifications only.
 - **Validate** after every content change:
   `cd server && BENCHTOP_COURSES_DIR=../courses python3 -m benchtop validate`
-  (non-zero exit on a broken course, pack or paths file).
+  (non-zero exit on a broken course, pack or paths file). For a team folder,
+  `BENCHTOP_COURSES_DIR=../courses:../team-courses`.
 
 ## Rules that apply in every phase
 
@@ -85,12 +89,17 @@ deploy/helm/benchtop/  the one Helm chart (OpenShift)
 5. **Prove it, don't claim it.** Nothing is "done" until a script demonstrates
    it, and numbers in lessons (thresholds, bands, "about 240 ms") come from
    measurement, not belief. Write down anything you could not verify, and why.
-6. **Assume no network, while building and while running.** Everything this
-   skill needs is in this folder: the UI checklist, patterns and templates are
-   complete, so never search the web or fetch docs. Use only what phase 0 found
-   installed or in a local package cache; never `pip install`, `npm install`
-   or `docker pull` from the internet. The finished course runs with no
-   network too. See [air-gapped operation](references/air-gapped.md).
+6. **Use the sources phase 0 found, and nothing else.** Phase 0 records what is
+   reachable from this machine: the public internet (web search, vendor docs,
+   issue trackers, public registries) or, on an air-gapped network, the
+   organisation's own resources (Sourcegraph, an internal docs site or wiki,
+   internal Git, an artifact repository such as Artifactory or Nexus, an
+   internal image registry, MCP connectors in the session). Research with any
+   of them; install only from a registry it lists, pinned. Two things stay
+   fixed whatever is reachable: every claim a lesson makes is confirmed against
+   the installed target (a web page or wiki is a lead, not proof), and the
+   finished course runs with no public internet, pulling only from the
+   deployment's internal registry. See [air-gapped operation](references/air-gapped.md).
 7. **Built for a shared deployment.** Every course runs multi-user on one
    OpenShift install: per-user isolation, a shared scenario whose faults
    expire, arbitrary UIDs, Routes and NetworkPolicies, LDAP or local accounts.
@@ -124,14 +133,16 @@ Each prints one line per problem and exits non-zero on any error.
 
 | Command | What it checks |
 |---|---|
-| `tools/preflight.py --target <target> --course courses/<course>` | writes `docs/environment.md`: runtimes, build tools, loaded images, browsers, cluster tools, local package sources; no network use |
+| `tools/preflight.py --target <target> --course courses/<course> [--online] [--resource name=url ...]` | writes `docs/environment.md`: runtimes, build tools, loaded images, browsers, cluster tools, package sources, and the research sources that answered (the public internet with `--online`, each internal `--resource`); no network use without those flags |
 | `tools/lint_artifacts.py courses/<course>` | `course.yaml` (keys, engine, status, planned outline), `paths.yaml` (steps resolve against the outline or packs, audience and outcomes present, hours), each artifact in `docs/` complete with no `{{placeholders}}`; score arithmetic, ≥ 4 incidents, time-boxed faults, spike output, ticked final UI pass; track ids unique across courses |
 | `tools/check_sources.py courses/<course> [--repo <target>]` | every cited path exists (default root: the course folder, so extract a product's install into `target/`); `path#Symbol` defines the symbol; `path:N` has N lines |
 | `tools/lint_lessons.py courses/<course>` | check types are ones `docs/adapter.md` defines; front matter, `assumes`, `sources`, checks or questions, hints, starter and solution; no slop or emoji; quiz giveaways (answer in the prompt, longest option, `Answer:` hints), YAML-boolean ids, fixed incident fault offsets, one-sided evidence bounds, gapped or overlapping bands, diagrams over 62 columns; pack ids unique site-wide; kinds the engine can run; `paths.yaml` against real lessons, with hours |
 | `tools/coverage.py courses/<course>` | every concept with priority ≥ 9 is taught; every blast ≥ 3 concept has a `failure` or `capstone` lesson; the rest are taught or deliberate gaps; outline and lesson folders match (`--allow-missing` while lessons are still being written) |
+| `tools/extract_image.py <image> <path> <dest>` | copies a folder out of a container image straight from its registry (Docker Hub, ghcr, an internal mirror), no Docker daemon; builds `target/` for a product |
 | `tools/screenshots.py --base <url> --page name=/path ... --course courses/<course>` | screenshots at every width and theme into `docs/screenshots`, and horizontal overflow per page; uses a local Playwright or Chromium, never downloads one |
 
-The tools need no network. `tools/` was verified by running every tool inside
+The tools themselves need no network (only `preflight.py --online/--resource`
+makes connections, to test reachability, and `extract_image.py` pulls from the registry you name). `tools/` was verified by running every tool inside
 a network namespace with no interfaces (`unshare -rn`).
 
 ## Worked examples

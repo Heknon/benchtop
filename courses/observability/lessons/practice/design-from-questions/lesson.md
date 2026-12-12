@@ -5,6 +5,12 @@ kind: code
 minutes: 15
 concepts: [instrumentation design, signal choice, cardinality, sampling, log correlation, telemetry budget]
 assumes: [Spans, Metrics, Histograms, Structured logs, Log correlation]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#Status"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/status.py#StatusCode"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/instrument.py#record"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#record_exception"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_status"
 runtime: {service: checkout-service}
 checks:
 - id: q1-q2-metric

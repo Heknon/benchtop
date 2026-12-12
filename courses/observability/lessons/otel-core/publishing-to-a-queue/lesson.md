@@ -5,6 +5,11 @@ kind: code
 minutes: 6
 concepts: [producer span, messaging semantic conventions, messaging.destination.name, service map]
 assumes: [Naming dependencies, Span kind]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#SpanKind"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
 runtime:
   service: price-fetcher
 checks:

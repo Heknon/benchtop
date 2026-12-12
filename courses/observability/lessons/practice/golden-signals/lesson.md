@@ -5,6 +5,11 @@ kind: quiz
 minutes: 8
 concepts: [golden signals, symptoms vs causes, alerting, RED, USE]
 assumes: [The RED method, The USE method]
+sources:
+  - "scenarios/shop/app.py#track"
+  - "scenarios/shop/app.py#get_stats"
+  - "scenarios/shop/app.py#_observe_pool"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
 quiz:
   questions:
     - id: mapping

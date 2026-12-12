@@ -5,6 +5,12 @@ kind: code
 minutes: 7
 concepts: [context propagation, traceparent, W3C Trace Context]
 assumes: [Nested spans, Span kind]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/propagate/__init__.py#inject"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#SpanKind"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#get_tracer"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/span.py#set_attribute"
 runtime:
   service: price-checker
 checks:

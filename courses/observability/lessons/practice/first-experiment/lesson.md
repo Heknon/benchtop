@@ -5,6 +5,13 @@ kind: experiment
 minutes: 8
 concepts: [hypothesis, steady state, latency injection]
 assumes: [What chaos engineering is, Latency percentiles]
+sources:
+  - "scenarios/shop/app.py#apply_chaos"
+  - "scenarios/shop/app.py#set_chaos"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ["victoriametrics:explore"]
 experiment:
   hypothesis: Checkout p95 latency stays under 1 s when inventory adds 300 ms to every request.

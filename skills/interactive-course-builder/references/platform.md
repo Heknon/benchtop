@@ -24,6 +24,14 @@ lives in the course folder and in the course's engine (see
 
 ## Adding a course to Benchtop
 
+**Where the course lives.** A built-in course goes in `courses/<course>/`. A team
+building a platform for its own stack keeps its courses in a separate folder
+(`team-courses/<course>/`, often its own repository), served next to the
+built-in ones or instead of them: `BENCHTOP_COURSES_DIR=courses:team-courses`,
+`BENCHTOP_COURSES_DISABLED=builtin` (Compose: `compose.team.yaml`; Helm:
+`courses.builtIn: false` and `courses.extra`). Every path below is relative to
+that course folder either way. See `docs/adding-a-course.md`, section 6.
+
 1. `courses/<course>/course.yaml`: id (the folder name), title, tagline,
    description, `engine: otel | rabbitmq | static | <new>`,
    `status: planned | beta | live`, order, icon, color, level, topics; for
@@ -45,7 +53,9 @@ lives in the course folder and in the course's engine (see
    an engine's own are `BENCHTOP_<ENGINE>_*`.
 7. Scripts in `scripts/`: `test_lessons.py`, `test_incidents.py`,
    `test_mistakes.py`, `test_experiments.py`.
-8. `cd server && BENCHTOP_COURSES_DIR=../courses python3 -m benchtop validate`.
+8. `cd server && BENCHTOP_COURSES_DIR=../courses python3 -m benchtop validate`
+   (a team folder: `BENCHTOP_COURSES_DIR=../courses:../team-courses`, plus
+   `BENCHTOP_COURSES_DISABLED=builtin` to check it on its own).
 
 ## Multi-user and OpenShift
 

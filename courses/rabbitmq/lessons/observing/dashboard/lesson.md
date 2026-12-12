@@ -6,7 +6,7 @@ minutes: 15
 concepts: [broker-red-use, key-metrics]
 assumes: [Publish, deliver, ack and redeliver, Memory and descriptor headroom, Queues that are falling behind]
 sources:
-- "plugins/backends/victoriametrics/grafana/dashboards/rabbitmq-overview.json"
+- "backends/victoriametrics/grafana/dashboards/rabbitmq-overview.json"
 tools: ["victoriametrics:grafana", "victoriametrics:dashboards"]
 checks:
 - id: saved

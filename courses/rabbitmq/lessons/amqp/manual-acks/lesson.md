@@ -5,7 +5,7 @@ kind: code
 minutes: 7
 sources:
 - "metric:rabbitmq_global_messages_delivered_consume_auto_ack_total"
-- "course/evidence/amqp_basics.py"
+- "docs/evidence/amqp_basics.py"
 concepts: [manual-acks, redelivery]
 assumes: [Your first message]
 runtime: {timeout: 40}

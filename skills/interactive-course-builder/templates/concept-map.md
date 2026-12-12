@@ -7,6 +7,7 @@ Replace every `{{...}}` placeholder. `tools/lint_artifacts.py` fails while any r
 - **Target:** {{name, version or commit, where the code lives}}
 - **Audience:** {{who takes this course and what they already know}}
 - **Evidence used:** {{git history range, docs, issues, tests that informed the scores}}
+- **Research sources used:** {{web searches, vendor docs, Sourcegraph queries, wiki pages, runbooks; or "none reachable"}}
 
 ## Inventory
 
@@ -18,7 +19,9 @@ Replace every `{{...}}` placeholder. `tools/lint_artifacts.py` fails while any r
 
 Scores are 1–5. Priority = frequency + blast + confusion. Cite artifacts as
 backticked repo paths (`path`, `path#symbol`, `path:line`). For citations that
-are not files, use a prefix: `metric:`, `cmd:`, `key:`, `api:`, `doc:`.
+are not files, use a prefix: `metric:`, `cmd:`, `key:`, `api:`, `doc:`,
+`url:` (a web page, Sourcegraph result or wiki page). Every concept needs at
+least one file citation; URLs support it, they don't replace it.
 
 | id | Concept | Freq | Blast | Confusion | Priority | Artifacts | Confusion evidence |
 |---|---|---|---|---|---|---|---|

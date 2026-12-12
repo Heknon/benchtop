@@ -94,12 +94,36 @@ site:
 # Courses
 # ---------------------------------------------------------------------------
 courses:
-  # -- Courses to serve (`BENCHTOP_COURSES`), by id. Empty serves every course in the
-  # image, minus live courses switched off below.
+  # -- Serve the built-in courses (observability, RabbitMQ, Terraform, S3 and the planned
+  # ones). `false` switches every one of them off, with their infrastructure, and serves
+  # only your own courses (`courses.extra`). Sets `BENCHTOP_COURSES_DISABLED=builtin`.
+  builtIn: true
+  # -- Courses never to serve, by id (`BENCHTOP_COURSES_DISABLED`), e.g. `[redis, s3]`.
+  # A built-in live course listed here also has its infrastructure switched off.
+  disabled: []
+  # -- Courses to serve (`BENCHTOP_COURSES`), by id: an allow-list. Empty serves every
+  # course found, minus the disabled ones. Prefer `disabled`: an allow-list also hides
+  # courses you add later.
   enabled: []
-  # -- Planned (outline-only) courses in the image. Only used to build `BENCHTOP_COURSES`
-  # when `enabled` is empty and a live course is switched off.
+  # -- Planned (outline-only) built-in courses. Informational; `builtIn: false` or
+  # `disabled` switch them off.
   planned: [kubernetes, redis]
+  # Your own courses, served next to (or instead of) the built-in ones. Either build
+  # them into an image derived from Benchtop's (`inImage: true`) or mount a volume.
+  extra:
+    # -- Where your courses are inside the api container; added to `BENCHTOP_COURSES_DIR`.
+    mountPath: /app/team-courses
+    # -- `true` when your image already has your courses at `mountPath`
+    # (`FROM heknon/benchtop` + `COPY courses/ /app/team-courses/`).
+    inImage: false
+    # -- A volume holding your courses, mounted read-only at `mountPath`, e.g.
+    # `persistentVolumeClaim: {claimName: team-courses}` or `configMap: {name: ...}`.
+    # Suits `engine: static` courses; a course with its own engine or scenario
+    # services needs a derived image.
+    volume: {}
+    # -- Shared backends your courses use (e.g. `[victoriametrics]`), deployed like a
+    # built-in course's under `backends.<id>`.
+    backends: []
 
   observability:
     # -- Serve the OpenTelemetry & Observability course and deploy its lab (Collector, Signal Shop, backends).

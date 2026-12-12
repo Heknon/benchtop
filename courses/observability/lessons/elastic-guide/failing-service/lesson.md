@@ -5,6 +5,9 @@ kind: quiz
 minutes: 10
 concepts: [failed transaction rate, event.outcome, errors vs failures, root cause]
 assumes: [Kibana APM transactions, Reading a trace waterfall]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 tools: ["elastic:apm", "elastic:service-map", "elastic:discover"]
 scenario:
   chaos:

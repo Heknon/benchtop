@@ -82,11 +82,11 @@ lessons.
 
 | Folder | Holds |
 |---|---|
-| `plugins/lessons/core/` | Terraform itself on local providers: the loop, variables, dependencies, locks, `for_each` and `moved`, conditions, replacement, modules, `terraform test` |
-| `plugins/lessons/state/` | state surgery, drift, lost state and import, `removed`, the kubernetes backend, locks, plans in CI |
-| `plugins/lessons/openshift/` | the kubernetes and helm providers on OpenShift: auth, project annotations, apps and Routes, quotas, SCCs, rollouts, config, secrets, HPAs, `kubernetes_manifest`, CRDs, network policy, volumes, Helm |
-| `plugins/lessons/design/` | environment layout and what Terraform should own |
-| `plugins/lessons/incidents/` | 7 capstone incidents on the kestrel scenario |
+| `lessons/core/` | Terraform itself on local providers: the loop, variables, dependencies, locks, `for_each` and `moved`, conditions, replacement, modules, `terraform test` |
+| `lessons/state/` | state surgery, drift, lost state and import, `removed`, the kubernetes backend, locks, plans in CI |
+| `lessons/openshift/` | the kubernetes and helm providers on OpenShift: auth, project annotations, apps and Routes, quotas, SCCs, rollouts, config, secrets, HPAs, `kubernetes_manifest`, CRDs, network policy, volumes, Helm |
+| `lessons/design/` | environment layout and what Terraform should own |
+| `lessons/terraform-incidents/` | 7 capstone incidents on the kestrel scenario |
 | `plugins/scenarios/kestrel/` | the kestrel platform repo and the faults incidents inject |
 | `deploy/cluster/bootstrap.yaml` | workspace ServiceAccounts, their ClusterRole and the admission policy |
 | `deploy/terraform/providers.tf` | every provider a lesson may use, pinned and mirrored into the image |
@@ -137,6 +137,19 @@ Known limitations, also listed for team mode:
   command can read anything in its own workspace, including the lab-written
   kubeconfig. That is intended: it is the learner's credential.
 - The admin kubeconfig is in a volume that only the lab mounts, never the runner.
+
+## Multi-user and deployment
+
+| Requirement | How this course meets it |
+|---|---|
+| Per-user isolation | each learner gets one workspace: a directory under `/workspaces`, a ServiceAccount and a kubeconfig, with namespaces named `<ws>-*` (`server/benchtop/engines/terraform/workspaces.py`); setting up a lesson deletes the workspace's namespaces first, so one lesson's leftovers never reach the next. Reads are cluster-wide (see Runner isolation); treat workspaces as visible to every learner |
+| Shared scenario | one `kestrel` platform (`scenarios/kestrel`), applied with the admin kubeconfig from a repository only the api mounts (`server/benchtop/engines/terraform/scenario.py`); faults are commits from `faults.yaml` that expire after `BENCHTOP_FAULT_TTL` (900 s) or at the drill's end; `reset()` restores the baseline repository and applies it; `BENCHTOP_SCENARIO_CONTROL=admins` restricts injecting |
+| Controller | none of its own: workspace and scenario changes go through `cluster.py` with the admin kubeconfig, which the api mounts and the runner never does; in Compose that is MicroShift's kubeconfig, on OpenShift a ServiceAccount bound to `courses.terraform.clusterRole` (`deploy/helm/benchtop/templates/terraform.yaml`) |
+| Arbitrary UID | the image's `/workspaces` and `/var/lib/benchtop` are group 0 and group-writable (`Dockerfile`); providers come from `/opt/tf-mirror`, readable by any UID; the chart sets no `runAsUser` |
+| Routes | learner apps get Routes `<route>-<namespace>.<apps domain>` (`BENCHTOP_TERRAFORM_APPS_DOMAIN`, else read from the cluster's ingress config); probes go through `BENCHTOP_TERRAFORM_ROUTER_URL` |
+| NetworkPolicies | only the api may call the terraform-runner; it may reach the Kubernetes API (443, 6443), the routers in `openshift-ingress` (80, 443), pods in workspace projects and DNS, and nothing else in the release namespace (`deploy/helm/benchtop/templates/terraform.yaml`); NetworkPolicy lessons check enforcement with a canary and fall back to checking the objects where the CNI does not enforce |
+| Auth | open, local accounts or LDAP from the platform (`server/benchtop/auth.py`, `ldap_auth.py`); covered by `server/tests/test_auth.py` and `test_ldap.py` |
+| Recovery | if MicroShift is left unhealthy, `./benchtop down` then `./benchtop up` re-prepares the cluster; a failed scenario reset reports which namespaces it could not restore, and deleting `kestrel-*` namespaces then resetting rebuilds them |
 
 ## Smoke lesson
 

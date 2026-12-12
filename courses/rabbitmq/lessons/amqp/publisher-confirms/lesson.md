@@ -5,7 +5,7 @@ kind: code
 minutes: 8
 sources:
 - "metric:rabbitmq_global_messages_confirmed_total"
-- "course/evidence/node_failure.plain.out"
+- "docs/evidence/node_failure.plain.out"
 concepts: [publisher-confirms]
 assumes: [Your first message]
 runtime: {timeout: 30}

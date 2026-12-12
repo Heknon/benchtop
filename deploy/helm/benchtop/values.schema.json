@@ -516,6 +516,45 @@
               }
             }
           }
+        },
+        "builtIn": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "extra": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mountPath": {
+              "type": "string",
+              "pattern": "^/"
+            },
+            "inImage": {
+              "type": "boolean"
+            },
+            "volume": {
+              "type": "object"
+            },
+            "backends": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "victoriametrics",
+                  "jaeger",
+                  "victorialogs",
+                  "elastic"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
         }
       }
     },

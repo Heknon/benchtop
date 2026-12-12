@@ -5,6 +5,13 @@ kind: query
 minutes: 6
 concepts: [aggregation, sum by, without, topk]
 assumes: [rate() on counters]
+sources:
+  - "scenarios/shop/app.py:238"
+  - "scenarios/shop/app.py:339"
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 query:
   backend: victoriametrics
   language: metricsql

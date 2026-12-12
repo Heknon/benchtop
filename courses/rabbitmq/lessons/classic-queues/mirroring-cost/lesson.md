@@ -61,7 +61,7 @@ quiz:
     explanation: Consumers never read from mirrors; all traffic goes through the leader. Extra mirrors add cost, not read capacity.
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_mirror_queue_master.beam"
-- "course/evidence/node_failure.mirror.out"
+- "docs/evidence/node_failure.mirror.out"
 ---
 
 High availability is not free. On an unmirrored queue, a persistent publish

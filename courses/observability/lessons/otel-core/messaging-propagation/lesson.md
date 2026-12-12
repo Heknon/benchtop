@@ -5,6 +5,12 @@ kind: code
 minutes: 7
 concepts: [producer, consumer, carrier, extract]
 assumes: [Propagating context over HTTP, Publishing to a queue]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/context/context.py#Context"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#SpanKind"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/trace/__init__.py#start_as_current_span"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/propagate/__init__.py#inject"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/propagate/__init__.py#extract"
 runtime:
   service: order-pipeline
 checks:

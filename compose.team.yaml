@@ -1,0 +1,21 @@
+# Your team's own platform: serve the courses in ./team-courses and none of the
+# built-in ones. Start only the site and what it needs, not the built-in labs:
+#
+#   docker compose -f compose.yaml -f compose.team.yaml up -d benchtop
+#
+# Add the services your own courses need (a scenario, a database to break) here,
+# and list them after "benchtop" in the command above. To keep some built-in
+# courses, drop BENCHTOP_COURSES_DISABLED=builtin and list the unwanted ids instead.
+
+services:
+  benchtop:
+    environment:
+      BENCHTOP_TITLE: ${BENCHTOP_TITLE:-Platform Academy}
+      BENCHTOP_COURSES_DIR: /app/courses:/app/team-courses
+      BENCHTOP_COURSES_DISABLED: ${BENCHTOP_COURSES_DISABLED:-builtin}
+    volumes:
+      - ${BENCHTOP_TEAM_COURSES:-./team-courses}:/app/team-courses:ro
+    # Only Postgres: the built-in labs (RabbitMQ, the shop, MicroShift) are not started.
+    depends_on: !override
+      postgres: {condition: service_healthy}
+      runner: {condition: service_started}

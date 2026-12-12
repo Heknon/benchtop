@@ -13,7 +13,7 @@
 |---|---|---|
 | Static | `lint_lessons.py plugins/lessons --adapter course/adapter.md`, `check_sources.py --repo . plugins/lessons`, `coverage.py course/concept-map.md course/outline.md --lessons plugins/lessons`, `lint_artifacts.py course/` | PASS: 84 lessons, 0 warnings; 81 cited paths and 95 non-file citations; 77/87 concepts taught, 10 deliberate gaps; 7 artifacts |
 | Lessons | `python3 scripts/test_lessons.py` | 64/64 non-drill lessons pass (28 code, 1 config, 20 task, 6 query, 9 quiz); 49/49 starters and fresh workspaces fail at least one check |
-| Quiz facts | `check_sources.py` plus the quiz answer keys in `test_lessons.py` | 9/9 quiz answer keys accepted; every lesson cites its sources, facts measured in this lab are in `course/evidence/` |
+| Quiz facts | `check_sources.py` plus the quiz answer keys in `test_lessons.py` | 9/9 quiz answer keys accepted; every lesson cites its sources, facts measured in this lab are in `docs/evidence/` |
 | Incidents | `python3 scripts/test_incidents.py` | 8/8 evidence during fault, 8/8 fail when healthy, every listed wrong answer rejected (full suite rerun after the reset fix: 8/8) |
 | Experiments | `python3 scripts/test_experiments.py` | 12/12 ran to the end with samples in every phase; 8/8 outcomes as expected; every ratio landed inside one option (all 12 rerun after the reset fix) |
 | Platform tests | `cd server && python -m pytest -q tests` | 22 passed |
@@ -127,7 +127,7 @@ Each drill was applied directly by `scripts/test_incidents.py`: reset, 40 orders
 
 | What failed | Cause | Fix |
 |---|---|---|
-| incidents/poison-pill: redelivery evidence read 0 | RabbitMQ 3.13.7: a classic queue that held transient messages when its node restarted never sets `redelivered` again on requeue (versions 1 and 2, mirrored or not). The previous drill (lost-after-patch) left `billing` in that state. Reproduced in a scratch vhost, `course/evidence/redelivered_after_recovery.out` | pipeline reset recreates every consumer queue the previous drill left unmirrored; the lesson warns not to alert on the redelivered flag alone. No check loosened |
+| incidents/poison-pill: redelivery evidence read 0 | RabbitMQ 3.13.7: a classic queue that held transient messages when its node restarted never sets `redelivered` again on requeue (versions 1 and 2, mirrored or not). The previous drill (lost-after-patch) left `billing` in that state. Reproduced in a scratch vhost, `docs/evidence/redelivered_after_recovery.out` | pipeline reset recreates every consumer queue the previous drill left unmirrored; the lesson warns not to alert on the redelivered flag alone. No check loosened |
 | incidents/lost-after-patch: gap too small, then present before the fault | the test applied the fault after a fixed 20 s, ignoring the step's `after`; a 100-message threshold was inside normal noise between billing and email | harness honours the fault step's delay; billing pauses 120 s and the evidence expects a gap over 1000 (about 4800 lost in practice); settle time +120 s |
 | incidents: evidence polluted by the previous drill | rate windows still held the last fault | settle for the longest window in the solution before the baseline |
 | incidents: faults leaking between drills | scenario reset skipped the orders service (role loadgen) | reset posts `{"reset": true}` to every service |

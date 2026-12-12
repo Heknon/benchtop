@@ -58,7 +58,7 @@ skills/                the interactive-course-builder skill that builds new cour
 
 - [docs/architecture.md](docs/architecture.md): how the pieces fit together
 - [docs/paths.md](docs/paths.md): the `paths.yaml` format
-- [docs/adding-a-course.md](docs/adding-a-course.md): adding a course
+- [docs/adding-a-course.md](docs/adding-a-course.md): adding a course, and running Benchtop with only your own courses
 - [docs/auth.md](docs/auth.md): sign-in, LDAP and user state
 - [docs/openshift.md](docs/openshift.md): deploying for a team
 

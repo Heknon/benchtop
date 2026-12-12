@@ -25,6 +25,8 @@ from typing import Any
 
 import yaml
 
+from ...reloading import Reloader, load_yaml
+
 log = logging.getLogger("benchtop.terraform.lessons")
 
 FRONT_MATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.S)
@@ -192,12 +194,17 @@ class Registry:
         self.lessons: dict[str, Lesson] = {}
         self.errors: list[str] = []
         self._stamp = 0.0
+        self._reloader = Reloader(self._reload_if_changed, f"{root.name} lessons")
 
     def stamp(self) -> float:
         base = self.root / "lessons"
         return max((p.stat().st_mtime for p in base.rglob("*") if p.is_file()), default=0.0) if base.exists() else 0.0
 
     def maybe_reload(self) -> None:
+        """Re-read the lessons if any file changed, in the background (see reloading.py)."""
+        self._reloader.poke()
+
+    def _reload_if_changed(self) -> None:
         if self.stamp() != self._stamp:
             self.load()
 
@@ -211,7 +218,7 @@ class Registry:
             if self.only and pid not in self.only:
                 continue
             try:
-                data = yaml.safe_load(manifest.read_text()) or {}
+                data = load_yaml(manifest.read_text()) or {}
             except yaml.YAMLError as e:
                 errors.append(f"{manifest}: {e}")
                 continue
@@ -229,7 +236,7 @@ class Registry:
                         errors.append(f"{pid}/{slug}: no front matter")
                         continue
                     try:
-                        meta = yaml.safe_load(m.group(1)) or {}
+                        meta = load_yaml(m.group(1)) or {}
                     except yaml.YAMLError as e:
                         errors.append(f"{pid}/{slug}: {e}")
                         continue

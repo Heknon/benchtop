@@ -25,6 +25,7 @@ from typing import Any
 import yaml
 
 from .backends import BackendAdapter
+from .reloading import load_yaml
 
 log = logging.getLogger("benchtop.plugins")
 
@@ -236,14 +237,38 @@ def _normalise_quiz(meta: dict) -> None:
             q["answer"] = [str(text(a)) for a in q["answer"]] if isinstance(q["answer"], list) else text(q["answer"])
 
 
+# Parsed lessons, keyed by folder and module, with the signature they were read at:
+# a reload re-parses only lessons whose files changed.
+_lesson_cache: dict[tuple[Path, str, str], tuple[tuple, Lesson | None]] = {}
+
+
+def _signature(path: Path) -> tuple:
+    """The lesson folder's files with their size and mtime: changes when any of them does."""
+    try:
+        with os.scandir(path) as it:
+            return tuple(sorted((e.name, e.stat().st_mtime_ns, e.stat().st_size) for e in it if e.is_file()))
+    except OSError:
+        return ()
+
+
 def _read_lesson(pack_id: str, module: str, path: Path) -> Lesson | None:
+    key, sig = (path, pack_id, module), _signature(path)
+    cached = _lesson_cache.get(key)
+    if cached and cached[0] == sig:
+        return cached[1]
+    lesson = _parse_lesson(pack_id, module, path)
+    _lesson_cache[key] = (sig, lesson)
+    return lesson
+
+
+def _parse_lesson(pack_id: str, module: str, path: Path) -> Lesson | None:
     md = path / "lesson.md"
     if not md.exists():
         log.warning("lesson %s has no lesson.md", path)
         return None
     raw = md.read_text()
     match = FRONT_MATTER.match(raw)
-    meta, body = (yaml.safe_load(match.group(1)) or {}, match.group(2)) if match else ({}, raw)
+    meta, body = (load_yaml(match.group(1)) or {}, match.group(2)) if match else ({}, raw)
     _normalise_quiz(meta)
     files: dict[str, dict] = {}
     for f in sorted(path.iterdir()):
@@ -259,7 +284,7 @@ def _read_lesson(pack_id: str, module: str, path: Path) -> Lesson | None:
 
 
 def _load_pack(path: Path) -> LessonPack:
-    manifest = yaml.safe_load((path / "pack.yaml").read_text()) or {}
+    manifest = load_yaml((path / "pack.yaml").read_text()) or {}
     pack_id = manifest.get("id", path.name)
     lessons: dict[str, Lesson] = {}
     modules = manifest.get("modules", [])
@@ -329,7 +354,7 @@ class Registry:
         reg = cls(root=root)
         for p in sorted((root / "backends").glob("*/plugin.yaml")):
             try:
-                manifest = yaml.safe_load(p.read_text()) or {}
+                manifest = load_yaml(p.read_text()) or {}
                 bid = manifest.get("id", p.parent.name)
                 plugin = BackendPlugin(bid, p.parent, manifest, resolve_settings(manifest.get("settings")), bid in enabled_backends, namespace=namespace)
                 if plugin.enabled:
@@ -348,7 +373,7 @@ class Registry:
                 log.exception("failed to load lesson pack %s", p)
         for p in sorted((root / "scenarios").glob("*/plugin.yaml")):
             try:
-                manifest = yaml.safe_load(p.read_text()) or {}
+                manifest = load_yaml(p.read_text()) or {}
                 sid = manifest.get("id", p.parent.name)
                 if not enabled_scenarios or sid in enabled_scenarios:
                     reg.scenarios[sid] = ScenarioPlugin(sid, p.parent, manifest, resolve_settings(manifest.get("settings")))

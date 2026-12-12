@@ -172,24 +172,31 @@ storageClassName: {{ .storageClass | quote }}
 victoriametrics,jaeger,victorialogs,elastic
 {{- end }}
 
+{{/* "true" when a built-in course is on: courses.builtIn, its own switch, and not in courses.disabled.
+Usage: include "benchtop.courseOn" (dict "ctx" $ "id" "rabbitmq") */}}
+{{- define "benchtop.courseOn" -}}
+{{- $c := .ctx.Values.courses }}
+{{- if and $c.builtIn (index $c .id).enabled (not (has .id ($c.disabled | default list))) }}true{{ end }}
+{{- end }}
+
 {{/* "true" when the observability course is on. */}}
 {{- define "benchtop.otelOn" -}}
-{{- if .Values.courses.observability.enabled }}true{{ end }}
+{{- include "benchtop.courseOn" (dict "ctx" . "id" "observability") }}
 {{- end }}
 
 {{/* "true" when the RabbitMQ course is on. */}}
 {{- define "benchtop.rabbitOn" -}}
-{{- if .Values.courses.rabbitmq.enabled }}true{{ end }}
+{{- include "benchtop.courseOn" (dict "ctx" . "id" "rabbitmq") }}
 {{- end }}
 
 {{/* "true" when the S3 course is on. */}}
 {{- define "benchtop.s3On" -}}
-{{- if .Values.courses.s3.enabled }}true{{ end }}
+{{- include "benchtop.courseOn" (dict "ctx" . "id" "s3") }}
 {{- end }}
 
 {{/* "true" when the Terraform course is on. */}}
 {{- define "benchtop.tfOn" -}}
-{{- if .Values.courses.terraform.enabled }}true{{ end }}
+{{- include "benchtop.courseOn" (dict "ctx" . "id" "terraform") }}
 {{- end }}
 
 {{/* The Terraform course's apps domain: the value, else the cluster's ingress config. */}}
@@ -208,9 +215,10 @@ victoriametrics,jaeger,victorialogs,elastic
 {{/* Comma list of backend ids some enabled course uses: those are deployed or pointed at. */}}
 {{- define "benchtop.enabledBackends" -}}
 {{- $want := list }}
-{{- if .Values.courses.observability.enabled }}{{ $want = concat $want (.Values.courses.observability.backends | default list) }}{{ end }}
-{{- if .Values.courses.rabbitmq.enabled }}{{ $want = concat $want (.Values.courses.rabbitmq.backends | default list) }}{{ end }}
-{{- if .Values.courses.s3.enabled }}{{ $want = concat $want (.Values.courses.s3.backends | default list) }}{{ end }}
+{{- if include "benchtop.otelOn" . }}{{ $want = concat $want (.Values.courses.observability.backends | default list) }}{{ end }}
+{{- if include "benchtop.rabbitOn" . }}{{ $want = concat $want (.Values.courses.rabbitmq.backends | default list) }}{{ end }}
+{{- if include "benchtop.s3On" . }}{{ $want = concat $want (.Values.courses.s3.backends | default list) }}{{ end }}
+{{- $want = concat $want (.Values.courses.extra.backends | default list) }}
 {{- $out := list }}
 {{- range $id := splitList "," (include "benchtop.backendIds" .) }}
 {{- if has $id $want }}
@@ -536,20 +544,30 @@ Usage: include "benchtop.publicUrl" (dict "ctx" $ "override" "..." "host" "grafa
 
 {{/* ------------------------------------------------------------ Benchtop */}}
 
-{{/* BENCHTOP_COURSES: explicit list, else empty (all) unless a live course is off. */}}
+{{/* BENCHTOP_COURSES: the explicit allow-list, else empty (every course found). */}}
 {{- define "benchtop.coursesList" -}}
-{{- $c := .Values.courses }}
-{{- if $c.enabled }}
-{{- join "," $c.enabled }}
-{{- else if and $c.observability.enabled $c.rabbitmq.enabled $c.terraform.enabled $c.s3.enabled }}
-{{- else }}
-{{- $out := list }}
-{{- if $c.observability.enabled }}{{ $out = append $out "observability" }}{{ end }}
-{{- if $c.rabbitmq.enabled }}{{ $out = append $out "rabbitmq" }}{{ end }}
-{{- if $c.terraform.enabled }}{{ $out = append $out "terraform" }}{{ end }}
-{{- if $c.s3.enabled }}{{ $out = append $out "s3" }}{{ end }}
-{{- join "," (concat $out ($c.planned | default list)) }}
+{{- join "," (.Values.courses.enabled | default list) }}
 {{- end }}
+
+{{/* BENCHTOP_COURSES_DISABLED: courses.disabled, every built-in course when
+courses.builtIn is false, and each built-in live course switched off. Your own
+courses are served unless listed here, so switching built-ins off never hides them. */}}
+{{- define "benchtop.coursesDisabled" -}}
+{{- $c := .Values.courses }}
+{{- $out := $c.disabled | default list }}
+{{- if not $c.builtIn }}{{ $out = append $out "builtin" }}{{ end }}
+{{- range $id := list "observability" "rabbitmq" "terraform" "s3" }}
+{{- if and $c.builtIn (not (index $c $id).enabled) }}{{ $out = append $out $id }}{{ end }}
+{{- end }}
+{{- join "," (uniq $out) }}
+{{- end }}
+
+{{/* BENCHTOP_COURSES_DIR: the image's courses, then the team's folder when mounted. */}}
+{{- define "benchtop.coursesDir" -}}
+{{- $dirs := list .Values.image.coursesDir }}
+{{- $x := .Values.courses.extra }}
+{{- if or $x.volume $x.inImage }}{{ $dirs = append $dirs $x.mountPath }}{{ end }}
+{{- join ":" $dirs }}
 {{- end }}
 
 {{/* In-cluster URL of the API. */}}

@@ -6,6 +6,9 @@ kind: query
 minutes: 8
 concepts: [trace_id, log correlation, in() subquery, fields]
 assumes: [LogsQL field filters, Correlating logs with traces]
+sources:
+  - "backends/victorialogs/plugin.yaml"
+  - "backends/victorialogs/collector.yaml"
 query:
   backend: victorialogs
   language: logsql

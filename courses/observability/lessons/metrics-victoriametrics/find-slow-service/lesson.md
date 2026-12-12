@@ -5,6 +5,11 @@ kind: quiz
 minutes: 10
 concepts: [latency investigation, upstream vs downstream, histogram buckets]
 assumes: [histogram_quantile, Grafana dashboards]
+sources:
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ["victoriametrics:dashboards", "victoriametrics:explore"]
 scenario:
   chaos:

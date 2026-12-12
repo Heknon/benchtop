@@ -5,6 +5,11 @@ kind: query
 minutes: 10
 concepts: [SLI, SLO, availability, latency SLI, histogram buckets, good events / valid events]
 assumes: [rate() on counters, Histogram buckets and le, Error ratios]
+sources:
+  - "target/opentelemetry-python-contrib/instrumentation/opentelemetry-instrumentation-fastapi/src/opentelemetry/instrumentation/fastapi/__init__.py#FastAPIInstrumentor"
+  - "target/opentelemetry-python/opentelemetry-semantic-conventions/src/opentelemetry/semconv/metrics/http_metrics.py#HTTP_SERVER_REQUEST_DURATION"
+  - "backends/victoriametrics/plugin.yaml"
+  - "backends/victoriametrics/collector.yaml"
 tools: ['victoriametrics:explore']
 query:
   backend: victoriametrics

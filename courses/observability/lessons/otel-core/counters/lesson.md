@@ -5,6 +5,9 @@ kind: code
 minutes: 6
 concepts: [meter, counter, attributes, units]
 assumes: [Basic Python]
+sources:
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#create_counter"
+  - "target/opentelemetry-python/opentelemetry-api/src/opentelemetry/metrics/_internal/__init__.py#get_meter"
 runtime: {service: order-service}
 checks:
 - {id: counter, type: metric, title: '`orders.placed` is a counter with unit `{order}`', name: orders.placed, instrument: counter,

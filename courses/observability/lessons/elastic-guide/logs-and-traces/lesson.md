@@ -5,6 +5,9 @@ kind: quiz
 minutes: 8
 concepts: [log correlation, trace.id, Discover, KQL]
 assumes: [Reading a trace waterfall]
+sources:
+  - "backends/elastic/plugin.yaml"
+  - "backends/elastic/collector.yaml"
 tools: ["elastic:discover", "elastic:apm"]
 quiz:
   questions:

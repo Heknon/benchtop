@@ -66,3 +66,36 @@ cd server && python -m pytest -q tests
 ```
 
 Set `status: live` once the lessons pass verification.
+
+## 6. Your own platform: your courses, none of the built-in ones
+
+Benchtop can be a platform for your team's own stack. Keep your courses in their own
+folder (or repository), outside `courses/`, and switch the built-in courses off:
+
+| Setting | Meaning |
+|---|---|
+| `BENCHTOP_COURSES_DIR` | Course folders, separated by `:`. The first is the built-in one: `/app/courses:/app/team-courses`. |
+| `BENCHTOP_COURSES_DISABLED` | Course ids never to serve. `builtin` stands for every course in the first folder. |
+| `BENCHTOP_COURSES` | An allow-list. Empty serves every course found. Prefer the deny list: an allow-list also hides courses you add later. |
+
+A disabled course's engine never starts, so nothing tries to reach its labs.
+
+- **Check:** `BENCHTOP_COURSES_DIR=courses:../team-courses BENCHTOP_COURSES_DISABLED=builtin ./benchtop validate`
+- **Local:** `docker compose -f compose.yaml -f compose.team.yaml up -d benchtop` serves
+  `./team-courses` (or `BENCHTOP_TEAM_COURSES`) and starts only the site, the runner and
+  Postgres. Add your courses' own services to `compose.team.yaml`.
+- **OpenShift:** `courses.builtIn: false` in the Helm chart switches off every built-in
+  course and its infrastructure. Your courses come from an image derived from Benchtop's
+  (`courses.extra.inImage: true`) or from a volume (`courses.extra.volume`). See
+  [the chart's README](../deploy/helm/benchtop/README.md#your-own-courses-only) and
+  `deploy/helm/benchtop/ci/team-values.yaml`.
+- **Some built-ins only:** keep `builtIn: true` and list the unwanted ids in
+  `courses.disabled` (or `BENCHTOP_COURSES_DISABLED=rabbitmq,redis`).
+
+Pack ids must still be unique across every course served, built-in or yours, so prefix
+yours with the course id (`payments-basics`).
+
+A course that needs its own engine (learner code against a live system) adds code under
+`server/benchtop/engines/` and `web/src/engines/`. That part lives in your copy of the
+platform. Content-only courses (`engine: static`) and courses that reuse an existing
+engine need no platform changes at all.

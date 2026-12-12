@@ -71,7 +71,7 @@ quiz:
       message: "`up` right now is 1 again. You need its lowest value over the window."
 sources:
 - "target/plugins/rabbit-3.13.7/ebin/rabbit_node_monitor.beam"
-- "plugins/scenarios/pipeline/app.py"
+- "scenarios/pipeline/app.py"
 ---
 
 **#platform, 13:12**: *"for about a minute several services got NOT_FOUND for
