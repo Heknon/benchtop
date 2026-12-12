@@ -1,0 +1,11 @@
+id: kafka-basics
+title: Kafka from zero
+description: The log, partitions and keys, offsets, topics as resources, retention, and what acks and replication protect.
+order: 10
+modules:
+  - id: model
+    title: The log, partitions and keys
+    description: What a topic is, why two groups both read everything, and which records Kafka keeps in order.
+    assumes: [Python basics]
+    skip_if: you can say why two consumer groups both read every record, and which records Kafka keeps in order
+    lessons: [first-records]

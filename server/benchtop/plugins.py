@@ -30,7 +30,7 @@ from .reloading import load_yaml
 log = logging.getLogger("benchtop.plugins")
 
 FRONT_MATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.S)
-EXT_LANG = {".py": "python", ".metricsql": "metricsql", ".promql": "metricsql", ".esql": "esql", ".yaml": "yaml", ".yml": "yaml"}
+EXT_LANG = {".java": "java", ".sh": "shell", ".json": "json", ".jsonl": "json", ".avsc": "json", ".py": "python", ".metricsql": "metricsql", ".promql": "metricsql", ".esql": "esql", ".yaml": "yaml", ".yml": "yaml"}
 
 
 def resolve_settings(spec: dict[str, Any] | None) -> dict[str, str]:
@@ -274,10 +274,13 @@ def _parse_lesson(pack_id: str, module: str, path: Path) -> Lesson | None:
     for f in sorted(path.iterdir()):
         stem = f.stem
         if stem in ("starter", "solution") and f.is_file():
-            files[stem] = {"filename": meta.get("filename", {".py": "main.py", ".conf": "rabbitmq.conf"}.get(f.suffix, f.name.replace(stem, "query"))), "language": EXT_LANG.get(f.suffix, "text"), "content": f.read_text()}
+            files[stem] = {"filename": meta.get("filename", {".py": "main.py", ".conf": "rabbitmq.conf", ".java": "App.java", ".sh": "main.sh", ".json": "connector.json"}.get(f.suffix, f.name.replace(stem, "query"))), "language": EXT_LANG.get(f.suffix, "text"), "content": f.read_text()}
         elif stem == "traffic" and f.is_file():  # read-only program a collector lesson sends through your config
             files["traffic"] = {"filename": f.name, "language": EXT_LANG.get(f.suffix, "text"), "content": f.read_text()}
-        elif f.is_file() and f.name != "lesson.md" and f.suffix in (".py", ".conf", ".config", ".json", ".yaml", ".txt"):
+        elif f.is_file() and f.name.startswith("_") and f.suffix in (".py", ".json", ".yaml", ".txt", ".java", ".jsonl"):
+            # Engine-side files (a setup hook, an answer fixture): never shipped to a run, never sent to the browser.
+            files[f.name] = {"filename": f.name, "language": EXT_LANG.get(f.suffix, "text"), "content": f.read_text(), "ship": False}
+        elif f.is_file() and f.name != "lesson.md" and f.suffix in (".py", ".conf", ".config", ".json", ".yaml", ".txt", ".java", ".sh", ".avsc", ".jsonl", ".properties"):
             # Support files: shipped next to main.py in every run and shown read-only (a producer, a fixture).
             files[f.name] = {"filename": f.name, "language": EXT_LANG.get(f.suffix, "text"), "content": f.read_text(), "support": True}
     return Lesson(id=f"{pack_id}/{path.name}", pack=pack_id, slug=path.name, module=module, meta=meta, body=body.strip(), files=files)

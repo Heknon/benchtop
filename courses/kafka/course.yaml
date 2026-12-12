@@ -7,8 +7,14 @@ description: >
   clients to production. Written for the people who build on Kafka, not the people who
   run it. Every exercise runs against a real three-broker Kafka 4.3.2 cluster and is
   graded on what the cluster and your program actually did.
-engine: static        # becomes `kafka` in phase 4, when server/benchtop/engines/kafka/ exists
-status: planned
+engine: kafka
+status: beta
+backends:
+  enabled: [victoriametrics]
+scenarios: [orders]
+scenario:
+  default_rps: 4
+  max_rps: 20
 order: 25
 icon: workflow
 color: "#231f20"

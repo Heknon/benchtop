@@ -1,0 +1,13 @@
+# VictoriaMetrics scrape jobs for the Kafka course (merged into the shared scrape config
+# in Compose and Helm; scripts/lab.sh uses this file alone).
+global:
+  scrape_interval: 5s
+scrape_configs:
+  # The engine's cluster exporter: high watermarks, last stable offsets, committed
+  # offsets and lag per group and partition, ISR sizes, for the scenario's topics.
+  - job_name: kafka-cluster
+    metrics_path: /api/kafka/metrics
+    static_configs: [{targets: ["benchtop:8000"]}]
+  # The order platform's own counters (orders placed, payments, retries, errors, sink rows).
+  - job_name: orders
+    static_configs: [{targets: ["orders:8090"]}]

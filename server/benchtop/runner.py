@@ -243,13 +243,19 @@ async def execute_local(
     tap_url: str | None = None,
     settle_s: float = 3,
     files: dict[str, str] | None = None,
+    language: str = "python",
+    kill_after_s: float | None = None,
 ) -> AsyncIterator[dict]:
-    """Run learner code. With ``collector_config``, ``code`` is the lesson's
+    """Run learner code. ``language`` is ``python`` (``python main.py``), ``java``
+    (``java App.java``, a single-file program, against the jars in ``$KAFKA_HOME/libs``)
+    or ``shell`` (``sh main.sh``, with the Kafka CLI on ``PATH``). ``kill_after_s``
+    sends SIGKILL to the program at that time, to simulate a crash (exit code -9). With ``collector_config``, ``code`` is the lesson's
     traffic script and it is sent through a Collector built from the learner's config."""
     workdir = Path(tempfile.mkdtemp(prefix="benchtop-run-"))
-    (workdir / "main.py").write_text(code)
+    entry = {"java": "App.java", "shell": "main.sh"}.get(language, "main.py")
+    (workdir / entry).write_text(code)
     for name, text in (files or {}).items():
-        if "/" in name or name.startswith(".") or name == "main.py":
+        if "/" in name or name.startswith(".") or name == entry:
             continue
         (workdir / name).write_text(text)
     child_env = {
@@ -323,11 +329,24 @@ async def execute_local(
                 return
             child_env = child_env | {"OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{port}"}
             yield {"type": "output", "stream": "system", "text": f"Collector listening on :{port}. Sending the lesson's traffic through it…"}
-        else:
+        elif language == "python":
             yield {"type": "start", "command": ("opentelemetry-instrument python" if auto_instrument else "python") + " main.py"}
 
         program = None
-        if auto_instrument:
+        if language in ("java", "shell"):
+            kafka_home = os.environ.get("KAFKA_HOME", "/opt/kafka")
+            jvm_env = child_env | {"KAFKA_HOME": kafka_home, "PATH": f"{kafka_home}/bin:" + child_env["PATH"],
+                                   # The JVM reserves address space far beyond its heap: cap the heap instead of RLIMIT_AS.
+                                   "KAFKA_HEAP_OPTS": f"-Xmx{max(128, memory_mb // 2)}m", "JAVA_TOOL_OPTIONS": "-XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1",
+                                   "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={kafka_home}/config/tools-log4j2.yaml"}
+            if language == "java":
+                cmd = ["java", f"-Xmx{max(128, memory_mb // 2)}m", "-cp", f"{kafka_home}/libs/*:.", "App.java"]
+                yield {"type": "start", "command": "java App.java"}
+            else:
+                cmd = ["sh", "main.sh"]
+                yield {"type": "start", "command": "sh main.sh"}
+            program = await spawn(cmd, "stdout", "stderr", jvm_env, limit_memory=False)
+        elif auto_instrument:
             # Same as `opentelemetry-instrument python main.py`, forked from a warm interpreter.
             program = await warm.spawn(workdir, child_env, memory_mb, int(timeout) + 15)
             if program is not None:
@@ -338,6 +357,7 @@ async def execute_local(
             cmd = (_instrument_cmd() if auto_instrument else [sys.executable]) + ["main.py"]
             program = await spawn(cmd, "stdout", "stderr", child_env)
         deadline = started + timeout
+        kill_at = started + kill_after_s if kill_after_s else None
         timed_out = False
         while True:
             try:
@@ -346,6 +366,17 @@ async def execute_local(
             except asyncio.TimeoutError:
                 for item in drain():
                     yield item
+                if kill_at and time.monotonic() > kill_at:
+                    try:
+                        os.killpg(program.pid, 9)
+                    except ProcessLookupError:
+                        pass
+                    await asyncio.sleep(0.2)
+                    for item in drain():
+                        yield item
+                    yield {"type": "output", "stream": "system", "text": f"The lab killed the program (SIGKILL) after {kill_after_s:g}s: a crash."}
+                    code_ = -9
+                    break
                 if time.monotonic() > deadline:
                     timed_out = True
                     try:
@@ -418,6 +449,9 @@ class ExecRequest(BaseModel):
     tap_url: str | None = None
     settle_s: float = 3
     files: dict[str, str] | None = None
+    language: str = "python"
+    kill_after_s: float | None = None
+    memory_mb: int = 768
 
 
 def create_runner_app():
@@ -444,6 +478,8 @@ def create_runner_app():
                 async for ev in execute_local(
                     req.code, req.env, timeout=min(req.timeout, max_timeout), auto_instrument=req.auto_instrument,
                     collector_config=req.collector_config, tap_url=req.tap_url, settle_s=min(req.settle_s, 15), files=req.files,
+                    language=req.language if req.language in ("python", "java", "shell") else "python",
+                    kill_after_s=req.kill_after_s, memory_mb=max(128, min(req.memory_mb, 2048)),
                 ):
                     yield json.dumps(ev) + "\n"
 

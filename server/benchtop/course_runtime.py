@@ -224,6 +224,20 @@ class CourseRuntime:
                 ok = right is not None and right["id"] == str(given)
                 measured = f"This run measured {ratio:.2f}× ({num:.4g} vs {den:.4g})."
                 return {"correct": ok, "explanation": (q.get("explanation", "") + " " + measured).strip() if ok else measured + " " + q.get("hint", "Read the chart again.")}
+            if kind == "value":
+                # Graded against this run's own samples: the mean over one window, placed in a band.
+                act = drills.last.get(lesson.id)
+                if not act or act.status == "running":
+                    return {"correct": False, "explanation": "Run the experiment to the end first."}
+                w = q.get("window", [0, 1e9])
+                vals = [v for t, v in act.samples if act.started + w[0] <= t / 1000 <= act.started + w[1]]
+                if not vals:
+                    return {"correct": False, "explanation": "This run has no samples in the window the question reads. Run it again."}
+                value = sum(vals) / len(vals)
+                right = next((o for o in q["options"] if float(o.get("min", float("-inf"))) <= value < float(o.get("max", float("inf")))), None)
+                ok = right is not None and right["id"] == str(given)
+                measured = f"This run measured {value:.4g}{q.get('unit', '')}."
+                return {"correct": ok, "explanation": (q.get("explanation", "") + " " + measured).strip() if ok else measured + " " + q.get("hint", "Read the chart again.")}
             if kind == "outcome":
                 act = drills.last.get(lesson.id)
                 if not act or act.status == "running":

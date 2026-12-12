@@ -1,0 +1,62 @@
+id: orders
+title: the order platform
+description: >
+  A small production system on the lab's Kafka cluster: checkout places orders
+  (Avro, through the schema registry), payments charges them in a consumer group,
+  notifications sends confirmations, fulfilment (Kafka Streams) joins each order's
+  created and paid updates into shipments, ledger writes ledger entries in
+  transactions, the dashboard reads them read_committed, and a Connect sink copies
+  shipments into the warehouse. Topics: orders, order-updates, ledger-entries, shipments.
+
+settings:
+  orders: {env: ORDERS_URL, default: "http://orders:8090"}
+  controller: {env: BENCHTOP_KAFKA_CONTROLLER_URL, default: "http://kafka-controller:8003"}
+
+services:
+  - id: checkout
+    title: checkout
+    description: Places about four orders a second on `orders` (keyed by order id, a `source` header of web or partner) and writes each order's `created` update.
+    url: "{orders}/svc/checkout"
+    role: loadgen
+    calls: [payments, notifications, fulfilment]
+  - id: payments
+    title: payments
+    description: Consumer group `payments` (three members) on `orders`; charges each order through the payment provider and writes `paid` to `order-updates`.
+    url: "{orders}/svc/payments"
+    calls: [ledger, fulfilment]
+  - id: notifications
+    title: notifications
+    description: Consumer group `notifications` on `orders`; sends a confirmation email per order.
+    url: "{orders}/svc/notifications"
+  - id: fulfilment
+    title: fulfilment
+    description: Kafka Streams (`application.id` fulfilment); joins created and paid updates per order within two minutes and writes `shipments`.
+    url: "{orders}/svc/fulfilment"
+    calls: [warehouse-sink]
+  - id: ledger
+    title: ledger
+    description: Reads `paid` updates (group `ledger`) and writes one entry per payment to `ledger-entries` in transactions.
+    url: "{orders}/svc/ledger"
+    calls: [dashboard]
+  - id: dashboard
+    title: dashboard
+    description: Reads `ledger-entries` with isolation.level=read_committed (group `dashboard`) and shows revenue.
+    url: "{orders}/svc/dashboard"
+  - id: warehouse-sink
+    title: warehouse-sink
+    description: A Kafka Connect FileStreamSink of `shipments` into the warehouse (JsonConverter with schemas).
+    url: "{orders}/svc/warehouse-sink"
+  - id: partner-api
+    title: partner-api
+    description: A Java service that relays partner orders' `created` updates to `order-updates`.
+    url: "{orders}/svc/partner-api"
+    calls: [fulfilment]
+  - id: lab
+    title: lab
+    description: Runs experiment trials on topics of its own (trial-*) and publishes what they measure as `orders_trial`.
+    url: "{orders}/svc/lab"
+  - id: cluster
+    title: cluster
+    description: The three brokers, through the lab's controller (an experiment can kill one and start it again).
+    url: "{controller}"
+    role: cluster

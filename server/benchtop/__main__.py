@@ -3,6 +3,7 @@
 * ``api``        the site and its API (default)
 * ``runner``     the sandboxed code runner (no secrets, no cluster access)
 * ``controller`` the RabbitMQ controller (Docker socket or Kubernetes API)
+* ``kafka-controller`` the Kafka course's broker controller (kill and start brokers)
 * ``terraform-runner`` runs learners' terraform and oc commands in their workspaces
 * ``validate``   load every served course (``validate [folder ...]`` for other
                  folders) and exit non-zero if a course, a lesson pack
@@ -78,6 +79,10 @@ def main() -> None:
         from .runner import create_runner_app
 
         uvicorn.run(create_runner_app(), host=host, port=int(os.getenv("BENCHTOP_PORT", "8001")), log_level="warning")
+    elif role == "kafka-controller":
+        from .engines.kafka.controller import create_controller_app
+
+        uvicorn.run(create_controller_app(), host=host, port=int(os.getenv("BENCHTOP_PORT", "8003")), log_level="warning")
     elif role == "controller":
         from .engines.rabbitmq.controller import create_controller_app
 
@@ -87,7 +92,7 @@ def main() -> None:
 
         uvicorn.run(create_terraform_runner(), host=host, port=int(os.getenv("BENCHTOP_PORT", "8003")), log_level="warning")
     else:
-        sys.exit(f"unknown role {role!r}; expected api, runner, controller, terraform-runner or validate")
+        sys.exit(f"unknown role {role!r}; expected api, runner, controller, kafka-controller, terraform-runner or validate")
 
 
 if __name__ == "__main__":
