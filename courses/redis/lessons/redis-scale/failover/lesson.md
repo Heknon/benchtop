@@ -42,6 +42,11 @@ checks:
   compare:
     acked: {keys: "order:*", tolerance: 5}
   hint: "Count a write only once `SET` has returned. Retry the same order id after an error, so a retried write lands on the same key."
+- id: retried
+  type: report
+  title: "No order was dropped during the failover (your report says `failed: 0`)"
+  json: {failed: 0}
+  hint: "A write that fails during the switch is not lost yet: retry the same order id until the new primary answers (a few seconds), and count as `failed` only the orders you gave up on."
 - id: exit
   type: exit
   title: The program finished without an error
@@ -96,7 +101,8 @@ the primary. Make the writer survive the failover:
 - connect through Sentinel;
 - retry each write, with the **same** order id, through the failover (a few seconds), then
   give up on that write;
-- count the writes that were acknowledged, and print one JSON line with `acked`.
+- count the writes that were acknowledged, and the ones you gave up on, and print one JSON
+  line with `acked` and `failed`.
 
 ### What to notice in the results
 

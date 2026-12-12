@@ -59,6 +59,11 @@ checks:
   compare:
     acked: {keys: "booking:*", tolerance: 2}
   hint: "Writes the old primary accepted during the partition are erased when it rejoins as a replica of the new primary. Count a write only when `SET` returned."
+- id: retried
+  type: report
+  title: "No booking was dropped (your report says `failed: 0`)"
+  json: {failed: 0}
+  hint: "`NOREPLICAS` refuses this write on this server; it does not lose the booking. Retry the same key, through Sentinel, until the new primary takes it, and count as `failed` only the bookings you gave up on."
 - id: exit
   type: exit
   title: The program finished without an error
@@ -124,7 +129,7 @@ write you count as acknowledged is still there afterwards:
   the start of the program (`REDIS_URL` and `REDIS_REPLICA_URLS` reach each one directly);
 - when a write is refused with `NOREPLICAS`, drop the client's connections and retry the
   same key, so the retry goes to whoever Sentinel names;
-- print one JSON line with `acked`.
+- print one JSON line with `acked` and `failed` (the bookings you gave up on).
 
 The checks run about 9 s after your program ends, once Sentinel has turned the old primary
 into a replica.

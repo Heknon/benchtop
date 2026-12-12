@@ -2,7 +2,8 @@
 """Grade realistic learner mistakes (must fail, naming the mistake) and valid
 alternatives (must pass) for every code lesson of the Redis course.
 
-Each file in ``scripts/mistakes/`` is ``<pack>__<lesson>__<name>.py`` and starts
+Each file in ``scripts/mistakes/`` is ``<pack>__<lesson>__<name>.py`` (``.conf`` for
+config lessons) and starts
 with one header line:
 
     # expect: fail <regex>     at least one failing check's message matches <regex>
@@ -31,7 +32,7 @@ HEADER = re.compile(r"#\s*expect:\s*(pass|fail)\s*(.*)")
 
 def cases(wanted: list[str]) -> list[tuple[Path, str, str, str]]:
     out = []
-    for f in sorted(HERE.glob("*.py")):
+    for f in sorted([*HERE.glob("*.py"), *HERE.glob("*.conf")]):
         if wanted and not any(w in f.name for w in wanted):
             continue
         pack, lesson, _ = f.stem.split("__", 2)
