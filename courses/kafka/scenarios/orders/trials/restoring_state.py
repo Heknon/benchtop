@@ -115,7 +115,7 @@ def restoring_state(t: Trial, records: int = 1_000_000, restore_bytes_per_s: int
         app_id = f"trial-restoring-state-{phase}-{uuid.uuid4().hex[:6]}"
         # B's restore consumer reads the changelog (restoration and standby updates); the quota
         # stands in for the bandwidth a production store of many GB would need.
-        restore_client = f"{app_id}-b-StreamThread-1-restore-consumer"
+        restore_client = f"{app_id}-b-StateUpdater-1-restore-consumer"  # the state updater thread owns it
         _quota(t, restore_client, restore_bytes_per_s)
         try:
             text = _run(t, src, outs[phase], app_id, standbys, records)
