@@ -1,0 +1,6 @@
+fail:
+- in-code
+message: state rm
+commands:
+- terraform state rm kubernetes_namespace_v1.analytics kubernetes_config_map_v1.dashboards
+- terraform apply -auto-approve -input=false

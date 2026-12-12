@@ -1,0 +1,3 @@
+# crds/ creates the CRD, then main.tf imports it too: two states own one object.
+fail: [no-crd-here]
+message: One object, one owner

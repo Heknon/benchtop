@@ -1,0 +1,7 @@
+fail:
+- saved-plan
+message: saved plan
+commands:
+- terraform init -input=false
+- terraform plan -out=tfplan
+- terraform apply -auto-approve -input=false

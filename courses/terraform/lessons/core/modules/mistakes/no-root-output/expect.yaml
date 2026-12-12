@@ -1,0 +1,3 @@
+fail: [output]
+message: env_file
+commands: ['terraform init -input=false', 'terraform apply -auto-approve -input=false']

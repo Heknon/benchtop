@@ -1,0 +1,3 @@
+# Following the vendor doc: runAsUser 0. No SCC the SA can use allows it.
+fail: [running]
+message: "security context constraint"

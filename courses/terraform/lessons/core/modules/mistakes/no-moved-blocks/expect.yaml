@@ -1,0 +1,6 @@
+fail:
+- passwords-kept
+message: password was replaced
+commands:
+- terraform init -input=false
+- terraform apply -auto-approve -input=false

@@ -1,0 +1,3 @@
+# depends_on orders the apply, but kubernetes_manifest needs the CRD at plan time: the plan still fails.
+fail: [crd-separate]
+message: Move the CRD resource

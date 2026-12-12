@@ -1,0 +1,3 @@
+fail:
+- precedence
+message: var.env

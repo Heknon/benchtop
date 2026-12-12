@@ -1,0 +1,7 @@
+fail:
+- kept-flags
+message: state rm
+commands:
+- terraform state list
+- terraform state mv kubernetes_config_map_v1.cfg kubernetes_config_map_v1.settings
+- terraform apply -auto-approve -input=false

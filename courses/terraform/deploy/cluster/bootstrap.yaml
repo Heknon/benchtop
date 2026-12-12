@@ -1,0 +1,195 @@
+# Applied by the lab at start (idempotent). Everything a workspace may do is defined here.
+#
+# Workspace ServiceAccounts live in tf-lab-workspaces and are named ws-<id>. They may read
+# everything and change only:
+#   - namespaced objects in namespaces named <id>-*
+#   - Namespaces named <id>-*
+#   - CustomResourceDefinitions whose name contains <id>
+# No bind, escalate or impersonate verbs, no SCC `use` except nonroot-v2, no cluster-scoped RBAC, SCCs, webhooks,
+# PersistentVolumes or StorageClasses. Pods they create run under restricted-v2.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tf-lab-system
+  labels:
+    # The volume scrub pod mounts the lab's hostPath volume directory.
+    pod-security.kubernetes.io/enforce: privileged
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tf-lab-workspaces
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tf-lab-workspace
+rules:
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+# The one SCC a workspace may hand to its own ServiceAccounts (fixed non-root uids).
+- apiGroups: ["security.openshift.io"]
+  resources: ["securitycontextconstraints"]
+  resourceNames: ["nonroot-v2"]
+  verbs: ["use"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tf-lab-workspaces
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tf-lab-workspace
+subjects:
+- apiGroup: rbac.authorization.k8s.io
+  kind: Group
+  name: system:serviceaccounts:tf-lab-workspaces
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: tf-lab-workspace-prefix
+spec:
+  failurePolicy: Fail
+  matchConditions:
+  - name: workspace-sa
+    expression: request.userInfo.username.startsWith("system:serviceaccount:tf-lab-workspaces:ws-")
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["*"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE", "DELETE", "CONNECT"]
+      resources: ["*"]
+      scope: "*"
+  variables:
+  - name: ws
+    expression: request.userInfo.username.split(":")[3].substring(3)
+  - name: ns
+    expression: 'request.kind.kind == "Namespace" ? request.name : (has(request.namespace) ? request.namespace : "")'
+  validations:
+  - expression: 'variables.ns != "" ? variables.ns.startsWith(variables.ws + "-") : (request.resource.group == "apiextensions.k8s.io" && request.name.contains(variables.ws))'
+    messageExpression: '"workspace " + variables.ws + " may only change namespaces named " + variables.ws + "-*" + (variables.ns == "" ? " and CustomResourceDefinitions named with " + variables.ws + ", not " + request.resource.resource + " " + request.name : ", not " + variables.ns)'
+    reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: tf-lab-workspace-prefix
+spec:
+  policyName: tf-lab-workspace-prefix
+  validationActions: ["Deny"]
+---
+# Incident investigation: read everything, take and release Terraform state locks
+# (Leases in tf-state), nothing else. Used by the scenario console.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: investigator
+  namespace: tf-lab-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tf-lab-investigator
+rules:
+- apiGroups: ["*"]
+  resources: ["*"]
+  verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tf-lab-investigator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tf-lab-investigator
+subjects:
+- kind: ServiceAccount
+  name: investigator
+  namespace: tf-lab-system
+---
+# kubernetes_manifest looks up every kind among the cluster's CRDs, even for a
+# ConfigMap, so any identity that uses it needs to read them. Lessons bind
+# extra identities (e.g. team-<ws>/deployer) to this role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tf-lab-crd-reader
+rules:
+- apiGroups: [apiextensions.k8s.io]
+  resources: [customresourcedefinitions]
+  verbs: [get, list, watch]
+---
+# NetworkPolicy canary: a pod behind a deny-all policy. If a probe can reach it, this
+# cluster's network plugin doesn't enforce NetworkPolicy, and lessons say so.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tf-lab-canary
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  namespace: tf-lab-canary
+  labels: {app: canary}
+spec:
+  securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: httpd
+      image: localhost/kestrel/web:1.0
+      ports: [{containerPort: 8080}]
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: tf-lab-canary
+spec:
+  selector: {app: canary}
+  ports: [{port: 8080, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: tf-lab-canary
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# The kestrel scenario keeps its Terraform state here (kubernetes backend).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tf-state
+---
+# The investigation console plans like a person would, so it takes and releases state
+# locks. The console refuses force-unlock and every command that writes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tf-lab-investigator-locks
+  namespace: tf-state
+rules:
+- apiGroups: [coordination.k8s.io]
+  resources: [leases]
+  verbs: [get, list, watch, create, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tf-lab-investigator-locks
+  namespace: tf-state
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: tf-lab-investigator-locks
+subjects:
+- kind: ServiceAccount
+  name: investigator
+  namespace: tf-lab-system

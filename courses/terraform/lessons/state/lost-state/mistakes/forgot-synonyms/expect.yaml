@@ -1,0 +1,6 @@
+fail:
+- synonyms
+- all-in-state
+message: import
+commands:
+- terraform apply -auto-approve -input=false

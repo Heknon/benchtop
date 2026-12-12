@@ -1,0 +1,134 @@
+# Recommended paths through the Terraform on OpenShift course.
+#
+# Each step names a lesson pack and, optionally, the modules or lessons (slugs)
+# to take from it, or the lessons to skip. Steps marked `optional` are counted
+# apart from a path's core hours. Hours are computed from each lesson's
+# `minutes`, so they stay true as lessons change. Every reference is checked when
+# the course loads, and `python -m benchtop validate` fails on a broken one.
+
+paths:
+  - id: new-to-terraform
+    title: New to Terraform
+    icon: code
+    featured: true
+    level: beginner
+    audience: You have not used Terraform before, or only copied someone else's configuration.
+    summary: >
+      The language and the plan/apply loop on generic providers first, then what
+      Terraform writes down and how to change live infrastructure without breaking
+      it: state surgery, drift, lost state and imports. Ends with your first app on
+      OpenShift, deployed by Terraform.
+    prerequisites: [A terminal, Reading YAML or JSON]
+    outcomes:
+      - Read a plan and apply exactly what you read
+      - Use variables, for_each, conditions and modules, and test a module with terraform test
+      - Rename and move resources without destroying them
+      - Recover from drift and lost state with import and removed
+      - Deploy an app behind a Route on OpenShift with the kubernetes provider
+    steps:
+      - pack: core
+      - pack: state
+        modules: [live]
+      - pack: openshift
+        lessons: [provider-auth, project-annotations, deploy-app]
+      - pack: state
+        modules: [team]
+        optional: true
+        note: Remote state and locks, once you work with others.
+
+  - id: openshift-app-teams
+    title: Developer deploying to OpenShift
+    icon: rocket
+    featured: true
+    level: intermediate
+    audience: You know some Terraform and need to run your team's apps on OpenShift with it.
+    summary: >
+      A short refresher on plans, dependencies and modules, then everything an app
+      team meets on OpenShift: projects, SCCs and quotas, rollouts that don't drop
+      traffic, config and secrets, fields the cluster writes too, storage and Helm.
+    prerequisites: [Terraform basics (variables, resources, plan and apply), Kubernetes basics]
+    outcomes:
+      - Connect the kubernetes and helm providers to a cluster and a second context
+      - Deploy apps behind Routes that pass SCCs and fit the project quota
+      - Roll out config and secret changes without downtime
+      - Stop Terraform fighting HPAs, operators and other field managers
+      - Replace storage and upgrade Helm releases safely
+    steps:
+      - pack: core
+        lessons: [first-apply, dependencies, modules]
+      - pack: state
+        lessons: [drift]
+      - pack: openshift
+      - pack: design
+        lessons: [env-layout]
+        optional: true
+        note: One module, two environments.
+
+  - id: platform-team
+    title: Platform engineer running Terraform for teams
+    icon: server
+    featured: true
+    level: advanced
+    audience: You own the Terraform that sets up projects, quotas and access for other teams on a shared cluster.
+    summary: >
+      State and teamwork in depth (surgery, handovers, remote state in the cluster,
+      locks and plans in CI), the OpenShift resources a platform owns, where
+      Terraform should stop and GitOps or Helm should start, and incidents on a
+      shared platform.
+    prerequisites: [Terraform in production, OpenShift projects and RBAC]
+    outcomes:
+      - Change, split and hand over state without an outage
+      - Run Terraform from CI with remote state and locking in the cluster
+      - Manage projects, SCC annotations, quotas, CRDs and network policy safely
+      - Decide what Terraform should own and what belongs to GitOps, Helm or the installer
+      - Investigate a broken platform from plans, state, CI logs and the cluster
+    steps:
+      - pack: core
+        lessons: [providers-and-locks, replace-order, testing]
+      - pack: state
+      - pack: openshift
+        lessons: [provider-auth, project-annotations, quota, scc, manifest-ownership, crd-stages, network-policy, helm]
+      - pack: design
+      - pack: terraform-incidents
+        lessons: [payments-permission-denied, stuck-lock, staging-in-prod]
+      - pack: terraform-incidents
+        lessons: [capacity-dips, legacy-cleanup, hardening-503, config-not-live]
+        optional: true
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: siren
+    level: advanced
+    audience: You already run Terraform on OpenShift and want to get fast at finding what broke and why.
+    summary: >
+      The handful of mechanisms behind most Terraform incidents on OpenShift (drift,
+      locks, SCC annotations, field ownership), then all seven investigations on
+      kestrel's platform, each with a fault injected at a random time.
+    prerequisites: [Terraform and OpenShift in day-to-day use]
+    outcomes:
+      - Tell when a fault started from CI runs, state and the cluster
+      - Find which change broke what, and why Terraform made it
+      - Fix it without making the next apply worse
+    steps:
+      - pack: state
+        lessons: [drift, locks, ci-plans]
+      - pack: openshift
+        lessons: [project-annotations, scc, manifest-ownership]
+      - pack: terraform-incidents
+
+  - id: full
+    title: The full course
+    icon: map
+    level: mixed
+    audience: You want all of it, in the order the lessons build on each other.
+    summary: >
+      Terraform from zero, state and teamwork, Terraform on OpenShift, judgment about
+      structure and ownership, and seven incidents.
+    outcomes:
+      - Everything in the other paths
+    steps:
+      - pack: core
+      - pack: state
+      - pack: openshift
+      - pack: design
+      - pack: terraform-incidents

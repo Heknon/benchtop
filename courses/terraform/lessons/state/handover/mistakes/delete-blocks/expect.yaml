@@ -1,0 +1,6 @@
+fail:
+- namespace-kept
+- configmap-kept
+message: Deleting the block
+commands:
+- terraform apply -auto-approve -input=false

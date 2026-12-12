@@ -1,0 +1,5 @@
+fail:
+- secret
+message: backend-config
+commands:
+- terraform init -input=false -migrate-state -force-copy

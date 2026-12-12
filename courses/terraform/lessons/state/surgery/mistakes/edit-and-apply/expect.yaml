@@ -1,0 +1,7 @@
+fail:
+- kept-config
+- kept-flags
+message: state mv
+commands:
+- terraform plan
+- terraform apply -auto-approve -input=false

@@ -1,0 +1,3 @@
+# Fire and forget: apply goes green while the broken pods never start.
+fail: [bad-fails]
+message: should fail

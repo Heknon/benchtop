@@ -1,0 +1,3 @@
+# "Just make it privileged": nonroot-v2 does not allow privileged containers.
+fail: [running]
+message: "security context constraint"

@@ -1,0 +1,3 @@
+# Fixed uid 1001 on the default SA: restricted-v2 only allows the project UID range.
+fail: [running]
+message: "security context constraint"

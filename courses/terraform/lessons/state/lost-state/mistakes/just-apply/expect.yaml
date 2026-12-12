@@ -1,0 +1,6 @@
+fail:
+- all-in-state
+- synonyms
+message: Four objects
+commands:
+- terraform apply -auto-approve -input=false

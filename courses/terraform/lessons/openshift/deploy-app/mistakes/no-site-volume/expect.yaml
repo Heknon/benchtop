@@ -1,0 +1,3 @@
+# The ConfigMap exists but is never mounted: the image's own page is served.
+fail: [https]
+message: "doesn't contain `Kestrel shop`"

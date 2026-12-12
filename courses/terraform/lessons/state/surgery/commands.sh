@@ -1,0 +1,3 @@
+terraform state list
+terraform state mv kubernetes_config_map_v1.cfg kubernetes_config_map_v1.settings
+terraform state rm kubernetes_config_map_v1.legacy_flags

@@ -1,0 +1,2 @@
+fail: [own-tests]
+message: fails on the module

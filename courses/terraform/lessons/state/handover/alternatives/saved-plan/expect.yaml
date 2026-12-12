@@ -1,0 +1,3 @@
+commands:
+- terraform plan -input=false -out=tfplan
+- terraform apply -input=false tfplan

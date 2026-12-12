@@ -1,0 +1,6 @@
+fail:
+- legacy-gone
+- two-passwords
+message: legacy
+commands:
+- terraform apply -auto-approve -input=false

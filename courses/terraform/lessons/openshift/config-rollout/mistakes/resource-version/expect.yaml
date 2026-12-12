@@ -1,0 +1,3 @@
+# resource_version is read before the update: the template gets the old version, pods lag one change behind and the plan never settles.
+fail: [live]
+message: still serves the old text

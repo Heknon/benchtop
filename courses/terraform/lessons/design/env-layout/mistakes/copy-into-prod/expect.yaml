@@ -1,0 +1,2 @@
+fail: [separate]
+message: outside `module.app`

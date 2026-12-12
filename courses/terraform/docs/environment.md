@@ -91,8 +91,9 @@ Every later phase assumes no network unless a probe above says otherwise.
   loader, check engine, drills engine, accounts), forked from `heknon/rabbitmq-lab`; the broker
   adapter is replaced by a Terraform adapter.
 - **Runner:** a container with Terraform, `oc`, `kubectl`, `helm`, `git`, `jq` and a provider
-  **filesystem mirror** baked in (`provider_installation { filesystem_mirror }` plus a read-only
-  `plugin_cache_dir`), so `terraform init` works with no network. Learner work lives in per-learner
+  **filesystem mirror** baked in (`provider_installation { filesystem_mirror }`, unpacked, so
+  `terraform init` symlinks providers instead of extracting them; no `plugin_cache_dir`, which
+  isn't safe for concurrent inits), so `terraform init` works with no network. Learner work lives in per-learner
   workspace directories (files + state) on a volume; commands run as uid 10001 with a read-only root,
   dropped capabilities and resource limits. Cluster access is a per-workspace ServiceAccount token
   bound to the workspace's own namespaces.

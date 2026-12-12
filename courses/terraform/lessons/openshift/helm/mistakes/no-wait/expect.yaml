@@ -1,0 +1,3 @@
+# wait = false: Helm reports success as soon as the objects are sent, so a bad tag applies green.
+fail: [rollback]
+message: "applied|Without `atomic`"

@@ -1,0 +1,4 @@
+replicas: 2
+image:
+  repository: localhost/kestrel/web
+  tag: "1.1"

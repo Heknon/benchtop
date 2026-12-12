@@ -1,0 +1,7 @@
+fail:
+- kept
+- in-code
+message: plain .terraform apply.
+commands:
+- terraform plan
+- terraform apply -auto-approve -input=false

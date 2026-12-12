@@ -1,0 +1,5 @@
+fail:
+- uid-range
+message: uid-range. changed
+commands:
+- terraform apply -auto-approve -input=false

@@ -1,0 +1,3 @@
+# Ignore the whole spec: the replica fight stops, and so does every image rollout.
+fail: [image]
+message: "Ignoring all of `spec`"

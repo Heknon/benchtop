@@ -1,0 +1,6 @@
+commands:
+- terraform state mv 'random_password.db[0]' 'random_password.db["shop"]'
+- terraform state mv 'random_password.db[2]' 'random_password.db["payments"]'
+- terraform state mv 'local_file.credentials[0]' 'local_file.credentials["shop"]'
+- terraform state mv 'local_file.credentials[2]' 'local_file.credentials["payments"]'
+- terraform apply -auto-approve -input=false

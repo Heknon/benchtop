@@ -1,0 +1,9 @@
+id: design
+title: Designing Terraform for OpenShift
+description: Lay out environments, and decide what Terraform should own and what belongs to GitOps, Helm or the installer.
+order: 4
+modules:
+  - id: structure
+    title: Structuring Terraform for OpenShift
+    description: One module, many environments, and the boundaries that keep Terraform's job small enough to trust.
+    lessons: [env-layout, boundaries]

@@ -1,0 +1,6 @@
+fail:
+- passwords-kept
+- by-name
+message: replaced
+commands:
+- terraform apply -auto-approve -input=false

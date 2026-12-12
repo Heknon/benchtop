@@ -1,0 +1,6 @@
+# systemd inside a container can't own cgroups: let the kubelet use cgroupfs.
+kubelet:
+  cgroupDriver: cgroupfs
+  cgroupsPerQOS: false
+  enforceNodeAllocatable: []
+  failSwapOn: false

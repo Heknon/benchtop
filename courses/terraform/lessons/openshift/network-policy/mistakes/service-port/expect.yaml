@@ -1,0 +1,3 @@
+# The Service port in the policy: the router is refused once the policy is enforced.
+fail: [pod-port]
+message: "Service.s port"

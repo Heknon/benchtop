@@ -1,0 +1,6 @@
+fail:
+- remote-state
+- no-local
+message: migrate-state
+commands:
+- terraform init -input=false -reconfigure -backend-config="namespace=$WS-state"

@@ -1,0 +1,8 @@
+fail:
+- released
+- shipped
+message: ID is in the error message
+commands:
+- oc get lease lock-tfstate-default-shop -n $WS-state -o yaml
+- terraform force-unlock -force 4711
+- terraform apply -auto-approve -input=false

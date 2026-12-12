@@ -1,0 +1,3 @@
+# Only an allow policy: pods it does not select (and ports it does not name) stay open.
+fail: [deny]
+message: "empty `pod_selector"

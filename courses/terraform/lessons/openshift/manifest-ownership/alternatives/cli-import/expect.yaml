@@ -1,0 +1,4 @@
+# terraform import on the command line instead of an import block.
+commands:
+  - terraform import kubernetes_manifest.route "apiVersion=route.openshift.io/v1,kind=Route,namespace=$WS-shop,name=web"
+  - terraform apply -auto-approve -input=false

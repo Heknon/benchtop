@@ -1,0 +1,8 @@
+fail:
+- lock
+- upgrade
+message: init -upgrade
+commands:
+- sed -i 's/~> 3.7.0/~> 3.9/' main.tf
+- terraform init -input=false || true
+- terraform apply -auto-approve -input=false || true

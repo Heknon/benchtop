@@ -1,0 +1,6 @@
+fail:
+- shipped
+message: half the job
+commands:
+- oc get lease lock-tfstate-default-shop -n $WS-state -o yaml
+- terraform force-unlock -force "$(oc get lease lock-tfstate-default-shop -n $WS-state -o jsonpath='{.spec.holderIdentity}')"

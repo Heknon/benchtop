@@ -1,0 +1,4 @@
+# Route targetPort set to the Service's port number (80). The router matches
+# the endpoints' port (8080) or the port's name, so it finds no endpoint.
+fail: [https]
+message: "503"

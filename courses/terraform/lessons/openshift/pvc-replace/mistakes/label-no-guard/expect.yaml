@@ -1,0 +1,3 @@
+# The label is right, but the next rename (or a typo) would still replace the claim silently.
+fail: [guarded]
+message: prevent_destroy

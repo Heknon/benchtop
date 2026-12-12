@@ -1,0 +1,4 @@
+fail:
+- clean
+message: ignore_annotations
+commands: []

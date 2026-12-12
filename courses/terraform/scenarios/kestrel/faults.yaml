@@ -1,0 +1,170 @@
+# Faults the kestrel scenario injects. Each is a commit by someone on the team (or a CI job
+# run with the wrong inputs), followed by a CI run, exactly as it would happen on a real
+# platform. Faults that aren't repository changes (pod restarts, an HPA made with oc, the
+# docs-only CI loop) are in server/tf_lab/scenario.py.
+#
+#   author / message   the commit
+#   write / append     whole-file writes and appends, relative to the repo root
+#   replace            [{file, old, new}], each `old` must be found
+#   dirty              namespaces reset must delete and recreate (an apply can't undo the fault)
+#   ci                 run CI after the commit: {workspace, varfile, job, kill_after_lock}
+ci-apply:namespace-labels:
+  author: Sam Lee <sam@kestrel.internal>
+  message: |-
+    Label namespaces with their cost center (FIN-311)
+
+    Also tidy providers.tf: the provider block had settings nobody remembers adding.
+  write:
+    providers.tf: |
+      # Credentials come from KUBE_CONFIG_PATH (the CI bot's ServiceAccount).
+      provider "kubernetes" {}
+  append:
+    prod.tfvars: |
+      labels        = { "kestrel.io/cost-center" = "cc-4410" }
+  dirty:
+  - kestrel-payments
+  ci: {}
+ci-apply-killed:
+  author: Mei Tanaka <mei@kestrel.internal>
+  message: Turn gift cards off in prod until the fraud fix ships (SHOP-930)
+  replace:
+  - file: prod.tfvars
+    old: gift-cards=on
+    new: gift-cards=off
+  ci:
+    kill_after_lock: true
+ci-apply:remove-legacy:
+  author: Alex Kim <alex@kestrel.internal>
+  message: |-
+    Remove the legacy project (PLAT-77)
+
+    kestrel-legacy has been empty since the migration.
+  replace:
+  - file: main.tf
+    old: '["legacy", "shop", "payments"]'
+    new: '["shop", "payments"]'
+  dirty:
+  - kestrel-payments
+  ci: {}
+ci-apply:wrong-varfile:
+  ci:
+    varfile: staging.tfvars
+    job: release
+ci-apply:module-bump:
+  author: Ravi Patel <ravi@kestrel.internal>
+  message: 'modules/project v1.3.0: default-deny NetworkPolicy (SEC-212)'
+  write:
+    modules/project/main.tf: |
+      # modules/project v1.3.0: the baseline every kestrel project gets.
+      # v1.3.0: deny ingress by default (SEC-212); pods in the same project may still talk.
+
+      variable "namespace" {
+        type = string
+      }
+
+      resource "kubernetes_resource_quota_v1" "compute" {
+        metadata {
+          name      = "compute"
+          namespace = var.namespace
+        }
+        spec {
+          hard = {
+            "requests.cpu"    = "2"
+            "requests.memory" = "2Gi"
+          }
+        }
+      }
+
+      resource "kubernetes_limit_range_v1" "defaults" {
+        metadata {
+          name      = "defaults"
+          namespace = var.namespace
+        }
+        spec {
+          limit {
+            type            = "Container"
+            default_request = { cpu = "50m", memory = "64Mi" }
+            default         = { cpu = "250m", memory = "256Mi" }
+          }
+        }
+      }
+
+      resource "kubernetes_network_policy_v1" "default_deny" {
+        metadata {
+          name      = "default-deny"
+          namespace = var.namespace
+        }
+        spec {
+          pod_selector {}
+          policy_types = ["Ingress"]
+        }
+      }
+
+      resource "kubernetes_network_policy_v1" "same_namespace" {
+        metadata {
+          name      = "allow-same-namespace"
+          namespace = var.namespace
+        }
+        spec {
+          pod_selector {}
+          policy_types = ["Ingress"]
+          ingress {
+            from {
+              pod_selector {}
+            }
+          }
+        }
+      }
+
+      output "namespace" {
+        value = var.namespace
+      }
+  ci: {}
+ci-apply:configmap-only:
+  author: Mei Tanaka <mei@kestrel.internal>
+  message: Turn on checkout-v2 in prod (SHOP-918)
+  replace:
+  - file: prod.tfvars
+    old: checkout-v2=off
+    new: checkout-v2=on
+  ci: {}
+ci-apply:image-bump:
+  author: Jo Weber <jo@kestrel.internal>
+  message: Release shop 2.0 (SHOP-1001)
+  replace:
+  - file: prod.tfvars
+    old: image_tag     = "1.1"
+    new: image_tag     = "2.0"
+  ci: {}
+ci-apply:rename-deployment:
+  author: Alex Kim <alex@kestrel.internal>
+  message: Name shop's Deployment `storefront` (naming standard PLAT-80)
+  replace:
+  - file: modules/app/main.tf
+    old: variable "ledger" {
+    new: |-
+      variable "deployment_name" {
+        type    = string
+        default = "web"
+      }
+
+      variable "ledger" {
+  - file: modules/app/main.tf
+    old: |-
+      resource "kubernetes_deployment_v1" "web" {
+        metadata {
+          name      = "web"
+    new: |-
+      resource "kubernetes_deployment_v1" "web" {
+        metadata {
+          name      = var.deployment_name
+  - file: main.tf
+    old: |2-
+        feature_flags = var.feature_flags
+      }
+    new: |2-
+        feature_flags = var.feature_flags
+
+        deployment_name = "storefront"
+      }
+  ci: {}

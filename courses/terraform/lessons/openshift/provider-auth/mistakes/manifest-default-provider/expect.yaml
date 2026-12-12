@@ -1,0 +1,4 @@
+fail:
+- notes
+message: kubernetes_manifest. takes
+commands: []

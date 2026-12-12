@@ -1,0 +1,6 @@
+fail:
+- refresh-only
+message: -refresh-only
+commands:
+- terraform plan
+- terraform apply -auto-approve -input=false

@@ -1,0 +1,3 @@
+# Change the ConfigMap and hope: a subPath mount never sees updates, and nothing restarts the pods.
+fail: [live]
+message: still serves the old text

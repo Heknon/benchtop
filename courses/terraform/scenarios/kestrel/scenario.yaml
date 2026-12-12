@@ -1,0 +1,5 @@
+id: kestrel
+title: Kestrel's platform
+description: >-
+  The platform team's Terraform repository for kestrel, an online shop: projects, the shop and
+  payments apps, state in the cluster, and a CI bot that plans and applies every merge.

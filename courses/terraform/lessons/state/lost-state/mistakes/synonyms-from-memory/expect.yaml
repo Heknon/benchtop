@@ -1,0 +1,5 @@
+fail:
+- synonyms
+message: generate-config-out
+commands:
+- terraform apply -auto-approve -input=false

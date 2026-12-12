@@ -209,17 +209,14 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
 
     # ------------------------------------------------------------ lessons
     @app.get("/api/lessons/{pack}/{slug}")
-    async def lesson(pack: str, slug: str) -> dict:
+    async def lesson(pack: str, slug: str, request: Request) -> dict:
         engine, lesson = lesson_or_404(f"{pack}/{slug}")
-        return lesson.public() | engine.lesson_extras(lesson) | {"course": engine.course.id, "engine": engine.name}
+        return await engine.lesson_view(lesson, request) | {"course": engine.course.id, "engine": engine.name}
 
     @app.post("/api/lessons/{pack}/{slug}/answer")
     async def answer(pack: str, slug: str, req: AnswerRequest, request: Request) -> dict:
         engine, lesson = lesson_or_404(f"{pack}/{slug}")
-        out = await engine.rt.answer(lesson, req)
-        if out.get("correct") and lesson.kind in ("experiment", "incident"):
-            engine.rt.drills.record(lesson.id, request.state.user.display_name, req.question)
-        return out
+        return await engine.answer(lesson, req, request)
 
     @app.post("/api/lessons/{pack}/{slug}/verify")
     async def verify(pack: str, slug: str) -> dict:
@@ -229,9 +226,7 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
     @app.post("/api/lessons/{pack}/{slug}/setup")
     async def setup_lesson(pack: str, slug: str, request: Request) -> dict:
         engine, lesson = lesson_or_404(f"{pack}/{slug}")
-        if (lesson.meta.get("scenario") or {}) and settings.scenario_control == "admins" and request.state.user.role != "admin":
-            raise HTTPException(403, "Only admins can change the shared scenario on this deployment.")
-        return await engine.rt.setup_lesson(lesson)
+        return await engine.setup_lesson(lesson, request)
 
     @app.post("/api/lessons/{pack}/{slug}/start")
     async def start_activity(pack: str, slug: str, request: Request) -> dict:
@@ -241,13 +236,7 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
         user = request.state.user
         if settings.scenario_control == "admins" and user.role != "admin":
             raise HTTPException(403, "On this deployment, only admins start experiments and incidents.")
-        if not engine.rt.registry.scenario():
-            raise HTTPException(400, "No scenario is enabled for this course.")
-        try:
-            act = engine.rt.drills.start(lesson.kind, lesson.id, lesson.meta.get("title", lesson.id), user.display_name, lesson.meta.get(lesson.kind) or {})
-        except RuntimeError as e:
-            raise HTTPException(409, str(e))
-        return act.public()
+        return await engine.start_activity(lesson, user)
 
     # ------------------------------------------------------------ code runs
     @app.post("/api/runs")
@@ -319,29 +308,35 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
     # ------------------------------------------------------------ the shared scenario, per course
     @app.get("/api/courses/{course_id}/scenario")
     async def scenario_state(course_id: str) -> dict:
-        return await engine_or_404(course_id).rt.scenario_state()
+        return await engine_or_404(course_id).scenario_state()
 
     @app.post("/api/courses/{course_id}/scenario/services/{service_id}/chaos")
     async def set_chaos(course_id: str, service_id: str, req: ChaosRequest) -> dict:
-        return await engine_or_404(course_id).rt.set_chaos(service_id, req)
+        return await engine_or_404(course_id).set_chaos(service_id, req)
 
     @app.post("/api/courses/{course_id}/scenario/load")
     async def set_load(course_id: str, req: LoadRequest) -> dict:
-        return await engine_or_404(course_id).rt.set_load(req)
+        return await engine_or_404(course_id).set_load(req)
 
     @app.post("/api/courses/{course_id}/scenario/reset")
-    async def reset_scenario(course_id: str) -> dict:
-        return await engine_or_404(course_id).rt.reset_scenario()
+    async def reset_scenario(course_id: str, request: Request) -> dict:
+        if settings.scenario_control == "admins" and request.state.user.role != "admin":
+            raise HTTPException(403, "Only admins can change the shared scenario on this deployment.")
+        return await engine_or_404(course_id).reset_scenario()
 
     @app.get("/api/courses/{course_id}/activity")
     async def activity(course_id: str, lesson: str | None = None) -> dict:
-        drills = engine_or_404(course_id).rt.drills
+        drills = engine_or_404(course_id).drills
+        if drills is None:
+            return {"current": None, "last": None}
         last = drills.last.get(lesson) if lesson else None
         return {"current": drills.state(), "last": last.public() if last and last is not drills.current else None}
 
     @app.post("/api/courses/{course_id}/activity/stop")
     async def stop_activity(course_id: str, request: Request) -> dict:
-        drills = engine_or_404(course_id).rt.drills
+        drills = engine_or_404(course_id).drills
+        if drills is None:
+            return {"ok": True}
         user = request.state.user
         cur = drills.current
         if cur and cur.status == "running" and cur.by != user.display_name and user.role != "admin":
@@ -353,7 +348,7 @@ def create_app(settings: Settings | None = None, catalog: Catalog | None = None)
     async def gameday(course: str | None = None) -> dict:
         """The facilitator's view of running drills: every course, or one."""
         picked = [engine_or_404(course)] if course else list(engines.values())
-        return {"courses": [e.rt.gameday() for e in picked]}
+        return {"courses": [e.gameday() for e in picked]}
 
     # ------------------------------------------------------------ editor intelligence
     @app.post("/api/code/complete")

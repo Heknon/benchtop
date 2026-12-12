@@ -1,0 +1,3 @@
+fail:
+- clean
+message: precondition failed

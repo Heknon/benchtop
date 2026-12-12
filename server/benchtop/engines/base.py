@@ -66,6 +66,50 @@ class Engine:
         results = await asyncio.gather(*(backend(b) for b in reg.enabled_backends if b.adapter))
         return {"backends": dict(results)}
 
+    # ---- lesson actions every course has; an engine overrides what works differently
+    async def lesson_view(self, lesson: Lesson, request: Request) -> dict:
+        return lesson.public() | self.lesson_extras(lesson)
+
+    async def answer(self, lesson: Lesson, req, request: Request) -> dict:
+        out = await self.rt.answer(lesson, req)
+        if out.get("correct") and lesson.kind in ("experiment", "incident"):
+            self.rt.drills.record(lesson.id, request.state.user.display_name, req.question)
+        return out
+
+    async def setup_lesson(self, lesson: Lesson, request: Request) -> dict:
+        if (lesson.meta.get("scenario") or {}) and self.settings.scenario_control == "admins" and request.state.user.role != "admin":
+            raise HTTPException(403, "Only admins can change the shared scenario on this deployment.")
+        return await self.rt.setup_lesson(lesson)
+
+    async def start_activity(self, lesson: Lesson, user) -> dict:
+        if not self.rt.registry.scenario():
+            raise HTTPException(400, "No scenario is enabled for this course.")
+        try:
+            act = self.drills.start(lesson.kind, lesson.id, lesson.meta.get("title", lesson.id), user.display_name, lesson.meta.get(lesson.kind) or {})
+        except RuntimeError as e:
+            raise HTTPException(409, str(e))
+        return act.public()
+
+    # ---- the shared scenario and its drills
+    @property
+    def drills(self):
+        return self.rt.drills
+
+    async def scenario_state(self) -> dict:
+        return await self.rt.scenario_state()
+
+    async def set_chaos(self, service_id: str, req) -> dict:
+        return await self.rt.set_chaos(service_id, req)
+
+    async def set_load(self, req) -> dict:
+        return await self.rt.set_load(req)
+
+    async def reset_scenario(self) -> dict:
+        return await self.rt.reset_scenario()
+
+    def gameday(self) -> dict:
+        return self.rt.gameday()
+
     async def runner_health(self) -> dict:
         if not self.settings.runner_url:
             return {"ok": True, "detail": "in-process", "mode": "local"}

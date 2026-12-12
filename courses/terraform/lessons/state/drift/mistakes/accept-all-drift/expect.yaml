@@ -1,0 +1,7 @@
+fail:
+- reverted
+- clean
+message: label was a mistake
+commands:
+- terraform plan -refresh-only
+- terraform apply -refresh-only -auto-approve -input=false

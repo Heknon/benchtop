@@ -1,0 +1,9 @@
+id: terraform-incidents
+title: Incidents
+description: Capstones on kestrel's platform. Something breaks at a random time; find when, what and why with terraform, oc and git, and show the evidence.
+order: 5
+modules:
+  - id: kestrel
+    title: Incidents on kestrel's platform
+    description: Seven outages caused by ordinary Terraform changes, on a live cluster with a CI bot.
+    lessons: [payments-permission-denied, capacity-dips, stuck-lock, legacy-cleanup, staging-in-prod, hardening-503, config-not-live]

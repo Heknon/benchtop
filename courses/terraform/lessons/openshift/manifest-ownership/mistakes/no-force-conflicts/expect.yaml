@@ -1,0 +1,3 @@
+# Import without taking over the field: the apply fails with a conflict on the annotation oc annotate owns.
+fail: [same]
+message: force_conflicts

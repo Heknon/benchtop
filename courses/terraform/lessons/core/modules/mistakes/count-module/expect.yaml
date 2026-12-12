@@ -1,0 +1,6 @@
+fail:
+- in-module
+message: for_each
+commands:
+- terraform init -input=false
+- terraform apply -auto-approve -input=false

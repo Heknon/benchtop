@@ -1,8 +1,9 @@
-"""Entry point: ``python -m benchtop [api|runner|controller|validate]``.
+"""Entry point: ``python -m benchtop [api|runner|controller|terraform-runner|validate]``.
 
 * ``api``        the site and its API (default)
 * ``runner``     the sandboxed code runner (no secrets, no cluster access)
 * ``controller`` the RabbitMQ controller (Docker socket or Kubernetes API)
+* ``terraform-runner`` runs learners' terraform and oc commands in their workspaces
 * ``validate``   load every course and exit non-zero if a course, a lesson pack
                  or a ``paths.yaml`` is broken. Run in CI and in the image build.
 """
@@ -77,8 +78,12 @@ def main() -> None:
         from .engines.rabbitmq.controller import create_controller_app
 
         uvicorn.run(create_controller_app(), host=host, port=int(os.getenv("BENCHTOP_PORT", "8002")), log_level="warning")
+    elif role == "terraform-runner":
+        from .engines.terraform.runner import create_runner_app as create_terraform_runner
+
+        uvicorn.run(create_terraform_runner(), host=host, port=int(os.getenv("BENCHTOP_PORT", "8003")), log_level="warning")
     else:
-        sys.exit(f"unknown role {role!r}; expected api, runner, controller or validate")
+        sys.exit(f"unknown role {role!r}; expected api, runner, controller, terraform-runner or validate")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,3 @@
+# wait without atomic: the apply fails, and the release stays on the failed revision with the bad image.
+fail: [rollback]
+message: "Without `atomic`"

@@ -1,0 +1,6 @@
+commands:
+- terraform import kubernetes_namespace_v1.search $WS-search
+- terraform import kubernetes_config_map_v1.settings $WS-search/settings
+- terraform import kubernetes_service_account_v1.indexer $WS-search/indexer
+- terraform import kubernetes_config_map_v1.synonyms $WS-search/synonyms
+- terraform apply -auto-approve -input=false

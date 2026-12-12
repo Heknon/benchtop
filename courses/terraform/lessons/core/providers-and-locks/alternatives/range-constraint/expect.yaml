@@ -1,0 +1,4 @@
+commands:
+- sed -i 's/"~> 3.7.0"/">= 3.9.0, < 4.0.0"/' main.tf
+- terraform init -input=false -upgrade
+- terraform apply -auto-approve -input=false

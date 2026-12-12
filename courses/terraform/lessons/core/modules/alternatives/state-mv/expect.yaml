@@ -1,0 +1,7 @@
+commands:
+- terraform init -input=false
+- terraform state mv random_password.shop_db 'module.team["shop"].random_password.db'
+- terraform state mv local_file.shop_env 'module.team["shop"].local_file.env'
+- terraform state mv random_password.payments_db 'module.team["payments"].random_password.db'
+- terraform state mv local_file.payments_env 'module.team["payments"].local_file.env'
+- terraform apply -auto-approve -input=false

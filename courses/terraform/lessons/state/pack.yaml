@@ -1,0 +1,13 @@
+id: state
+title: State, refactoring and teams
+description: "Change live infrastructure without breaking it: state surgery, drift, lost state, imports, handovers, remote state, locks and plans in CI."
+order: 2
+modules:
+  - id: live
+    title: Changing live infrastructure
+    description: Rename, adopt, hand over and reconcile objects that already exist, without deleting them.
+    lessons: [surgery, drift, lost-state, handover]
+  - id: team
+    title: Terraform for a team
+    description: State in the cluster, locks that outlive their owner, and plans in CI.
+    lessons: [kubernetes-backend, locks, ci-plans]

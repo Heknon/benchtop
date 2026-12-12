@@ -1,0 +1,12 @@
+# The lab reaches the API as https://microshift:6443 and Routes as *.apps.lab.
+apiServer:
+  subjectAltNames: [microshift, api.lab]
+dns:
+  baseDomain: lab
+# No TopoLVM (it needs an LVM volume group): the lab ships static volumes.
+storage:
+  driver: "none"
+manifests:
+  kustomizePaths:
+  - /usr/lib/microshift/manifests.d/000-*
+  - /etc/microshift/manifests.d/*

@@ -1,0 +1,21 @@
+id: openshift
+title: Terraform on OpenShift
+description: Namespaces, apps, Routes, SCCs, quotas, config, secrets, ownership conflicts, storage and Helm, on a real OpenShift (MicroShift) cluster.
+order: 3
+modules:
+  - id: basics
+    title: Projects and apps
+    description: Get an app running and reachable, and learn what OpenShift adds on top of Kubernetes.
+    lessons: [provider-auth, project-annotations, deploy-app, quota, scc, rollout, replace-downtime]
+  - id: config
+    title: Configuration and secrets
+    description: Config changes that roll pods, and secrets that stay out of state.
+    lessons: [config-rollout, secrets]
+  - id: ownership
+    title: When the cluster writes too
+    description: Autoscalers, other field managers, CRDs and network policy, and who owns what.
+    lessons: [hpa, manifest-ownership, crd-stages, network-policy]
+  - id: data
+    title: Data and releases
+    description: Volumes that must survive a change, and Helm upgrades that fail halfway.
+    lessons: [pvc-replace, helm]

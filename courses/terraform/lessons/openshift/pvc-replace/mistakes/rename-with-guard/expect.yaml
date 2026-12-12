@@ -1,0 +1,3 @@
+# Guard added, rename kept: every plan is refused, so not even the label lands.
+fail: [same-claim]
+message: must be replaced

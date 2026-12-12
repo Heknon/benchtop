@@ -1,0 +1,7 @@
+fail:
+- hotfix
+message: -target
+commands:
+- terraform plan -input=false -detailed-exitcode -out=ci.tfplan
+- terraform apply -auto-approve -input=false
+- terraform apply -input=false ci.tfplan || true

@@ -1,0 +1,3 @@
+# Plain-HTTP Route: admitted, but no TLS, so https:// gets nothing.
+fail: [route]
+message: edge

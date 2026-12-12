@@ -1,0 +1,3 @@
+# Add the HPA and change nothing else: every apply resets replicas to 2.
+fail: [scaled]
+message: undo the scale-up

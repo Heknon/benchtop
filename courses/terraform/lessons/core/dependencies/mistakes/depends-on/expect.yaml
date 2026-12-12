@@ -1,0 +1,3 @@
+fail:
+- no-depends-on
+message: depends_on

@@ -1,0 +1,3 @@
+fail:
+- from-empty
+message: nothing to read

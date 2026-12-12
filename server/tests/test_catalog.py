@@ -20,7 +20,7 @@ def catalog():
 def test_real_courses_load_without_errors(catalog):
     assert catalog.errors == []
     live = [c.id for c in catalog.ordered() if c.live]
-    assert live == ["observability", "rabbitmq"]
+    assert live == ["observability", "rabbitmq", "terraform"]
     assert {"terraform", "kubernetes", "redis", "s3"} <= set(catalog.courses)
 
 
@@ -121,7 +121,7 @@ def test_course_api_exposes_paths(make_client):
     rabbit = next(x for x in meta["courses"] if x["id"] == "rabbitmq")
     assert {p["id"] for p in rabbit["paths"]} >= {"app-dev-new", "cluster-operator"}
     assert all(p["hours"] > 0 for p in rabbit["paths"])
-    planned = next(x for x in meta["courses"] if x["id"] == "terraform")
+    planned = next(x for x in meta["courses"] if x["id"] == "kubernetes")
     assert planned["status"] == "planned" and planned["outline"]
 
     detail = c.get("/api/courses/rabbitmq").json()
@@ -164,3 +164,16 @@ def test_planned_outline_ids_cannot_reuse_pack_ids(tmp_path):
     cat = Catalog.load(tmp_path)
     assert any("outline item 'amqp'" in e for e in cat.errors)
     assert not any("'fine'" in e for e in cat.errors)
+
+
+def test_terraform_course_is_served_by_its_engine(make_client, tmp_path):
+    c = make_client(BENCHTOP_TERRAFORM_WORKSPACES=str(tmp_path))
+    detail = c.get("/api/courses/terraform").json()
+    assert detail["status"] == "live" and {p["id"] for p in detail["paths"]} >= {"new-to-terraform", "full"}
+    lesson = c.get("/api/lessons/core/first-apply").json()
+    assert lesson["course"] == "terraform" and lesson["engine"] == "terraform"
+    assert lesson.get("files") and lesson.get("main_file")
+    assert c.get("/api/lessons/terraform-incidents/stuck-lock").json()["course"] == "terraform"
+    # Engine routes live under the course, apart from the rabbitmq engine's lesson routes.
+    ws = c.get("/api/courses/terraform/lessons/core/first-apply/workspace")
+    assert ws.status_code == 200, ws.text

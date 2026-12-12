@@ -1,0 +1,7 @@
+# The -target workaround: it works once, by hand, and every fresh environment
+# (and every teammate) needs the same two-step ritual.
+fail: [crd-separate]
+message: Move the CRD resource
+commands:
+  - terraform apply -target=kubernetes_manifest.crd -auto-approve -input=false
+  - terraform apply -auto-approve -input=false

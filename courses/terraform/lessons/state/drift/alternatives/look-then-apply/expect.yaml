@@ -1,0 +1,3 @@
+commands:
+- terraform plan -refresh-only
+- terraform apply -auto-approve -input=false

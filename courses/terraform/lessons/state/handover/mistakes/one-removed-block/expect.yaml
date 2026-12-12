@@ -1,0 +1,5 @@
+fail:
+- configmap-kept
+message: own .removed. block
+commands:
+- terraform apply -auto-approve -input=false

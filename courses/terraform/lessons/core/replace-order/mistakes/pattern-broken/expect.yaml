@@ -1,0 +1,3 @@
+fail:
+- name-pattern
+message: release-\*\.conf

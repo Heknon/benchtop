@@ -1,0 +1,7 @@
+# "It already exists, so delete it and let Terraform create it": a new object
+# (new uid, new admission), and a moment with no Route at all.
+fail: [same]
+message: deleted and created again
+commands:
+  - oc delete route web -n $WS-shop
+  - terraform apply -auto-approve -input=false
