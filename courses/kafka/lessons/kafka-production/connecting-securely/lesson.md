@@ -65,8 +65,8 @@ the runs so far have used), `SASL_SSL` (both), `SSL` (TLS only, with certificate
 identity). Each listener on a broker accepts one, on its own port:
 
 ```text
-client --SASL_PLAINTEXT--> broker port 1909x (runs so far)
-client --SASL_SSL--------> broker port 1929x (KAFKA_SSL_BOOTSTRAP)
+client --SASL_PLAINTEXT--> port 1909x (runs so far)
+client --SASL_SSL--------> port 1929x (KAFKA_SSL_BOOTSTRAP)
 ```
 
 The settings, with this lab's names:
