@@ -43,7 +43,7 @@ LESSONS = Path(__file__).resolve().parents[1] / "lessons" / PACK
 # incident's fault to leave their window.
 SOLUTIONS = {
     "lost-bookings": ('max_over_time(sum(redis_instance_info{role="primary"})[15m:15s])', 120),
-    "stampede": ("max_over_time(sum(rate(gigtix_eventdb_queries_total[1m]))[10m:15s])", 170),
+    "stampede": ("max_over_time(sum(rate(gigtix_eventdb_queries_total[30s]))[10m:15s])", 170),
     "logged-out": ("sum(rate(redis_evicted_keys_total[2m]))", 240),
     "double-booked": ("histogram_quantile(0.99, sum by (le) (rate(gigtix_checkout_duration_seconds_bucket[5m])))", 120),
     "stuck-orders": ("sum(rate(gigtix_mailer_sent_total[5m])) / sum(rate(gigtix_bookings_total[5m]))", 200),
@@ -54,7 +54,11 @@ SOLUTIONS = {
 # Plausible wrong answers: each must be rejected while the fault is on.
 MISTAKES = {
     "lost-bookings": ['sum(redis_instance_info{role="primary"})', 'max(count_over_time(redis_instance_info{role="primary"}[15m]))'],
-    "stampede": ["max_over_time(gigtix_eventdb_queries_total[10m])", "sum(rate(gigtix_eventdb_queries_total[10m]))"],
+    "stampede": [
+        "max_over_time(gigtix_eventdb_queries_total[10m])",
+        "sum(rate(gigtix_eventdb_queries_total[10m]))",
+        "max_over_time(sum(rate(gigtix_eventdb_queries_total[2m]))[10m:15s])",
+    ],
     "logged-out": ["sum(redis_evicted_keys_total)", "sum(rate(redis_expired_keys_total[2m]))"],
     "double-booked": [
         "histogram_quantile(0.5, sum by (le) (rate(gigtix_checkout_duration_seconds_bucket[5m])))",
@@ -157,9 +161,13 @@ def play(c: Client, slug: str, last_fault_end: float) -> tuple[bool, list[str]]:
     fault_at = time.time() - POLL_S / 2
     print(f"      fault applied {fault_at - started:.0f} s after Start", flush=True)
 
-    # Time: what was observed must be accepted; pressing Start must not.
-    if not c.answer(slug, "start", str(int(fault_at * 1000)))["correct"]:
-        problems.append("the observed fault start was rejected")
+    # Time: what was observed must be accepted; pressing Start must not. (The platform
+    # records the start once gigtix has answered the fault request, which can take a
+    # few seconds after gigtix shows the setting.)
+    time.sleep(10)
+    got = c.answer(slug, "start", str(int(fault_at * 1000)))
+    if not got["correct"]:
+        problems.append(f"the observed fault start was rejected: {got['explanation']}")
     if c.answer(slug, "start", str(int(started * 1000)))["correct"]:
         problems.append("the time Start was pressed was accepted")
 
@@ -193,7 +201,8 @@ def play(c: Client, slug: str, last_fault_end: float) -> tuple[bool, list[str]]:
 
 def stop(c: Client) -> None:
     c.call(f"/api/courses/{COURSE}/activity/stop", {})
-    # The platform's reset skips the load generator, and gigtix's web holds two faults.
+    # The platform's reset skips the load generator unless the course sets
+    # scenario.reset_loadgen, and gigtix's web (its load generator) holds two faults.
     c.call(f"/api/courses/{COURSE}/scenario/services/web/chaos", {"reset": True})
 
 

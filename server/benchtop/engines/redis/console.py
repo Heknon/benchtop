@@ -131,7 +131,10 @@ async def run_line(line: str, clients: dict[str, Any]) -> dict:
     if client is None:
         return {"ok": False, "output": f"(error) no {target} to ask right now"}
     try:
-        reply = await client.execute_command(*argv)
+        options = {}
+        if argv[0].upper() == "XPENDING" and len(argv) > 3:
+            options["parse_detail"] = True  # the range form; redis-py parses it as the summary otherwise
+        reply = await client.execute_command(*argv, **options)
     except Exception as e:  # ResponseError, connection errors: shown like redis-cli does
         return {"ok": False, "output": f"(error) {e}"}
     if argv[0].upper() == "INFO" and isinstance(reply, dict):

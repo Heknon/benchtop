@@ -11,7 +11,7 @@ console:
   examples:
   - XINFO GROUPS orders
   - XINFO CONSUMERS orders mailer
-  - XPENDING orders mailer - + 10
+  - XPENDING orders mailer
   - XREVRANGE orders + - COUNT 5
   - XLEN orders
 incident:
@@ -76,7 +76,7 @@ quiz:
       value: {gt: 0.3, lt: 0.96}
     hint: "Divide the rate of confirmations sent by the rate of bookings, both over 5 minutes."
     placeholder: sum(rate(gigtix_mailer_sent_total[5m])) / sum(rate(...))
-    explanation: Since the fault, a steady share of orders, about one in six, is booked but never confirmed; their entries sit in the `mailer` group's pending list.
+    explanation: Since the fault, a steady share of orders, roughly one in ten, is booked but never confirmed; their entries sit in the `mailer` group's pending list.
 sources:
 - "target/redis/src/t_stream.c#xpendingCommand"
 - "scenarios/gigtix/app.py#mailer_worker"
@@ -101,9 +101,10 @@ order's confirmation, then acknowledges the entry.
   `gigtix_bookings_total` and `gigtix_mailer_sent_total` are counters you can
   query in **Explore**; `redis_stream_pending` and
   `redis_stream_group_consumers` describe the group.
-- **What does the group look like?** In the console, `XINFO GROUPS orders`,
-  `XINFO CONSUMERS orders mailer` and `XPENDING orders mailer - + 10` show its
-  consumers, their pending entries and how long those have been idle.
+- **What does the group look like?** In the console, `XINFO GROUPS orders`
+  shows the group, `XPENDING orders mailer` its pending entries per consumer, and
+  `XINFO CONSUMERS orders mailer` each consumer's pending count and how long it
+  has been idle.
 
 ## Your job
 

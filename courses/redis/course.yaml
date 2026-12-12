@@ -19,6 +19,7 @@ backends:
 scenarios: [gigtix]
 scenario:
   default_rps: 30
+  reset_loadgen: true
   max_rps: 80
 topics: [data structures, caching, locks, streams, persistence, replication, Sentinel, Cluster, multisite, redis-py]
 outline:

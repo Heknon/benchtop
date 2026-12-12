@@ -68,15 +68,18 @@ quiz:
     kind: query
     backend: victoriametrics
     language: metricsql
-    prompt: Write a query that shows eventdb's busiest moment over the last 10 minutes, in queries per second over a minute.
+    prompt: Write a query that shows eventdb's busiest moment over the last 10 minutes, in queries per second over 30-second windows.
     must_include: [gigtix_eventdb_queries_total]
     must_match:
-    - {pattern: "rate\\(|increase\\(", message: "`gigtix_eventdb_queries_total` counts every query since gigtix started; take a `rate` over a minute to get queries per second."}
+    - {pattern: "rate\\(|increase\\(", message: "`gigtix_eventdb_queries_total` counts every query since gigtix started; take a `rate` over 30 seconds to get queries per second."}
+    - {pattern: "_over_time\\(", message: "One instant shows what eventdb does right now, which may be a quiet moment. Take the maximum of the rate over the last 10 minutes (a subquery such as `[10m:15s]`)."}
+    mistakes:
+    - {pattern: "(rate|increase)\\([^)]*\\[\\d+m\\]", message: "A window of a minute or more spreads each burst over the quiet time around it. Use 30-second windows, as asked."}
     expect:
-      value: {gt: 7, lt: 300}
-    hint: "Take the per-minute rate of eventdb queries and its maximum over 10 minutes; a subquery (`[10m:15s]`) evaluates the rate at many moments."
-    placeholder: max_over_time(sum(rate(...[1m]))[10m:15s])
-    explanation: Before the change eventdb answered about one query a second. Now it is almost idle between boundaries and gets 10 to 20 a second for about half a minute at each 2-minute boundary. An average over the window hides that.
+      value: {gt: 12, lt: 300}
+    hint: "Take the 30-second rate of eventdb queries, then its maximum over 10 minutes; a subquery (`[10m:15s]`) evaluates the rate at many moments."
+    placeholder: max_over_time(sum(rate(...[30s]))[10m:15s])
+    explanation: Before the change eventdb answered one or two queries a second. Now it is idle between boundaries and gets 15 to 20 a second for about half a minute at each 2-minute boundary. An average over minutes hides that.
 sources:
 - "docs/evidence/client_patterns.py"
 - "scenarios/gigtix/app.py#page_ttl"

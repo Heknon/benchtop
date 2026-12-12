@@ -454,7 +454,7 @@ async def ledger_audit() -> None:
     while True:
         await asyncio.sleep(15)
         try:
-            entries = await r("checkout").xrevrange("orders", count=5000)
+            entries = await r("audit").xrevrange("orders", count=5000)
             present = {f.get("order") for _, f in entries}
             cutoff = time.time() - 5
             oldest = time.time() - 600
@@ -581,6 +581,9 @@ async def build() -> None:
     for svc in ("web", "holds", "checkout", "mailer", "trending", "reports"):
         S.clients[svc] = make_client(svc, timeout={"checkout": 0.5, "mailer": 3.0, "reports": 10.0}.get(svc, 1.0))
     S.clients["console"] = make_client("console", timeout=2.0)
+    # The ledger audit reads 5000 orders at a time: its own client, so it never borrows
+    # checkout's tight timeout (or shows up in checkout's latency and retries).
+    S.clients["audit"] = make_client("audit", timeout=5.0)
     await seed()
     await warm()
     S.master_addr = await S.sentinel.discover_master("lab")
@@ -654,9 +657,10 @@ async def reset_service(svc: str, steps: list[dict]) -> None:
         S.chaos[svc]["rate"] = rate  # traffic is the load generator's, not a fault
     if svc == "web":
         await step("maxmemory-policy volatile-lru", apply_config("volatile-lru"))
-        await step("flush cached pages", flush_pages())
         await step("profiles and sessions", seed())
-        await step("warm the page cache", warm())
+        # Rewrite the cached pages in place (a flush would leave every page missing at
+        # once while traffic runs: the stampede this reset is meant to end).
+        await step("refresh cached pages", refresh_pages())
     if svc == "checkout":
         if S.stall_task:
             S.stall_task.cancel()
@@ -671,6 +675,22 @@ async def reset_service(svc: str, steps: list[dict]) -> None:
         await step("original primary back", restore_primary())
         S.lost.clear()
         M.g[("gigtix_orders_lost", "")] = 0
+
+
+async def refresh_pages() -> dict:
+    """Rebuild every event page part with a fresh (jittered) TTL, then drop per-visitor pages."""
+    cl = r("web")
+    for e in EVENTS:
+        rows = await asyncio.gather(*(eventdb_query(e) for _ in FRAGMENTS))
+        p = cl.pipeline(transaction=False)
+        for f, row in zip(FRAGMENTS, rows):
+            p.set(f"page:{e}{f}", row["body"], ex=page_ttl())
+        await p.execute()
+    dropped = 0
+    async for k in cl.scan_iter("page:*:u*", count=1000):
+        await cl.unlink(k)
+        dropped += 1
+    return {"pages": len(EVENTS) * len(FRAGMENTS), "per_visitor_dropped": dropped}
 
 
 async def flush_pages() -> dict:
