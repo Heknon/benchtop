@@ -16,4 +16,4 @@ outline:
   - {id: state, title: "State, refactoring and teams", summary: "State surgery, drift, lost state, import and removed blocks, remote state and locking."}
   - {id: openshift, title: Terraform on OpenShift, summary: "Projects, apps, config and secrets, RBAC, Helm releases, and fields the cluster writes too."}
   - {id: design, title: Judgment, summary: "How a team should structure and run Terraform for OpenShift."}
-  - {id: incidents, title: Incidents, summary: "Capstone investigations on acme's platform."}
+  - {id: terraform-incidents, title: Incidents, summary: "Capstone investigations on acme's platform."}

@@ -1,0 +1,26 @@
+# courses/<course>/course.yaml. Replace every {{...}} placeholder.
+# Phase 2 writes it with `status: planned` and an outline; phase 4 adds backends
+# and scenario defaults; phase 6 sets `status: live` (or beta).
+id: {{course-id}}                 # the folder name
+title: {{Technology name}}
+tagline: {{One sentence: what a learner does, on what real system.}}
+description: >
+  {{Two to four sentences: the tracks in plain words, and what grading is based on.}}
+engine: {{static}}                # otel | rabbitmq | static | a new engine in server/benchtop/engines/
+status: planned                   # planned | beta | live
+order: {{60}}
+icon: {{database}}
+color: "{{#336699}}"
+level: {{beginner to advanced}}
+topics: [{{topic}}, {{topic}}]
+# planned only: one entry per track of docs/outline.md
+outline:
+  - {id: {{track-id}}, title: {{Track title}}, summary: "{{One sentence.}}"}
+# live / beta, once phase 4 exists:
+# backends:
+#   enabled: [{{backend-id}}]     # BENCHTOP_<COURSE>_BACKENDS overrides per deployment
+# scenarios: [{{scenario-id}}]
+# scenario:
+#   reset_loadgen: {{true}}       # true if the load generator is also a fault target
+#   default_rps: {{40}}
+#   max_rps: {{50}}

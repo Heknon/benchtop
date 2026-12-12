@@ -1,0 +1,32 @@
+# One environment for the API, runner, controller and scenario services.
+# Pinned so every learner gets the same SDK and client behaviour. Bump together.
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+httpx==0.29.0
+PyYAML==6.0.4
+requests==2.34.2
+# OpenTelemetry course: the SDK learners write against, and the shop's auto-instrumentation.
+opentelemetry-api==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-proto==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-semantic-conventions==0.66b2
+opentelemetry-distro==0.66b2
+opentelemetry-instrumentation==0.66b2
+opentelemetry-instrumentation-fastapi==0.66b2
+opentelemetry-instrumentation-httpx==0.66b2
+opentelemetry-instrumentation-requests==0.66b2
+opentelemetry-instrumentation-logging==0.66b2
+# RabbitMQ course: the AMQP client learners write against, and the pipeline's metrics.
+pika==1.5.1
+prometheus-client==0.23.1
+# The RabbitMQ controller: Docker for local compose, Kubernetes on OpenShift.
+docker==7.1.0
+kubernetes==37.0.3
+# User state and sign-in.
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
+ldap3==2.9.1
+# Editor completions, signature help and hover docs (static analysis, offline).
+jedi==0.20.1
+parso==0.8.7

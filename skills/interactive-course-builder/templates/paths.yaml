@@ -1,0 +1,86 @@
+# Recommended paths through {{course title}}. Replace every {{...}} placeholder.
+#
+# Phase 2 writes this from outline.md: `pack` is a track id, `modules` are module
+# ids, `lessons` are lesson slugs. `tools/lint_artifacts.py courses/<course>`
+# checks every step against the outline and prints each path's hours from its
+# Min column; once lessons exist, `python -m benchtop validate` checks it against
+# the real packs and computes hours from each lesson's `minutes`. Never write hours here.
+#
+# Ship 3-6 paths. The usual set: newcomer developer, experienced developer,
+# operator, incident fast track, full course. Each states who it is for
+# (audience), what they can do afterwards (outcomes: 2-7 verbs, testable), and
+# what it assumes (prerequisites). A path skips what its audience does not need;
+# it is not the full course minus one pack.
+
+paths:
+  - id: {{dev-new}}
+    title: {{App developer, new to X}}
+    icon: code
+    featured: true
+    level: beginner            # beginner | intermediate | advanced | mixed
+    audience: {{You write services that will use X, and you have not used it before.}}
+    summary: >
+      {{Two to four sentences: where it starts, what it goes deep on, how it ends.}}
+    prerequisites: [{{Python basics}}]
+    outcomes:
+      - {{Do something concrete and gradable}}
+      - {{Another}}
+    steps:
+      - pack: {{track-id}}                    # a whole pack, in order
+      - pack: {{track-id}}
+        modules: [{{module-id}}]              # only these modules
+      - pack: {{track-id}}
+        lessons: [{{lesson-slug}}]            # only these lessons
+        note: {{why this path takes them}}
+      - pack: {{track-id}}
+        skip: [{{lesson-slug}}]               # the pack minus these lessons
+      - pack: {{track-id}}
+        lessons: [{{lesson-slug}}]
+        optional: true                        # counted apart from the core hours
+
+  - id: {{dev-experienced}}
+    title: {{App developer who already knows X}}
+    icon: rocket
+    level: intermediate
+    audience: {{...}}
+    summary: >
+      {{Skips the basics; starts at the edges of the model; finishes on incidents rooted in client code.}}
+    prerequisites: [{{...}}]
+    outcomes: [{{...}}, {{...}}]
+    steps:
+      - pack: {{track-id}}
+
+  - id: {{operator}}
+    title: {{Operator}}
+    icon: server
+    level: intermediate
+    audience: {{You run X and you are the one paged when it misbehaves.}}
+    summary: >
+      {{...}}
+    outcomes: [{{...}}, {{...}}]
+    steps:
+      - pack: {{track-id}}
+
+  - id: incident-fast-track
+    title: Incident fast track
+    icon: siren
+    level: advanced
+    audience: {{You already know X and want to get fast at diagnosing it under pressure, alone or on a game day.}}
+    summary: >
+      {{The minimum of observing and operations needed, then every capstone incident.}}
+    outcomes: [{{...}}, {{...}}]
+    steps:
+      - pack: {{incidents-track-id}}
+
+  - id: full
+    title: The full course
+    icon: map
+    level: mixed
+    audience: You want all of it, in the order the lessons build on each other.
+    summary: >
+      {{Every lesson, pack by pack.}}
+    outcomes:
+      - Everything in the other paths, and the reasons that connect them
+    steps:
+      - {{track-id}}
+      - {{track-id}}
