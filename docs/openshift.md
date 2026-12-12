@@ -42,7 +42,7 @@ See [auth.md](auth.md).
   for network partitions. Sandbox clusters are owned by the controller Deployment,
   so uninstalling removes them.
 - **Shared scenarios** (the shop and the order pipeline) are shared by everyone.
-  Faults expire after `BENCHTOP_FAULT_TTL`, and `api.scenarioControl=admins` limits
+  Faults expire after `BENCHTOP_FAULT_TTL`, and `api.auth.scenarioControl=admins` limits
   who can inject them.
 - **Postgres** holds users, progress and chosen paths: bundled or external
   (`postgres.mode`).
