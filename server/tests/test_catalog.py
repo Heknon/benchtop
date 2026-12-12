@@ -126,6 +126,10 @@ def test_course_api_exposes_paths(make_client):
 
     detail = c.get("/api/courses/rabbitmq").json()
     assert detail["packs_outline"] and detail["paths"][0]["steps"]
+    # The Python code editors turn intellisense on from the course's engine_meta.
+    from benchtop import intellisense
+    for cid in ("rabbitmq", "observability"):
+        assert c.get(f"/api/courses/{cid}").json()["engine_meta"]["intellisense"] is intellisense.available()
     one = c.get("/api/courses/rabbitmq/paths/cluster-operator").json()
     assert one["title"] == "Cluster operator" and one["lessons"]
     assert c.get("/api/courses/rabbitmq/paths/nope").status_code == 404

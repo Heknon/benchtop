@@ -9,6 +9,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from .. import intellisense
 from ..course_runtime import CourseRuntime
 from ..plugins import Lesson
 
@@ -60,6 +61,8 @@ class Engine:
             "capabilities": sorted(reg.capabilities()),
             "runs_enabled": self.settings.runs_enabled,
             "runner": "remote" if self.settings.runner_url else "local",
+            # Python completions, hover and signatures in the code editor (the site has Jedi).
+            "intellisense": intellisense.available(),
         }
 
     async def health(self) -> dict:
