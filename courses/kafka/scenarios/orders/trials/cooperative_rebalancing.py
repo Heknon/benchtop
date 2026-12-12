@@ -3,7 +3,10 @@ processing when one more member joins, under eager and under cooperative assignm
 
 The trial runs the same scene twice on one six-partition topic with steady load: three
 members process records in batches of up to 100 (`record_ms` each, so a full batch
-takes two seconds), then a fourth member joins. For each of the three original members
+takes two seconds), then a fourth member joins. Members that start together run in lockstep
+(each full batch takes exactly as long), which real ones never do; halfway through the settle
+time each member pauses once for its index times a third of a batch, so at the join they are
+at evenly spread points of their batches, like independent consumers. For each of the three original members
 it measures how long, after the join, it held no partition at all: time in which it had
 nothing to process. First with the eager `range` assignor, then with
 `cooperative-sticky`. It publishes:
@@ -31,6 +34,8 @@ def _scene(t: Trial, topic: str, strategy: str, settle_s: float, after_s: float,
     group = f"trial-cooperative-rebalancing-{strategy.split('-')[0]}-{uuid.uuid4().hex[:6]}"
     done = threading.Event()
     joined = [0.0]
+    stagger_at = time.time() + settle_s / 2   # when the members step out of lockstep
+    batch_s = 100 * record_ms / 1000
     stopped = [0.0, 0.0, 0.0, 0.0]   # seconds with an empty assignment since the join
     empty_since: list[float | None] = [None, None, None, None]
 
@@ -52,8 +57,12 @@ def _scene(t: Trial, topic: str, strategy: str, settle_s: float, after_s: float,
         c = t.consumer(group, partition_assignment_strategy=strategy, enable_auto_commit=True,
                        session_timeout_ms=10000, auto_offset_reset="latest")
         c.subscribe([topic], on_assign=assign, on_revoke=revoke)
+        staggered = n == 3
         try:
             while not done.is_set() and not t.stop.is_set():
+                if not staggered and time.time() >= stagger_at:
+                    staggered = True
+                    time.sleep(n * batch_s / 3)
                 batch = [m for m in c.consume(100, timeout=0.2) if not m.error()]
                 time.sleep(len(batch) * record_ms / 1000)  # processing the batch
         finally:

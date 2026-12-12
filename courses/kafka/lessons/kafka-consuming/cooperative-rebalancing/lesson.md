@@ -40,7 +40,7 @@ quiz:
         - {id: short, label: "0.1 s to 0.5 s", min: 100, max: 500}
         - {id: mid, label: "0.5 s to 3 s", min: 500, max: 3000}
         - {id: long, label: "3 s or more", min: 3000, max: 1000000}
-      explanation: "Each member revokes everything when it notices the rebalance, which happens at its next poll. A member in the middle of a two-second batch rejoins late, and everyone who rejoined early sits without partitions until it does. On this lab three runs measured 0.67 s, 1.32 s and 1.36 s."
+      explanation: "Each member revokes everything when it notices the rebalance, which happens at its next poll. A member in the middle of a two-second batch rejoins late, and everyone who rejoined early sits without partitions until it does. The three members were a third of a batch apart, so the last one noticed 1.33 s after the first and the middle one 0.67 s after: a mean of about 0.67 s, which is what four runs on this lab measured (665 to 679 ms)."
       hint: Read the line between about 75 and 92 seconds, after the first value appears.
     - id: cooperative
       kind: value
@@ -103,7 +103,9 @@ The trial runs one scene twice on its own six-partition topic, with 300 records
 a second written to it:
 
 1. Three members join and process records in batches of up to 100, 20 ms per
-   record, so a full batch takes about two seconds.
+   record, so a full batch takes about two seconds. They are always behind, so
+   every batch is full. Halfway through the settle time they step out of
+   lockstep, a third of a batch apart, as independent consumers are.
 2. After 15 seconds a fourth member joins.
 3. For 15 seconds the trial measures, for each of the three original members,
    how long it held no partition at all, and publishes the mean as
