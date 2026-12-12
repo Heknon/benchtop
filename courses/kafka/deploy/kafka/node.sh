@@ -38,6 +38,9 @@ controller.listener.names=CONTROLLER
 log.dirs=$KAFKA_DATA
 authorizer.class.name=org.apache.kafka.metadata.authorizer.StandardAuthorizer
 allow.everyone.if.no.acl.found=false
+# With eligible leader replicas (on by default in 4.x) the controllers record this as the
+# cluster-wide default, from their own config: set it here, not only on the brokers.
+min.insync.replicas=2
 CONF
 }
 

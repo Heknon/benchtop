@@ -337,10 +337,11 @@ async def execute_local(
             kafka_home = os.environ.get("KAFKA_HOME", "/opt/kafka")
             jvm_env = child_env | {"KAFKA_HOME": kafka_home, "PATH": f"{kafka_home}/bin:" + child_env["PATH"],
                                    # The JVM reserves address space far beyond its heap: cap the heap instead of RLIMIT_AS.
-                                   "KAFKA_HEAP_OPTS": f"-Xmx{max(128, memory_mb // 2)}m", "JAVA_TOOL_OPTIONS": "-XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1",
+                                   "KAFKA_HEAP_OPTS": f"-Xmx{max(128, memory_mb // 2)}m", "KAFKA_JVM_PERFORMANCE_OPTS": "-server -XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1 -Djava.awt.headless=true",
                                    "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={kafka_home}/config/tools-log4j2.yaml"}
             if language == "java":
-                cmd = ["java", f"-Xmx{max(128, memory_mb // 2)}m", "-cp", f"{kafka_home}/libs/*:.", "App.java"]
+                cmd = ["java", f"-Xmx{max(128, memory_mb // 2)}m", "-XX:+UseSerialGC", "-Xss512k", "-XX:TieredStopAtLevel=1",
+                       f"-Dlog4j2.configurationFile={kafka_home}/config/tools-log4j2.yaml", "-cp", f"{kafka_home}/libs/*:.", "App.java"]
                 yield {"type": "start", "command": "java App.java"}
             else:
                 cmd = ["sh", "main.sh"]

@@ -26,6 +26,7 @@ from typing import Any
 import httpx
 
 from ...plugins import Lesson
+from . import holder
 from .admin import KafkaAdmin, blocking, sasl
 from .store import Run, Store
 
@@ -143,39 +144,24 @@ class Lifecycle:
 
     async def txn_produce(self, run: Run, topic: str, recs: list[dict], outcome: str) -> None:
         """Write records in one transaction that commits, aborts, or stays open (``open``:
-        the producer is left alive, its transaction hanging, until the run is purged)."""
-        from confluent_kafka import Producer
-
-        def go():
-            p = Producer(self.admin.conf | {"transactional.id": f"{run.prefix}seed-{topic}-{outcome}", "transaction.timeout.ms": 600000})
-            p.init_transactions(20)
-            p.begin_transaction()
-            for r in recs:
-                p.produce(run.topic(topic), key=r.get("key"), value=r.get("value"), headers=r.get("headers"))
-            p.flush(20)
-            if outcome == "commit":
-                p.commit_transaction(20)
-            elif outcome == "abort":
-                p.abort_transaction(20)
-            return p
-
-        p = await blocking(go)
-        if outcome == "open":
-            run.seeded.setdefault("_producers", []).append(p)
+        a holder process keeps the transaction hanging until the run is purged)."""
+        txn_id = f"{run.prefix}seed-{topic}-{outcome}"
+        if outcome != "open":
+            await self.admin.txn_produce(txn_id, run.topic(topic), recs, outcome)
+            return
+        proc = await holder.start(self.admin.conf, {"mode": "txn-open", "txn_id": txn_id, "topic": run.topic(topic), "records": recs})
+        run.seeded.setdefault("_procs", []).append(proc)
 
     async def commit(self, run: Run, group: str, spec: dict) -> None:
         """Commit offsets for a group before the run: ``{topic: end | start | N | {partition: N}}``."""
-        from confluent_kafka import ConsumerGroupTopicPartitions, TopicPartition
-
         tps = []
         for topic, where in spec.items():
             name = run.topic(topic)
             ends = await self.admin.offsets(name, "latest")
             for p, end in ends.items():
                 off = end if where == "end" else 0 if where == "start" else (where.get(p, where.get(str(p), 0)) if isinstance(where, dict) else int(where))
-                tps.append(TopicPartition(name, p, int(off)))
-        g = run.group(group)
-        await blocking(lambda: self.admin.admin.alter_consumer_group_offsets([ConsumerGroupTopicPartitions(g, tps)])[g].result(15))
+                tps.append((name, p, int(off)))
+        await self.admin.alter_offsets(run.group(group), tps)
 
     # ---------------------------------------------------------------- what the program sees
     def run_dir(self, run: Run) -> Path:
@@ -252,11 +238,8 @@ class Lifecycle:
     async def purge_run(self, run_id: str, run: Run | None = None) -> None:
         prefix = f"run-{run_id}."
         if run:
-            for p in run.seeded.pop("_producers", []):
-                try:
-                    await blocking(p.abort_transaction, 10)
-                except Exception:
-                    pass
+            for proc in run.seeded.pop("_procs", []):
+                holder.stop(proc)
             for name in run.connectors:
                 try:
                     await self.http.delete(f"{self.s.connect_url}/connectors/{name}", timeout=10)

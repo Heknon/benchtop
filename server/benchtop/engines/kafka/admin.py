@@ -1,8 +1,10 @@
 """What the engine does to the lab cluster, as User:admin.
 
-confluent-kafka's AdminClient is synchronous (futures on librdkafka threads); every
-call here runs in a worker thread so the API's event loop never blocks. One admin
-client is shared; consumers for reading topics are made per call and closed.
+Every librdkafka call runs in a small pool of worker processes, never in the API
+process: librdkafka 2.16 can abort the whole process on an internal assertion when a
+broker goes away mid-request (experiments kill brokers on purpose), and a dead worker
+only costs a retry. ``Ops`` holds the synchronous work; each worker builds one and
+keeps its admin client. ``KafkaAdmin`` is the async face the engine uses.
 """
 
 from __future__ import annotations
@@ -10,7 +12,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import multiprocessing
+import os
 import time
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from typing import Any
 
 from confluent_kafka import Consumer, ConsumerGroupTopicPartitions, IsolationLevel, KafkaException, TopicPartition, TopicCollection
@@ -38,6 +44,7 @@ PREFIXED_RESOURCES = (ResourceType.TOPIC, ResourceType.GROUP, ResourceType.TRANS
 
 
 async def blocking(fn, *a, **kw):
+    """A plain blocking call in a thread (no librdkafka objects inside)."""
     return await asyncio.to_thread(fn, *a, **kw)
 
 
@@ -46,9 +53,11 @@ def sasl(bootstrap: str, user: str, password: str, protocol: str = "SASL_PLAINTE
             "sasl.username": user, "sasl.password": password}
 
 
-class KafkaAdmin:
-    def __init__(self, bootstrap: str, user: str, password: str):
-        self.conf = sasl(bootstrap, user, password)
+class Ops:
+    """The synchronous work, run inside a worker process."""
+
+    def __init__(self, conf: dict):
+        self.conf = conf
         self._admin: AdminClient | None = None
 
     @property
@@ -72,8 +81,6 @@ class KafkaAdmin:
         for f in a.create_acls(binds).values():
             f.result(15)
 
-    async def create_user(self, user: str, password: str, prefixes: list[str]) -> None:
-        await blocking(self._create_user, user, password, prefixes)
 
     def _delete_user(self, user: str) -> None:
         a = self.admin
@@ -88,8 +95,6 @@ class KafkaAdmin:
             if "RESOURCE_NOT_FOUND" not in str(e):
                 log.warning("delete scram user %s: %s", user, e)
 
-    async def delete_user(self, user: str) -> None:
-        await blocking(self._delete_user, user)
 
     def _users(self) -> list[str]:
         try:
@@ -98,8 +103,6 @@ class KafkaAdmin:
             return []
         return list(res)
 
-    async def users(self) -> list[str]:
-        return await blocking(self._users)
 
     # ---------------------------------------------------------------- topics
     def _create_topic(self, name: str, partitions: int = 1, rf: int = 3, config: dict | None = None) -> None:
@@ -110,11 +113,9 @@ class KafkaAdmin:
             if "TOPIC_ALREADY_EXISTS" not in str(e):
                 raise
 
-    async def create_topic(self, name: str, partitions: int = 1, rf: int = 3, config: dict | None = None) -> None:
-        await blocking(self._create_topic, name, partitions, rf, config)
 
-    async def add_partitions(self, name: str, total: int) -> None:
-        await blocking(lambda: self.admin.create_partitions([NewPartitions(name, total)])[name].result(20))
+    def _add_partitions(self, name: str, total: int) -> None:
+        self.admin.create_partitions([NewPartitions(name, total)])[name].result(20)
 
     def _topics(self, prefix: str = "") -> dict[str, dict]:
         md = self.admin.list_topics(timeout=10)
@@ -126,8 +127,6 @@ class KafkaAdmin:
                          "error": str(t.error) if t.error else None}
         return out
 
-    async def topics(self, prefix: str = "") -> dict[str, dict]:
-        return await blocking(self._topics, prefix)
 
     def _delete_topics(self, names: list[str]) -> None:
         if not names:
@@ -139,26 +138,22 @@ class KafkaAdmin:
                 if "UNKNOWN_TOPIC" not in str(e):
                     log.warning("delete topic %s: %s", n, e)
 
-    async def delete_topics(self, names: list[str]) -> None:
-        await blocking(self._delete_topics, names)
 
     def _topic_config(self, name: str) -> dict[str, str]:
         res = ConfigResource(ConfigResource.Type.TOPIC, name)
         cfg = self.admin.describe_configs([res])[res].result(15)
         return {k: v.value for k, v in cfg.items()}
 
-    async def topic_config(self, name: str) -> dict[str, str]:
-        return await blocking(self._topic_config, name)
 
-    async def describe_topic(self, name: str) -> dict:
-        def go():
-            d = self.admin.describe_topics(TopicCollection([name]))[name].result(15)
-            return {"partitions": len(d.partitions), "replication_factor": len(d.partitions[0].replicas) if d.partitions else 0,
-                    "isr": {p.id: [n.id for n in p.isr] for p in d.partitions}, "leaders": {p.id: (p.leader.id if p.leader else None) for p in d.partitions}}
-        return await blocking(go)
+    def _describe_topic(self, name: str) -> dict:
+        d = self.admin.describe_topics(TopicCollection([name]))[name].result(15)
+        return {"partitions": len(d.partitions), "replication_factor": len(d.partitions[0].replicas) if d.partitions else 0,
+                "isr": {p.id: [n.id for n in p.isr] for p in d.partitions}, "leaders": {p.id: (p.leader.id if p.leader else None) for p in d.partitions}}
 
     # ---------------------------------------------------------------- offsets
     def _offsets(self, topic: str, spec: str = "latest", at_ms: int | None = None, committed: bool = False) -> dict[int, int]:
+        """Per partition: ``latest`` (high watermark), ``earliest`` (log start), ``time``;
+        ``committed=True`` asks with read_committed, so ``latest`` is the last stable offset."""
         md = self.admin.list_topics(topic, timeout=10)
         parts = list(md.topics[topic].partitions) if topic in md.topics else []
         if not parts:
@@ -171,10 +166,6 @@ class KafkaAdmin:
         res = self.admin.list_offsets(req, isolation_level=iso, request_timeout=15)
         return {tp.partition: f.result(15).offset for tp, f in res.items()}
 
-    async def offsets(self, topic: str, spec: str = "latest", at_ms: int | None = None, committed: bool = False) -> dict[int, int]:
-        """Per partition: ``latest`` (high watermark), ``earliest`` (log start), ``time``;
-        ``committed=True`` asks with read_committed, so ``latest`` is the last stable offset."""
-        return await blocking(self._offsets, topic, spec, at_ms, committed)
 
     # ---------------------------------------------------------------- groups
     def _groups(self, prefix: str = "") -> list[dict]:
@@ -182,8 +173,6 @@ class KafkaAdmin:
         return [{"group": g.group_id, "state": str(g.state).split(".")[-1], "type": str(getattr(g, "type", "")).split(".")[-1]}
                 for g in res.valid if g.group_id.startswith(prefix)]
 
-    async def groups(self, prefix: str = "") -> list[dict]:
-        return await blocking(self._groups, prefix)
 
     def _describe_group(self, group: str) -> dict:
         d = self.admin.describe_consumer_groups([group], request_timeout=10)[group].result(15)
@@ -193,28 +182,22 @@ class KafkaAdmin:
         return {"group": group, "state": str(d.state).split(".")[-1], "type": str(getattr(d, "type", "")).split(".")[-1],
                 "assignor": d.partition_assignor, "members": members}
 
-    async def describe_group(self, group: str) -> dict:
-        return await blocking(self._describe_group, group)
 
     def _committed(self, group: str) -> dict[tuple[str, int], int]:
         f = self.admin.list_consumer_group_offsets([ConsumerGroupTopicPartitions(group)], request_timeout=10)[group]
         r = f.result(15)
         return {(tp.topic, tp.partition): tp.offset for tp in r.topic_partitions if tp.offset >= 0}
 
-    async def committed(self, group: str) -> dict[tuple[str, int], int]:
-        return await blocking(self._committed, group)
 
-    async def delete_groups(self, names: list[str]) -> None:
-        def go():
-            if not names:
-                return
-            for n, f in self.admin.delete_consumer_groups(names, request_timeout=10).items():
-                try:
-                    f.result(15)
-                except Exception as e:
-                    if "GROUP_ID_NOT_FOUND" not in str(e) and "NON_EMPTY" not in str(e):
-                        log.debug("delete group %s: %s", n, e)
-        await blocking(go)
+    def _delete_groups(self, names: list[str]) -> None:
+        if not names:
+            return
+        for n, f in self.admin.delete_consumer_groups(names, request_timeout=10).items():
+            try:
+                f.result(15)
+            except Exception as e:
+                if "GROUP_ID_NOT_FOUND" not in str(e) and "NON_EMPTY" not in str(e):
+                    log.debug("delete group %s: %s", n, e)
 
     # ---------------------------------------------------------------- reading records
     def _read(self, topic: str, committed: bool = False, limit: int = 20000, timeout_s: float = 8) -> list[dict]:
@@ -245,8 +228,6 @@ class KafkaAdmin:
         finally:
             c.close()
 
-    async def read(self, topic: str, committed: bool = False, limit: int = 20000, timeout_s: float = 8) -> list[dict]:
-        return await blocking(self._read, topic, committed, limit, timeout_s)
 
     def _produce(self, topic: str, records: list[dict], conf: dict | None = None) -> int:
         from confluent_kafka import Producer
@@ -267,14 +248,109 @@ class KafkaAdmin:
             raise RuntimeError(f"seeding {topic}: {errors[0]}")
         return len(records)
 
-    async def produce(self, topic: str, records: list[dict], conf: dict | None = None) -> int:
-        return await blocking(self._produce, topic, records, conf)
 
-    async def ping(self) -> str:
-        def go():
-            md = self.admin.list_topics(timeout=3)
-            return f"{len(md.brokers)} brokers, cluster {self.admin.list_topics(timeout=3).cluster_id}"
-        return await blocking(go)
+    def _ping(self) -> str:
+        md = self.admin.list_topics(timeout=3)
+        return f"{len(md.brokers)} brokers, cluster {md.cluster_id}"
+
+    def _alter_offsets(self, group: str, offsets: list[tuple[str, int, int]]) -> None:
+        tps = [TopicPartition(t, p, o) for t, p, o in offsets]
+        self.admin.alter_consumer_group_offsets([ConsumerGroupTopicPartitions(group, tps)])[group].result(15)
+
+    def _txn_produce(self, txn_id: str, topic: str, records: list[dict], outcome: str) -> None:
+        from confluent_kafka import Producer
+
+        p = Producer(self.conf | {"transactional.id": txn_id, "transaction.timeout.ms": 600000})
+        p.init_transactions(20)
+        p.begin_transaction()
+        for r in records:
+            p.produce(topic, key=r.get("key"), value=r.get("value"), headers=r.get("headers"))
+        p.flush(20)
+        if outcome == "commit":
+            p.commit_transaction(20)
+        else:
+            p.abort_transaction(20)
+
+    def _access(self, conf: dict, topic: str, op: str, group: str) -> str | None:
+        """Try one write or read with another principal's credentials: None if allowed,
+        else the error's name."""
+        from confluent_kafka import Producer
+
+        if op == "write":
+            errs: list = []
+            p = Producer(conf | {"message.timeout.ms": 5000})
+            p.produce(topic, b"lab-check", on_delivery=lambda e, m: errs.append(e))
+            p.flush(8)
+            if not errs:
+                return "timeout"
+            return None if errs[0] is None else errs[0].name()
+        cons = Consumer(conf | {"group.id": group})
+        try:
+            cons.assign([TopicPartition(topic, 0, 0)])
+            m = cons.poll(5)
+            return m.error().name() if m is not None and m.error() else None
+        except KafkaException as e:
+            return e.args[0].name()
+        finally:
+            cons.close()
+
+
+# ---------------------------------------------------------------- the worker pool
+
+_OPS: Ops | None = None
+
+
+def _init(conf: dict) -> None:
+    global _OPS
+    import signal
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    _OPS = Ops(conf)
+
+
+def _run(name: str, args: tuple, kwargs: dict):
+    try:
+        return getattr(_OPS, "_" + name)(*args, **kwargs)
+    except Exception as e:  # librdkafka errors don't always pickle; keep the text
+        raise RuntimeError(f"{type(e).__name__}: {e}") from None
+
+
+class KafkaAdmin:
+    """Async calls into the worker pool. A worker that dies (librdkafka abort) breaks the
+    pool; it is rebuilt and the call is tried once more."""
+
+    def __init__(self, bootstrap: str, user: str, password: str, workers: int | None = None):
+        self.conf = sasl(bootstrap, user, password)
+        self.workers = workers or int(os.getenv("BENCHTOP_KAFKA_WORKERS", "6"))
+        self._pool: ProcessPoolExecutor | None = None
+
+    def pool(self) -> ProcessPoolExecutor:
+        if self._pool is None:
+            self._pool = ProcessPoolExecutor(self.workers, mp_context=multiprocessing.get_context("spawn"), initializer=_init, initargs=(self.conf,))
+        return self._pool
+
+    async def call(self, name: str, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        for attempt in (1, 2):
+            pool = self.pool()
+            try:
+                return await loop.run_in_executor(pool, _run, name, args, kwargs)
+            except BrokenProcessPool:
+                log.warning("a Kafka worker process died during %s; restarting the pool", name)
+                if self._pool is pool:
+                    self._pool = None
+                    pool.shutdown(wait=False, cancel_futures=True)
+                if attempt == 2:
+                    raise RuntimeError(f"the Kafka worker died twice during {name}") from None
+
+    def close(self) -> None:
+        if self._pool:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def __getattr__(self, name: str):
+        if name.startswith("_") or not hasattr(Ops, "_" + name):
+            raise AttributeError(name)
+        return lambda *a, **kw: self.call(name, *a, **kw)
 
 
 def decode(b: bytes | None) -> Any:

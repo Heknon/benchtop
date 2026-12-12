@@ -62,6 +62,12 @@ def _match(actual: Any, expected: Any) -> bool:
 def _count(n: int, spec: Any, default_min: int = 1) -> tuple[bool, str]:
     if spec is None:
         spec = {"min": default_min}
+    if isinstance(spec, str):  # ">=200", "<5", ">0", "12"
+        m = re.fullmatch(r"\s*(>=|<=|>|<|==)?\s*(\d+)\s*", spec)
+        if not m:
+            raise ValueError(f"bad count {spec!r}")
+        op, v = m.group(1) or "==", int(m.group(2))
+        spec = {">=": {"min": v}, ">": {"min": v + 1}, "<=": {"min": 0, "max": v}, "<": {"min": 0, "max": v - 1}, "==": {"min": v, "max": v}}[op]
     if isinstance(spec, int):
         spec = {"min": spec, "max": spec}
     lo, hi = spec.get("min", 0), spec.get("max")
@@ -403,12 +409,12 @@ async def group(c: dict, run, ctx: dict) -> dict:  # noqa: C901
                     lag = f" ({end - got} behind the end)" if got is not None and want == "end" else ""
                     return result(c, FAIL, (c.get("fail") or f"`{short}` has committed {seen} on `{run.short(name)}` partition {p}{lag}; expected {exp}.") + hint(c))
     desc = None
-    if any(k in c for k in ("members", "type", "state", "assignor", "static")):
+    if any(k in c for k in ("members", "protocol", "state", "assignor", "static")):
         desc = await lc.admin.describe_group(g)
         if "members" in c and not _count(len(desc["members"]), c["members"], 0)[0]:
             return result(c, FAIL, f"`{short}` has {len(desc['members'])} member(s) now; expected {_count(len(desc['members']), c['members'], 0)[1]}." + hint(c))
-        if "type" in c and desc["type"].lower() != str(c["type"]).lower():
-            return result(c, FAIL, f"`{short}` is a {desc['type'].lower()} group (protocol `{desc['type'].lower()}`)." + hint(c))
+        if "protocol" in c and desc["type"].lower() != str(c["protocol"]).lower():  # classic | consumer | share
+            return result(c, FAIL, f"`{short}` is a {desc['type'].lower()} group." + hint(c))
         if "state" in c and desc["state"].lower() != str(c["state"]).lower():
             return result(c, FAIL, f"`{short}` is {desc['state'].lower()}." + hint(c))
         if "assignor" in c and not _match(desc["assignor"], c["assignor"]):
@@ -453,15 +459,27 @@ def moved_partitions(hist: list[dict]) -> list[str]:
 
 # ------------------------------------------------------------------ the sink (side effects)
 
+def _path(row: Any, path: str | None) -> Any:
+    """A dotted path into a sink row (``order.id``); the whole row for None or ``row``."""
+    if path in (None, "row"):
+        return row
+    cur = row
+    for part in path.split("."):
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(part)
+    return cur
+
+
 @check("sink")
 async def sink(c: dict, run, ctx: dict) -> dict:
-    rows = [r for r in run.sink if all(_match((r["row"] or {}).get(k) if isinstance(r["row"], dict) else None, v) for k, v in (c.get("where") or {}).items())]
+    rows = [r for r in run.sink if all(_match(_path(r["row"], k), v) for k, v in (c.get("where") or {}).items())]
     ok, want = _count(len(rows), c.get("count"), 1)
     if not ok:
         return result(c, FAIL, (c.get("fail") or f"The sink holds {len(rows)} row(s); expected {want}.") + hint(c))
     if c.get("unique"):
         f = c["unique"]
-        counts = Counter(json.dumps(r["row"].get(f) if isinstance(r["row"], dict) else r["row"], default=str) for r in rows)
+        counts = Counter(json.dumps(_path(r["row"], f), default=str) for r in rows)
         dups = [k for k, n in counts.items() if n > 1]
         if dups:
             return result(c, FAIL, (c.get("fail") or f"{len(dups)} `{f}` value(s) were stored more than once, for example {_fmt(dups, 3)}.") + hint(c))
@@ -470,7 +488,7 @@ async def sink(c: dict, run, ctx: dict) -> dict:
         last: dict = {}
         bad = []
         for r in rows:
-            k, v = r["row"].get(key), r["row"].get(f)
+            k, v = _path(r["row"], key), _path(r["row"], f)
             if k in last and v is not None and v < last[k]:
                 bad.append(k)
             last[k] = v
@@ -560,7 +578,7 @@ async def schema(c: dict, run, ctx: dict) -> dict:
 @check("connector")
 async def connector(c: dict, run, ctx: dict) -> dict:
     lc = ctx["lc"]
-    name = run.prefix + c.get("connector", "connector")
+    name = run.prefix + c.get("connector", (ctx["lesson"].meta.get("kafka") or {}).get("connector", "connector"))
     deadline = time.time() + float(c.get("wait_s", 0))
     while True:
         try:
@@ -649,40 +667,19 @@ async def access(c: dict, run, ctx: dict) -> dict:
     """The checker tries an operation with the run's credentials (``as: run``) or as a principal
     the lesson's setup created (``as: <name>`` from ``run.seeded['users']``): produce to or read
     from ``topic`` (a full name outside the prefix is allowed), and expects ``allowed``."""
-    from confluent_kafka import Consumer, KafkaException, Producer, TopicPartition
-
-    from .admin import blocking, sasl
+    from .admin import sasl
 
     lc = ctx["lc"]
     who = c.get("as", "run")
     user, pw = (run.user, run.password) if who == "run" else run.seeded["users"][who]
     name = c["topic"] if "." in c["topic"] and not c["topic"].startswith(run.prefix) and c["topic"].startswith("run-") else run.topic(c["topic"])
     conf = sasl(lc.s.bootstrap, user, pw)
-
-    def produce():
-        errs: list = []
-        p = Producer(conf | {"message.timeout.ms": 5000})
-        p.produce(name, b"lab-check", on_delivery=lambda e, m: errs.append(e))
-        p.flush(8)
-        return errs[0] if errs else "timeout"
-
-    def consume():
-        cons = Consumer(conf | {"group.id": f"{run.prefix}lab-access"})
-        try:
-            cons.assign([TopicPartition(name, 0, 0)])
-            m = cons.poll(5)
-            return m.error() if m is not None and m.error() else None
-        except KafkaException as e:
-            return e.args[0]
-        finally:
-            cons.close()
-
-    err = await blocking(produce if c.get("op", "write") == "write" else consume)
+    err = await lc.admin.access(conf, name, c.get("op", "write"), f"{run.prefix}lab-access")
     allowed = err is None
     want = bool(c.get("allowed", False))
     label = f"{c.get('op', 'write')} to `{name}` as `{user}`"
     if allowed != want:
-        why = "" if allowed else f": {getattr(err, 'name', lambda: str(err))() if hasattr(err, 'name') else err}"
+        why = "" if allowed else f": {err}"
         return result(c, FAIL, (c.get("fail") or f"{label.capitalize()} was {'allowed' if allowed else 'refused'}{why}.") + hint(c))
     return result(c, PASS, c.get("pass") or f"{label.capitalize()} is {'allowed' if allowed else 'refused'}, as it should be.")
 

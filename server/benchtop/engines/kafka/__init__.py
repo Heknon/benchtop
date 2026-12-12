@@ -31,6 +31,7 @@ from ...plugins import Lesson
 from ..base import Engine, sse
 from . import checks
 from . import console as kconsole
+from . import holder
 from .admin import KafkaAdmin, blocking
 from .runs import Lifecycle, encode, render
 from .store import MAX_SINK, MAX_STATS, Run, Store
@@ -96,6 +97,10 @@ class KafkaEngine(Engine):
     async def shutdown(self) -> None:
         for t in self.tasks:
             t.cancel()
+        for run in list(self.store.runs.values()) if hasattr(self.store, "runs") else []:
+            for proc in run.seeded.pop("_procs", []):
+                holder.stop(proc)
+        self.admin.close()
 
     # ------------------------------------------------------------ the scenario exporter
     async def export(self) -> None:
@@ -246,7 +251,8 @@ class KafkaEngine(Engine):
 
     async def run_programs(self, run: Run, lesson: Lesson, rt: dict) -> None:
         """Start the program; ``instances`` copies at once; after a ``crash`` (SIGKILL at
-        ``after_s``) or any exit while ``restarts`` remain, start it again."""
+        ``after_s``) start it again; with ``restarts: N`` set, any exit while restarts remain
+        starts it again (a crash alone restarts only the killed program)."""
         language = rt.get("language", "shell" if lesson.kind == "task" else "python")
         timeout = min(float(rt.get("timeout", self.settings.run_timeout)), max(self.settings.run_timeout * 3, 120))
         env_ = self.lc.env(run, lesson)
@@ -254,7 +260,7 @@ class KafkaEngine(Engine):
         mem = int(rt.get("memory_mb", 1024 if language == "java" else 768))
         instances = int(rt.get("instances", 1))
         crash = rt.get("crash") or {}
-        restarts = int(rt.get("restarts", 1 if crash else 0))
+        restarts = int(rt.get("restarts", 0))
         stagger = float(rt.get("stagger_s", 0))
 
         async def one(instance: int) -> None:
@@ -279,7 +285,7 @@ class KafkaEngine(Engine):
                         code = ev["code"]
                         run.duration_ms = ev["duration_ms"]
                 run.exit_codes.append(code if code is not None else -1)
-                if attempt > restarts:
+                if not (kill is not None and code == -9) and attempt > restarts:
                     return
                 attempt += 1
                 await asyncio.sleep(float(rt.get("restart_delay_s", 1)))
@@ -317,23 +323,18 @@ class KafkaEngine(Engine):
 
     async def lab_member(self, run: Run, spec: dict) -> None:
         """Join the run's group as one more member for ``hold_s`` seconds: a real rebalance."""
-        from confluent_kafka import Consumer
-
         g = run.group(spec.get("group"))
         topics = [run.topic(t) for t in spec.get("topics", list(run.topics))]
         self.say(run, f"a new member joins {run.short(g)} (rebalance)")
-
-        def go():
-            c = Consumer(self.lc.client_conf(run) | {"group.id": g, "client.id": "lab-member", "enable.auto.commit": False,
-                                                     "partition.assignment.strategy": spec.get("assignor", "range"),
-                                                     "auto.offset.reset": "latest"} | ({"group.protocol": "consumer"} if spec.get("protocol") == "consumer" else {}))
-            c.subscribe(topics)
-            end = time.time() + float(spec.get("hold_s", 5))
-            while time.time() < end:
-                c.poll(0.2)  # receives an assignment, reads nothing it commits
-            c.close()
-
-        await blocking(go)
+        conf = self.lc.client_conf(run) | {"group.id": g, "client.id": "lab-member", "enable.auto.commit": False,
+                                           "partition.assignment.strategy": spec.get("assignor", "range"),
+                                           "auto.offset.reset": "latest"} | ({"group.protocol": "consumer"} if spec.get("protocol") == "consumer" else {})
+        if spec.get("protocol") == "consumer":
+            conf.pop("partition.assignment.strategy")
+        hold = float(spec.get("hold_s", 5))
+        proc = await holder.start(conf, {"mode": "member", "topics": topics, "hold_s": hold}, wait_s=hold + 30)
+        run.seeded.setdefault("_procs", []).append(proc)
+        await proc.wait()
         self.say(run, f"the lab's member left {run.short(g)}")
 
     async def watch_group(self, run: Run, group: str) -> None:
@@ -367,6 +368,7 @@ class KafkaEngine(Engine):
         for k in ("topic", "topics", "errors.deadletterqueue.topic.name"):
             if cfg.get(k):
                 cfg[k] = ",".join(t.strip() if t.strip().startswith(run.prefix) else run.prefix + t.strip() for t in cfg[k].split(","))
+        self.lc.run_dir(run)  # the worker writes and reads files here
         if "file" in cfg:
             base = cfg["file"].rsplit("/", 1)[-1]
             cfg["file"] = f"{self.s.connect_files_remote}/{run.user}/{base}"
@@ -374,6 +376,8 @@ class KafkaEngine(Engine):
         for side in ("producer", "consumer", "admin"):
             cfg |= {f"{side}.override.sasl.jaas.config": jaas, f"{side}.override.security.protocol": "SASL_PLAINTEXT", f"{side}.override.sasl.mechanism": "SCRAM-SHA-512"}
         cfg.setdefault("tasks.max", "1")
+        # A sink's group is connect-<name> by default, outside the run's ACLs: keep it inside.
+        cfg.setdefault("consumer.override.group.id", f"{run.prefix}connect-{run.short(name)}")
         self.say(run, f"$ PUT /connectors/{run.short(name)}/config")
         r = await self.http.put(f"{self.s.connect_url}/connectors/{name}/config", json=cfg, timeout=30)
         run.connectors.append(name)
@@ -385,7 +389,7 @@ class KafkaEngine(Engine):
         self.say(run, f"connector {run.short(name)} created; waiting for it to work")
         wait = float((lesson.meta.get("runtime") or {}).get("timeout", 15))
         deadline = time.time() + wait
-        last = None
+        last, since = None, time.time()
         while time.time() < deadline:
             await asyncio.sleep(1)
             st = await self.http.get(f"{self.s.connect_url}/connectors/{name}/status", timeout=10)
@@ -394,13 +398,17 @@ class KafkaEngine(Engine):
                 state = (j["connector"]["state"], tuple(t["state"] for t in j.get("tasks", [])))
                 if state != last:
                     self.say(run, f"connector {state[0]}, tasks {', '.join(state[1]) or 'none yet'}")
-                    last = state
+                    last, since = state, time.time()
+                # Settled: the tasks failed, or everything has been running for a while.
+                if state[1] and ("FAILED" in state[1] or (all(t == "RUNNING" for t in state[1]) and time.time() - since >= float(
+                        (lesson.meta.get("kafka") or {}).get("connector_settle_s", 8)))):
+                    break
         run.exit_code = 0
 
     # ------------------------------------------------------------ grading
     async def collect(self, run: Run, lesson: Lesson) -> None:
         lesson_checks = [c for c in lesson.checks() if c["type"] not in checks.DEFERRED]
-        ctx = {"lc": self.lc, "output": run.output, "exit_code": run.exit_code, "exit_codes": run.exit_codes, "duration_ms": run.duration_ms, "collecting": True}
+        ctx = {"lc": self.lc, "lesson": lesson, "output": run.output, "exit_code": run.exit_code, "exit_codes": run.exit_codes, "duration_ms": run.duration_ms, "collecting": True}
         run.checks = await checks.evaluate(lesson_checks, run, ctx)
         run.emit("status")
         ctx["collecting"] = False
