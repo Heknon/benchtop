@@ -3,7 +3,8 @@
 Hands-on courses on real infrastructure, on one site. Every exercise runs against
 the real system (a real OpenTelemetry Collector and backends, a real three-node
 RabbitMQ cluster, real Terraform against a real OpenShift cluster, a real Ceph
-object gateway) and is graded on what that system actually did.
+object gateway, real Redis servers, Sentinels and clusters) and is graded on what
+that system actually did.
 
 | Course | Status | Lessons | Hours | Recommended paths |
 |---|---|---|---|---|
@@ -11,7 +12,8 @@ object gateway) and is graded on what that system actually did.
 | RabbitMQ | live | 84 | 13.5 | app developer (new), app developer (experienced), cluster operator, incident fast track, full course |
 | Terraform on OpenShift | live | 40 | 7.5 | new to Terraform, developer deploying to OpenShift, platform engineer, incident fast track, full course |
 | S3 & Object Storage | live | 57 | 8.0 | application developer, data engineer, security and access reviewer, architect, incident fast track, full course |
-| Kubernetes & OpenShift, Redis | planned | – | – | outline published |
+| Redis | live | 67 | 10.0 | application developer (new to Redis), experienced developer, architect, incident fast track, full course |
+| Kubernetes & OpenShift | planned | – | – | outline published |
 
 Each course offers **recommended paths** for different roles. A path lists its
 steps, outcomes and prerequisites, and says how many hours it takes. Hours are
@@ -50,7 +52,7 @@ courses/<id>/          one folder per course
   scenarios/<id>/      the shared system lessons break (plugin.yaml, app.py)
   deploy/              config the course's infrastructure needs
   docs/                the course's design artifacts (concept map, outline, ...)
-server/benchtop/       the API, auth, catalog and course engines (otel, rabbitmq, terraform, s3, static)
+server/benchtop/       the API, auth, catalog and course engines (otel, rabbitmq, terraform, s3, redis, static)
 web/                   the React site
 deploy/helm/benchtop   the Helm chart (OpenShift)
 skills/                the interactive-course-builder skill that builds new courses
