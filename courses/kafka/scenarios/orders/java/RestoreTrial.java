@@ -1,7 +1,10 @@
-// The lab's restoring-state trial (kafka-streams/restoring-state): two instances of one
-// Streams app share a count store; instance A owns the task, instance B joins with
-// num.standby.replicas = <standbys>. A then leaves the group (closed, as if its pod were
-// drained) and the program measures how long B takes to write its first output.
+// The lab's restoring-state trial (kafka-streams/restoring-state): instance A of a Streams
+// app counts every record into a store. With <standbys> = 1, instance B runs next to it and
+// keeps a standby copy. A then leaves the group (closed, as if its pod were lost); with 0
+// standbys, B starts at that moment as the replacement, with an empty state directory.
+// The program measures how long B takes to write its first output. (With B running and
+// num.standby.replicas = 0, Kafka 4.3 still gave B a warm-up copy of the store, so the
+// no-standby case starts B only at the failover.)
 // Run: java -cp "$KAFKA_HOME/libs/*" RestoreTrial.java <in> <out> <application.id> <standbys> <state dir> <records>
 // Prints: "restored <n> records in <ms> ms" (B's restorations) and "first output after failover: <ms> ms".
 import java.io.File;
@@ -96,27 +99,26 @@ public class RestoreTrial {
         System.out.println("instance a: changelog " + describe(A));
 
         KafkaStreams B = instance(a, "b");
-        final long[] restored = {0, 0};
         final long[] restoreStart = {0};
         B.setGlobalStateRestoreListener(new StateRestoreListener() {
             public void onRestoreStart(TopicPartition tp, String store, long start, long end) {
                 restoreStart[0] = System.currentTimeMillis();
                 System.out.println("instance b: restore of " + store + " starts, " + (end - start) + " records to read");
             }
-            public void onBatchRestored(TopicPartition tp, String store, long end, long n) { restored[0] += n; }
+            public void onBatchRestored(TopicPartition tp, String store, long end, long n) { }
             public void onRestoreEnd(TopicPartition tp, String store, long total) {
-                restored[1] = System.currentTimeMillis() - restoreStart[0];
-                System.out.println("restored " + total + " records in " + restored[1] + " ms");
+                System.out.println("restored " + total + " records in " + (System.currentTimeMillis() - restoreStart[0]) + " ms");
             }
         });
-        B.start();
-        waitFor(() -> B.state() == KafkaStreams.State.RUNNING, 60_000);
         if (standbys > 0) {
-            boolean caught = waitFor(() -> { long l = standbyLag(B); return l == 0; }, 120_000);
+            // B runs next to A and keeps a standby copy of the store.
+            B.start();
+            waitFor(() -> B.state() == KafkaStreams.State.RUNNING, 60_000);
+            boolean caught = waitFor(() -> standbyLag(B) == 0, 120_000);
             System.out.println("instance b: standby " + (caught ? "caught up" : "still lagging " + standbyLag(B)));
+            Thread.sleep(3000);
+            System.out.println("instance b before the failover: " + describe(B));
         }
-        Thread.sleep(3000);
-        System.out.println("instance b before the failover: " + describe(B));
 
         Properties pp = props(a, "probe");
         pp.put("key.serializer", StringSerializer.class.getName());
@@ -125,6 +127,8 @@ public class RestoreTrial {
             long t0 = System.currentTimeMillis();
             System.out.println("failover: instance a leaves the group");
             A.close(CloseOptions.groupMembershipOperation(CloseOptions.GroupMembershipOperation.LEAVE_GROUP).withTimeout(Duration.ofSeconds(10)));
+            // Without a standby, B is the replacement instance: it starts now, with an empty state directory.
+            if (standbys == 0) B.start();
             int n = 0;
             while (firstOutputB.get() == 0 && System.currentTimeMillis() - t0 < 150_000) {
                 probe.send(new ProducerRecord<>(a[0], "probe-" + (n++), "probe"));
