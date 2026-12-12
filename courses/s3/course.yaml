@@ -1,19 +1,57 @@
 id: s3
 title: S3 & Object Storage
-tagline: Buckets, objects and policies against a real S3-compatible store.
-description: >
-  The S3 API from the SDK; keys, prefixes and listing; multipart uploads;
-  versioning and lifecycle; bucket policies, IAM and presigned URLs; consistency;
-  and cost and performance at scale.
-engine: static
-status: planned
+tagline: From your first object to lifecycle rules, policies and scale, against a real Ceph object gateway.
+description: 'The S3 API as applications use it, vendor-neutral: objects, keys and listing; multipart,
+  ranged reads, checksums and retries; versioning and lifecycle (ILM); bucket and identity policies, presigned
+  URLs and encryption; key and bucket design, throughput and consistency; and incidents on a live document
+  platform. Every exercise runs your Python against a real Ceph RGW and is graded on what the store did.'
+engine: s3
+status: live
 order: 60
 icon: archive
-color: "#569a31"
-topics: [S3 API, multipart, versioning, lifecycle, policies, presigned URLs, performance]
+color: '#569a31'
+level: beginner to advanced
+backends:
+  enabled: [victoriametrics]   # BENCHTOP_S3_BACKENDS
+scenarios: [docshare]
+scenario:
+  default_rps: 2
+  max_rps: 10
+topics:
+- S3 API
+- boto3
+- listing
+- multipart
+- versioning
+- lifecycle (ILM)
+- bucket policies
+- IAM
+- presigned URLs
+- encryption
+- key design
+- throughput
+- incidents
 outline:
-  - {id: api, title: The S3 API, summary: "Buckets, objects, keys, listing and metadata."}
-  - {id: s3-data, title: Moving data, summary: "Multipart uploads, ranges, checksums."}
-  - {id: lifecycle, title: Versioning and lifecycle, summary: "Versions, delete markers, expiry and tiers."}
-  - {id: s3-security, title: Access, summary: "Bucket policies, IAM, presigned URLs and encryption."}
-  - {id: s3-scale, title: Performance and cost, summary: "Prefix design, request rates and the bill."}
+- id: s3-basics
+  title: S3 from zero
+  summary: Buckets, objects and keys; listing every page; metadata, errors, deletes and conditional requests.
+- id: s3-data
+  title: Moving data
+  summary: Multipart and the transfer manager, abandoned uploads, ranged and streamed reads, checksums,
+    copies, retries.
+- id: s3-versions
+  title: Versioning and lifecycle
+  summary: Versions and delete markers, lifecycle (ILM) rules in plain and versioned buckets, transitions,
+    Object Lock.
+- id: s3-access
+  title: Access control
+  summary: Bucket and identity policies, explicit denies, conditions, public access, presigned URLs and
+    POST, encryption.
+- id: s3-design
+  title: Designing for scale
+  summary: Key and bucket layout, finding without listing, small objects, parallelism and throttling,
+    consistency, events.
+- id: s3-incidents
+  title: Incidents
+  summary: Six incidents on a live document platform, investigated with request metrics, bucket stats
+    and the S3 API.

@@ -1,4 +1,5 @@
 # VictoriaMetrics scrapes the cluster's Prometheus endpoint and the pipeline.
+# The S3 course's jobs (s3tap, docshare) are at the end: Compose runs one scrape config for every course.
 global:
   scrape_interval: 5s
 scrape_configs:
@@ -46,3 +47,14 @@ scrape_configs:
       - source_labels: [__name__]
         regex: "rabbitmq_.*"
         action: drop
+  # S3 course: the request tap counts every docshare request per service (s3tap_*) and
+  # exports the docshare buckets' gauges (s3_bucket_*); docshare's own counters.
+  - job_name: s3tap
+    scrape_interval: 15s
+    metrics_path: /_tap/metrics
+    static_configs:
+      - targets: [benchtop:7481]
+  - job_name: docshare
+    scrape_interval: 15s
+    static_configs:
+      - targets: [docshare:8080]

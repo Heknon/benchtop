@@ -189,6 +189,11 @@ Usage: include "benchtop.courseOn" (dict "ctx" $ "id" "rabbitmq") */}}
 {{- include "benchtop.courseOn" (dict "ctx" . "id" "rabbitmq") }}
 {{- end }}
 
+{{/* "true" when the S3 course is on. */}}
+{{- define "benchtop.s3On" -}}
+{{- include "benchtop.courseOn" (dict "ctx" . "id" "s3") }}
+{{- end }}
+
 {{/* "true" when the Terraform course is on. */}}
 {{- define "benchtop.tfOn" -}}
 {{- include "benchtop.courseOn" (dict "ctx" . "id" "terraform") }}
@@ -212,6 +217,7 @@ Usage: include "benchtop.courseOn" (dict "ctx" $ "id" "rabbitmq") */}}
 {{- $want := list }}
 {{- if include "benchtop.otelOn" . }}{{ $want = concat $want (.Values.courses.observability.backends | default list) }}{{ end }}
 {{- if include "benchtop.rabbitOn" . }}{{ $want = concat $want (.Values.courses.rabbitmq.backends | default list) }}{{ end }}
+{{- if include "benchtop.s3On" . }}{{ $want = concat $want (.Values.courses.s3.backends | default list) }}{{ end }}
 {{- $want = concat $want (.Values.courses.extra.backends | default list) }}
 {{- $out := list }}
 {{- range $id := splitList "," (include "benchtop.backendIds" .) }}
@@ -550,7 +556,7 @@ courses are served unless listed here, so switching built-ins off never hides th
 {{- $c := .Values.courses }}
 {{- $out := $c.disabled | default list }}
 {{- if not $c.builtIn }}{{ $out = append $out "builtin" }}{{ end }}
-{{- range $id := list "observability" "rabbitmq" "terraform" }}
+{{- range $id := list "observability" "rabbitmq" "terraform" "s3" }}
 {{- if and $c.builtIn (not (index $c $id).enabled) }}{{ $out = append $out $id }}{{ end }}
 {{- end }}
 {{- join "," (uniq $out) }}

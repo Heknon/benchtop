@@ -6,6 +6,7 @@
 #   observability ... OpenTelemetry Collector, the Signal Shop scenario, backends
 #   rabbitmq ........ a three-node RabbitMQ cluster, the controller that operates
 #                     it (and starts per-learner sandbox clusters), the order pipeline
+#   s3 .............. a single-node Ceph object gateway and the docshare platform
 #
 # Planned courses (outline only) need nothing. The defaults target OpenShift:
 # no fixed UIDs (the restricted SCC assigns them), a Route with edge TLS, and
@@ -93,7 +94,7 @@ site:
 # Courses
 # ---------------------------------------------------------------------------
 courses:
-  # -- Serve the built-in courses (observability, RabbitMQ, Terraform and the planned
+  # -- Serve the built-in courses (observability, RabbitMQ, Terraform, S3 and the planned
   # ones). `false` switches every one of them off, with their infrastructure, and serves
   # only your own courses (`courses.extra`). Sets `BENCHTOP_COURSES_DISABLED=builtin`.
   builtIn: true
@@ -106,7 +107,7 @@ courses:
   enabled: []
   # -- Planned (outline-only) built-in courses. Informational; `builtIn: false` or
   # `disabled` switch them off.
-  planned: [kubernetes, s3, redis]
+  planned: [kubernetes, redis]
   # Your own courses, served next to (or instead of) the built-in ones. Either build
   # them into an image derived from Benchtop's (`inImage: true`) or mount a volume.
   extra:
@@ -301,6 +302,75 @@ courses:
       # -- Tolerations.
       tolerations: []
       # -- Affinity rules.
+      affinity: {}
+
+  s3:
+    # -- Serve the S3 & Object Storage course and deploy its lab: a single-node Ceph cluster
+    # with the object gateway (RAM-backed, data is lost on restart) and the docshare platform.
+    enabled: true
+    # -- Backends this course uses (`BENCHTOP_S3_BACKENDS`). VictoriaMetrics scrapes the request tap.
+    backends: [victoriametrics]
+    # -- Lesson packs to load (`BENCHTOP_S3_PACKS`). Empty loads every pack.
+    packs: []
+    # -- Seconds a run's buckets and users are kept after it ends, so learners can look at
+    # them (`BENCHTOP_S3_KEEP_S`).
+    keepSeconds: 600
+    # -- Port of the request tap in the API pod: learner code and docshare send S3 requests
+    # there, and it forwards them to the gateway (`BENCHTOP_S3_TAP_PORT`).
+    tapPort: 7481
+    # -- Keys of the gateway's admin user (Admin Ops API). Empty generates them once and keeps them in a Secret.
+    adminAccessKey: ""
+    adminSecretKey: ""
+    # The object store: one Ceph monitor, one memstore OSD and radosgw, from courses/s3/deploy/store/ceph-lab.sh.
+    store:
+      image:
+        registry: quay.io
+        repository: ceph/ceph
+        tag: v19.2.3
+        pullPolicy: IfNotPresent
+      # -- OSD capacity in RAM (`MEMSTORE_BYTES`). Every run's objects and docshare's live here.
+      # The OSD process needs about 1.8 times this in RAM when the store is full: keep
+      # resources.limits.memory above that.
+      memstoreBytes: 3221225472
+      # -- Seconds that stand for one lifecycle "day" (`rgw_lc_debug_interval`). The lessons assume 10.
+      lifecycleDaySeconds: 10
+      resources:
+        requests:
+          cpu: 500m
+          memory: 2Gi
+        limits:
+          cpu: "2"
+          memory: 6Gi
+      # -- Container security context. The Ceph daemons run as the pod's UID with no extra privileges.
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      podAnnotations: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+    # docshare: five services in one process, the incidents' platform.
+    docshare:
+      # -- Deploy docshare.
+      enabled: true
+      # -- Documents uploaded per second (`DOCSHARE_RPS`).
+      rate: 2
+      # -- Secret key shared by docshare's service users (and the auditor the incident console uses).
+      # Empty generates one.
+      secret: ""
+      resources:
+        requests:
+          cpu: 50m
+          memory: 160Mi
+        limits:
+          cpu: "1"
+          memory: 512Mi
+      # -- Extra environment variables for docshare.
+      extraEnv: []
+      podAnnotations: {}
+      nodeSelector: {}
+      tolerations: []
       affinity: {}
 
 # ---------------------------------------------------------------------------

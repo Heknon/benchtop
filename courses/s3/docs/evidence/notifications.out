@@ -1,0 +1,3 @@
+topic arn:aws:sns:default::uploads
+events received: [('ObjectCreated:Put', 'images/a.jpg'), ('ObjectCreated:Put', 'images/d.jpg')]
+bucket logging: MethodNotAllowed

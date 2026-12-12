@@ -1,0 +1,40 @@
+id: s3-design
+title: Designing for scale
+description: 'Key and bucket layout, finding objects without listing, many small objects, parallelism and throttling,
+  concurrent writers and bucket notifications, and finding out what your store actually supports.
+
+  '
+order: 50
+icon: blocks
+modules:
+- id: layout
+  title: Buckets and keys
+  description: Key names, bucket per tenant or prefix per tenant, lookups without listing, small objects.
+  assumes:
+  - the object model
+  - listing
+  skip_if: you have designed key schemes for billions of objects on more than one store
+  lessons:
+  - find-without-listing
+  - small-objects
+  - key-design
+  - layout-quiz
+- id: throughput
+  title: Throughput
+  description: Thread and connection pools sized together, and backing off when the gateway sheds load.
+  assumes:
+  - the object model
+  skip_if: you size thread pools and connection pools for S3 and handle throttling under load
+  lessons:
+  - parallel-uploads
+  - throttled-at-scale
+- id: coordination
+  title: Consistency and events
+  description: Concurrent writers, events for new objects, and knowing what your store supports.
+  assumes:
+  - the object model
+  skip_if: you never read-modify-write a shared object and you react to new objects with notifications
+  lessons:
+  - lost-updates
+  - notifications
+  - know-your-store

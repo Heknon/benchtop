@@ -1,0 +1,25 @@
+owner GET missing key: 404 NoSuchKey
+owner HEAD missing key: 404 404
+bob (GetObject only) GET missing key: 403 AccessDenied
+bob (GetObject+ListBucket) GET missing key: 404 NoSuchKey
+GET missing bucket: 404 NoSuchBucket
+DELETE missing key: 204
+DeleteObjects deleted: ['ghost', 'there.txt'] errors: []
+DeleteObjects 1001 keys: 400 400
+8 concurrent PUTs: all succeeded = True ; final body = b'{"writer": 6}'
+PUT If-Match current etag: 412 PreconditionFailed
+PUT If-Match stale etag: 412 PreconditionFailed
+PUT If-None-Match * on existing: 412 PreconditionFailed
+after copy-in-place: text/plain {'owner': 'billing'}
+copy-in-place without REPLACE: 400 InvalidRequest
+single-part ETag == md5: True
+SSE-C GET with key: b'payroll'
+SSE-C GET without key: 400 InvalidArgument
+SSE-C GET wrong key: 400 InvalidArgument
+presigned PUT right content-type: 200
+presigned PUT wrong content-type: 403
+presigned PUT URL used for GET: 403
+presign 8 days: URL generated client-side (no server call)
+presign 8 days GET: 200
+anonymous GET, private bucket: 403
+anonymous GET, Principal * policy: 200

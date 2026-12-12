@@ -1,0 +1,12 @@
+mode=standard max_attempts= 1  ok=60 failed= 0 codes={} elapsed=  0.2s
+mode=legacy   max_attempts= 5  ok=60 failed= 0 codes={} elapsed=  0.3s
+mode=standard max_attempts=10  ok=60 failed= 0 codes={} elapsed=  0.3s
+mode=adaptive max_attempts=10  ok=60 failed= 0 codes={} elapsed=  0.3s
+
+# Second attempt: user dave, limit set and enabled with `radosgw-admin ratelimit set/enable`,
+# then RGW restarted: 30 PUTs in a row all answered 200. With debug_rgw=20 the request log
+# shows "s3:put_obj check rate limiting" but nothing is ever refused.
+# Conclusion: on this build (19.2.3, beast, no realm) per-user rate limits are stored and
+# reported by `ratelimit get` but not enforced. The course injects 503 SlowDown through the
+# lab's request tap instead (server/benchtop/engines/s3/tap.py), the status and XML body
+# AWS S3, StorageGRID and RGW return when a gateway sheds load.

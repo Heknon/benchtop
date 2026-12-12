@@ -1,0 +1,43 @@
+id: s3-versions
+title: Versioning and lifecycle
+description: 'Versions and delete markers, lifecycle (ILM) rules in plain and versioned buckets, transitions between
+  storage classes, and Object Lock. Lifecycle runs on the real gateway with one lab day lasting ten seconds, so
+  you see what your rules delete.
+
+  '
+order: 30
+icon: database
+modules:
+- id: versioning
+  title: Versions and delete markers
+  description: What versioning keeps, how a delete really works, and what old versions cost.
+  assumes:
+  - the object model
+  skip_if: you can restore a deleted object without re-uploading it and know what versioning costs
+  lessons:
+  - enable-versioning
+  - undelete
+  - version-cost
+- id: lifecycle
+  title: Lifecycle (ILM) rules
+  description: Rules that expire, transition and clean up, in plain and versioned buckets.
+  assumes:
+  - versions and delete markers
+  skip_if: you have written lifecycle rules for a versioned bucket and checked what they deleted
+  lessons:
+  - first-rule
+  - filters
+  - abort-rule
+  - lifecycle-versioned
+  - transitions
+  - rule-review
+- id: retention
+  title: Retention and protection
+  description: Object Lock, legal holds, and what really protects you from a bad delete.
+  assumes:
+  - versions and delete markers
+  skip_if: you know the difference between governance and compliance mode and what replication does not protect
+    against
+  lessons:
+  - object-lock
+  - protection-quiz

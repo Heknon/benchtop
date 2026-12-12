@@ -11,6 +11,19 @@
 {{- end }}
 {{- end }}
 {{- $scrape = .Files.Get "files/victoriametrics/rabbitmq-scrape.yaml" | replace "PIPELINE_TARGETS" (printf "[%s]" (join ", " $targets)) | replace "PIPELINE_PREFIX" $prefix }}
+{{- end }}
+{{- if include "benchtop.s3On" . }}
+{{- $s3 := .Values.courses.s3 }}
+{{- $docshare := "[]" }}
+{{- if $s3.docshare.enabled }}{{ $docshare = printf "[%s:8080]" (include "benchtop.componentName" (dict "ctx" $ "component" "docshare")) }}{{ end }}
+{{- $jobs := .Files.Get "files/victoriametrics/s3-scrape.yaml" | replace "S3_TAP_TARGET" (printf "%s:%v" (include "benchtop.componentName" (dict "ctx" $ "component" "api")) $s3.tapPort) | replace "DOCSHARE_TARGETS" $docshare }}
+{{- if $scrape }}
+{{- $scrape = printf "%s\n%s" (trimSuffix "\n" $scrape) $jobs }}
+{{- else }}
+{{- $scrape = printf "# VictoriaMetrics scrapes the S3 course's request tap and docshare.\nglobal:\n  scrape_interval: 5s\nscrape_configs:\n%s" $jobs }}
+{{- end }}
+{{- end }}
+{{- if $scrape }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -58,7 +71,7 @@ spec:
             # http_server_request_duration_seconds, as Prometheus users expect.
             - -opentelemetry.usePrometheusNaming
             {{- if $scrape }}
-            # The RabbitMQ course: scrape the nodes and the order pipeline.
+            # The RabbitMQ and S3 courses: scrape their clusters, request tap and scenario services.
             - -promscrape.config=/etc/vm/scrape.yaml
             {{- end }}
             {{- with $vm.extraArgs }}

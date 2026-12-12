@@ -1,0 +1,27 @@
+id: s3-basics
+title: S3 from zero
+description: 'Buckets, objects and keys as the S3 API sees them: listing every page, metadata, errors,
+  deletes and conditional requests. Every lesson runs your Python (boto3) against a real Ceph object
+  gateway and checks what the store actually holds and which requests your program made.
+
+  '
+order: 10
+icon: archive
+modules:
+- id: model
+  title: Buckets, objects and keys
+  description: Why a "folder" can be listed but not fetched, and why every listing has pages.
+  assumes:
+  - Python basics
+  - HTTP status codes
+  skip_if: you can explain why a "folder" can be listed but not fetched, and you page through listings without thinking about it
+  lessons:
+  - first-object
+  - endpoints-and-buckets
+  - metadata
+  - etags-and-conditions
+  - keys-not-folders
+  - pagination
+  - errors
+  - deleting
+  - basics-quiz

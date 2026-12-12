@@ -1,0 +1,502 @@
+[
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "course",
+    "url": "http://localhost:8000/c/s3",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/course-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "code",
+    "url": "http://localhost:8000/learn/s3-basics/first-object",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/code-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "lifecycle",
+    "url": "http://localhost:8000/learn/s3-versions/first-rule",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/lifecycle-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8000/learn/s3-incidents/vanishing-documents",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/incident-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "quiz",
+    "url": "http://localhost:8000/learn/s3-design/layout-quiz",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/s3/docs/screenshots/quiz-1440-light.png",
+    "overflow": 0
+  }
+]

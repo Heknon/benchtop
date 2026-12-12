@@ -1,0 +1,8 @@
+DENY  no policy: get reports/q1.csv AccessDenied
+ALLOW identity policy: get reports/q1.csv
+DENY  identity policy: get payroll/jan.csv AccessDenied
+ALLOW identity policy: list prefix reports/
+DENY  identity policy: list whole bucket AccessDenied
+ALLOW bucket deny (untagged): get reports/q1.csv
+ALLOW bucket deny (tagged public): get reports/q1.csv
+users: ['analyst']

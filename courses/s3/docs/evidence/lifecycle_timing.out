@@ -1,0 +1,3 @@
+t=  0.1s {'current': ['reports/2026.csv', 'reports/latest.json', 'tmp/a', 'tmp/b'], 'noncurrent': 2, 'delete_markers': [], 'uploads': 1, 'multimeta_objects': 1}
+t= 10.4s {'current': ['reports/2026.csv', 'reports/latest.json'], 'noncurrent': 4, 'delete_markers': ['tmp/a', 'tmp/b'], 'uploads': 0, 'multimeta_objects': 0}
+t= 26.8s {'current': ['reports/2026.csv', 'reports/latest.json'], 'noncurrent': 2, 'delete_markers': ['tmp/a', 'tmp/b'], 'uploads': 0, 'multimeta_objects': 0}

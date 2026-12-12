@@ -19,6 +19,9 @@ opentelemetry-instrumentation-requests==0.66b2
 opentelemetry-instrumentation-logging==0.66b2
 # RabbitMQ course: the AMQP client learners write against, and the pipeline's metrics.
 pika==1.5.1
+# S3 course: the SDK learners write against; the engine and the docshare scenario use it too.
+boto3==1.44.23
+botocore==1.44.23
 prometheus-client==0.23.1
 # The RabbitMQ controller: Docker for local compose, Kubernetes on OpenShift.
 docker==7.1.0

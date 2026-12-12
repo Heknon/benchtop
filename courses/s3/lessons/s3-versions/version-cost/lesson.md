@@ -1,0 +1,104 @@
+---
+title: What old versions cost
+summary: Measure how many bytes a versioned bucket keeps that no listing shows.
+kind: code
+minutes: 6
+stage: judgment
+sources:
+- "target/botocore/data/s3/service-2.json#ListObjectVersions"
+- "target/botocore/data/s3/service-2.json#ObjectVersion"
+concepts: [noncurrent-cost]
+assumes: [Turning versioning on]
+runtime: {timeout: 30}
+s3:
+  buckets:
+  - name: data
+    versioning: true
+    objects:
+    - generate: {count: 1000, key: "logs/2026/12/req-{i:04d}.log", size: 512, text: true}
+    - generate: {count: 6, key: "images/photo-{i}.jpg", size: 200000}
+    - {key: state/index.json, body: '{"tenant": "fernwood", "documents": 1532, "updated_by": "uploads", "shards": [0, 1, 2, 3, 4, 5, 6, 7]}', versions: 50}
+    delete: [images/photo-0.jpg, images/photo-1.jpg, images/photo-2.jpg]
+checks:
+- id: logs
+  type: output
+  title: "`logs/`: current and noncurrent bytes match the store"
+  json: {"logs/": {"current": 512000, "noncurrent": 0}}
+  fail: The figures printed for `logs/` are not what the store holds.
+  hint: There are more versions in this bucket than one listing page returns.
+- id: images
+  type: output
+  title: "`images/`: current and noncurrent bytes match the store"
+  json: {"images/": {"current": 600000, "noncurrent": 600000}}
+  fail: The figures printed for `images/` are not what the store holds.
+  hint: Three photos were deleted. Their bytes are still stored.
+- id: state
+  type: output
+  title: "`state/`: current and noncurrent bytes match the store"
+  json: {"state/": {"current": 108, "noncurrent": 5278}}
+  fail: The figures printed for `state/` are not what the store holds.
+  hint: One key, rewritten many times. Only one of its versions is current.
+- id: exit
+  type: exit
+  title: The program finished without an error
+hints:
+- "`list_objects_v2` lists current objects only. `list_object_versions` lists every version and every delete marker."
+- "Each entry in `Versions` has `Size` and `IsLatest`. Entries in `DeleteMarkers` have no `Size`: they hold no data."
+- "`s3.get_paginator('list_object_versions')` follows `NextKeyMarker` and `NextVersionIdMarker` for you."
+---
+
+A versioned bucket never forgets. Every overwrite keeps the previous version,
+every delete keeps all of them and adds a marker, and each kept version is
+stored, replicated and billed like a live object. None of it shows up where
+people look: `ListObjectsV2`, the console's default view and most "bucket size"
+scripts count current objects only.
+
+The usual surprise is a small object rewritten often. An index file updated
+once a minute adds 1,440 versions a day. If each is 100 KB, the bucket keeps
+144 MB a day for a file whose current size is 100 KB.
+
+```text
+key                  current      noncurrent
+state/index.json     1 x 108 B    49 versions
+images/photo-0.jpg   (deleted)    1 version, 200,000 B
+```
+
+### Counting what is stored
+
+`ListObjectVersions` returns every version, with `Size` and `IsLatest`, plus a
+separate list of `DeleteMarkers` (no size). Sum the sizes of entries with
+`IsLatest` true for the current bytes, the rest for noncurrent. A deleted
+object has no current version: all of its data is noncurrent, behind a marker.
+
+Like every listing, it returns at most 1,000 entries per page. A response with
+`IsTruncated` true carries `NextKeyMarker` and `NextVersionIdMarker` for the
+next request; the paginator follows them.
+
+Stores also keep totals per bucket. On this lab, the admin API's bucket stats
+(`rgw.main`) count every version: five 1,000-byte writes of one key and a
+delete show as `num_objects: 5`, `size: 5000`, while a listing shows nothing.
+AWS reports noncurrent bytes in S3 Storage Lens. Neither says which prefix the
+bytes belong to; a report like this one does.
+
+### What to do about it
+
+Versioning is worth its cost where a bad overwrite or delete would hurt:
+documents, configuration, anything users edit. For data that is rewritten
+constantly and can be rebuilt (indexes, caches, state files), keep it in an
+unversioned bucket, or add a lifecycle rule that expires noncurrent versions
+after a few days (the lifecycle module shows how). Suspending versioning stops
+new versions but deletes none of the old ones.
+
+### The task
+
+The `data` bucket holds logs, photos (three of them deleted) and a state file
+rewritten 50 times. Print, for each top-level prefix, the bytes in current
+versions and the bytes in noncurrent versions. The last line of output must be
+JSON:
+
+```json
+{"logs/": {"current": 0, "noncurrent": 0}, "images/": {...}, "state/": {...}}
+```
+
+The checks compare your figures with the store's, byte for byte: the seeded
+data is the same on every run, so there is one right answer.

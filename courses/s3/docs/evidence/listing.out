@@ -1,0 +1,11 @@
+put 3000 objects with 32 threads in 8.3s
+one call: KeyCount 1000 IsTruncated True
+MaxKeys=5000: KeyCount 1000
+full listing: 3001 keys in 4 pages, 0.31s
+prefix listing: 100 keys, 0.051s
+delimiter at tenants/: prefixes 10 keys 10
+t00 children: ['tenants/t00/empty-folder/', 'tenants/t00/invoices/'] []
+empty folder lists itself: ['tenants/t00/empty-folder/']
+prefix 'tenants/t0' (no slash) delimiter:  10 groups
+StartAfter:  ['tenants/t09/invoices/2026/03/inv-00096.json', 'tenants/t09/invoices/2026/03/inv-00097.json', 'tenants/t09/invoices/2026/03/inv-00098.json', 'tenants/t09/invoices/2026/03/inv-00099.json']
+HEAD on a 'folder' that has no marker: 404

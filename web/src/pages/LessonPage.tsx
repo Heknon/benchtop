@@ -10,6 +10,8 @@ import RabbitCodeWorkbench from "../engines/rabbitmq/CodeWorkbench";
 import ConsoleWorkbench from "../engines/rabbitmq/ConsoleWorkbench";
 import TerraformWorkbench from "../engines/terraform/TerraformWorkbench";
 import ScenarioConsole from "../engines/terraform/ScenarioConsole";
+import S3CodeWorkbench from "../engines/s3/CodeWorkbench";
+import S3Console from "../engines/s3/S3Console";
 import { pathProgress } from "../lib/paths";
 import QueryWorkbench from "../components/QueryWorkbench";
 import { QuizWorkbench, TaskWorkbench, ToolLinks } from "../components/QuizWorkbench";
@@ -272,6 +274,12 @@ export default function LessonPage() {
         // Incidents are investigated from a read-only console on the platform repository.
         workbench = l.kind === "incident" ? <Split id="incident-v" vertical initial={0.55} min={0.25} max={0.85} first={quiz} second={<ScenarioConsole lesson={l} />} /> : quiz;
       }
+    }
+    else if (l.engine === "s3" && l.kind === "code") workbench = <S3CodeWorkbench lesson={l} onChecks={onChecks} />;
+    else if (l.engine === "s3" && l.kind === "incident") {
+      // S3 incidents are investigated with metrics and a read-only console on docshare's buckets.
+      const quiz = <QuizWorkbench lesson={l} onChecks={onChecks} header={<ActivityPanel lesson={l} />} />;
+      workbench = l.console ? <Split id="incident-v" vertical initial={0.55} min={0.25} max={0.85} first={quiz} second={<S3Console lesson={l} />} /> : quiz;
     }
     else if (l.kind === "code" || l.kind === "collector" || l.kind === "config") workbench = rabbit ? <RabbitCodeWorkbench lesson={l} onChecks={onChecks} /> : <OtelCodeWorkbench lesson={l} onChecks={onChecks} />;
     else if (l.kind === "query" && l.query) workbench = <QueryWorkbench lesson={l} onChecks={onChecks} />;

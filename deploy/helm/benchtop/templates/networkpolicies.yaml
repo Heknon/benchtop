@@ -2,7 +2,7 @@
 {{- $np := .Values.runner.networkPolicy }}
 {{- if $np.enabled }}
 # The runner executes untrusted learner code. Only the API may call it, and it may
-# only reach the Collector, the API (Collector tap, RabbitMQ ledger), the Signal
+# only reach the Collector, the API (Collector tap, RabbitMQ ledger, S3 request tap), the Signal
 # Shop, RabbitMQ's AMQP port (shared nodes and sandboxes) and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -29,6 +29,11 @@ spec:
       ports:
         - port: 8000
           protocol: TCP
+        {{- if include "benchtop.s3On" . }}
+        # The S3 course's request tap: learner code reaches the object gateway only through it.
+        - port: {{ .Values.courses.s3.tapPort }}
+          protocol: TCP
+        {{- end }}
     {{- if include "benchtop.otelOn" . }}
     - to:
         - podSelector:
