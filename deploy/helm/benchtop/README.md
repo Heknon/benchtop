@@ -71,12 +71,40 @@ postgres:
     existingSecret: benchtop-db   # key `url` holds the full connection URL
 ```
 
+### Your own courses only
+
+Serve your team's courses and none of the built-in ones. Build them into an image
+derived from Benchtop's, which also validates them at build time:
+
+```dockerfile
+FROM heknon/benchtop:<version>
+COPY courses/ /app/team-courses/
+RUN BENCHTOP_COURSES_DIR=/app/courses:/app/team-courses BENCHTOP_COURSES_DISABLED=builtin \
+    python -m benchtop validate
+```
+
+```yaml
+image: {repository: registry.internal/platform/academy, tag: "1.0.0"}
+courses:
+  builtIn: false
+  extra: {inImage: true}
+```
+
+Or mount `engine: static` courses from a volume with
+`courses.extra.volume: {persistentVolumeClaim: {claimName: team-courses}}` (see
+`ci/team-values.yaml`). To keep some built-in courses, leave `builtIn: true` and list
+the others in `courses.disabled`.
+
 ## Key values
 
 | Value | Default | Meaning |
 |---|---|---|
 | `image.repository` / `image.tag` | `heknon/benchtop` / appVersion | One image for the api, runner, controller and scenario services. |
-| `courses.enabled` | `[]` | An explicit `BENCHTOP_COURSES` list. If empty, it is derived from the toggles below. |
+| `courses.builtIn` | `true` | `false` switches off every built-in course and its infrastructure; only your own courses are served. |
+| `courses.disabled` | `[]` | Course ids never to serve (`BENCHTOP_COURSES_DISABLED`). A built-in live course listed here also loses its infrastructure. |
+| `courses.enabled` | `[]` | An allow-list (`BENCHTOP_COURSES`). Empty serves every course found, minus the disabled ones. |
+| `courses.extra.volume` / `courses.extra.inImage` | `{}` / `false` | Your own courses: a volume mounted at `courses.extra.mountPath`, or already in a derived image there. |
+| `courses.extra.backends` | `[]` | Shared backends your courses use (e.g. `[victoriametrics]`). |
 | `courses.observability.enabled` | `true` | Turns on the shop, the collector and the course's backends. |
 | `courses.observability.backends` | `[victoriametrics, jaeger, victorialogs]` | Backends for this course. The UI refers to this exact path. |
 | `courses.rabbitmq.enabled` | `true` | Turns on rmq1–3, the pipeline and the controller. |

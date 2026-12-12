@@ -70,10 +70,16 @@ class LdapSettings:
 @dataclass
 class Settings:
     port: int = field(default_factory=lambda: int(env("BENCHTOP_PORT", "8000")))
-    courses_dir: Path = field(default_factory=lambda: Path(env("BENCHTOP_COURSES_DIR", str(ROOT / "courses"))))
+    # Where courses live. Several folders separated by ":" (e.g. the built-in courses and
+    # your team's own, "/app/courses:/app/team-courses"); each holds <id>/course.yaml.
+    courses_dirs: list[Path] = field(default_factory=lambda: [
+        Path(d) for d in env("BENCHTOP_COURSES_DIR", str(ROOT / "courses")).split(os.pathsep) if d.strip()])
     static_dir: Path = field(default_factory=lambda: Path(env("BENCHTOP_STATIC_DIR", str(ROOT / "web" / "dist"))))
-    # Courses to serve. Empty serves every course in courses_dir.
+    # Courses to serve, by id. Empty serves every course found.
     courses: list[str] = field(default_factory=lambda: env_list("BENCHTOP_COURSES"))
+    # Courses never to serve, by id, even if found or listed above: switch off built-in
+    # courses and keep your own. "builtin" stands for every course in the first folder.
+    courses_disabled: list[str] = field(default_factory=lambda: env_list("BENCHTOP_COURSES_DISABLED"))
     title: str = field(default_factory=lambda: env("BENCHTOP_TITLE", "Benchtop"))
     # Code execution
     runner_url: str = field(default_factory=lambda: env("BENCHTOP_RUNNER_URL"))
@@ -96,6 +102,11 @@ class Settings:
     scenario_control: str = field(default_factory=lambda: env("BENCHTOP_SCENARIO_CONTROL", "everyone"))
     # Faults a lesson injects are cleared automatically after this long.
     fault_ttl_s: int = field(default_factory=lambda: int(env("BENCHTOP_FAULT_TTL", "900")))
+
+    @property
+    def courses_dir(self) -> Path:
+        """The first course folder (the built-in courses in the image)."""
+        return self.courses_dirs[0]
 
     @property
     def auth_mode(self) -> str:

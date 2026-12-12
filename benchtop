@@ -79,7 +79,7 @@ case "${1:-help}" in
       mark=" "; for c in victoriametrics $(current); do [ "$c" = "$b" ] && mark="●"; done
       printf ' %s %-16s %s\n' "$mark" "$b" "$(grep -m1 '^title:' "$OTEL/backends/$b/plugin.yaml" | cut -d: -f2- | xargs)"
     done ;;
-  validate) shift; PYTHONPATH=server python3 -m benchtop validate courses "$@" ;;
+  validate) shift; BENCHTOP_COURSES_DIR="${BENCHTOP_COURSES_DIR:-courses}" PYTHONPATH=server python3 -m benchtop validate "$@" ;;
   status) compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}' ;;
   logs) shift; compose logs -f --tail=100 "$@" ;;
   oc) shift; compose exec -e KUBECONFIG=/etc/benchtop/terraform/admin.kubeconfig benchtop oc "$@" ;;

@@ -1,0 +1,11 @@
+# A team's own platform: none of the built-in courses or their labs, only the
+# team's courses from a volume, plus VictoriaMetrics and Grafana for them.
+courses:
+  builtIn: false
+  extra:
+    volume:
+      persistentVolumeClaim:
+        claimName: team-courses
+    backends: [victoriametrics]
+site:
+  title: Platform Academy

@@ -371,33 +371,66 @@ class Catalog:
     courses: dict[str, Course] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     pack_course: dict[str, str] = field(default_factory=dict)
+    roots: list[Path] = field(default_factory=list)
+    # Course ids found on disk but not served (disabled, or not in the enabled list).
+    skipped: list[str] = field(default_factory=list)
 
     @classmethod
-    def load(cls, root: Path, enabled: list[str] | None = None) -> "Catalog":
-        cat = cls(root=root)
-        for f in sorted(root.glob("*/course.yaml")):
-            try:
-                course = load_course(f.parent)
-            except Exception as e:  # one broken course must not take the others down
-                cat.errors.append(f"course {f.parent.name}: {e}")
-                log.exception("failed to load course %s", f.parent)
+    def load(cls, root: Path | list[Path], enabled: list[str] | None = None,
+             disabled: list[str] | None = None) -> "Catalog":
+        """Load every course under ``root`` (one folder or several).
+
+        ``enabled`` serves only those ids; ``disabled`` never serves those ids. The id
+        ``builtin`` in ``disabled`` stands for every course in the first folder, so a
+        team can serve its own courses and none of the built-in ones.
+        """
+        roots = [root] if isinstance(root, Path) else list(root)
+        cat = cls(root=roots[0], roots=roots)
+        off = set(disabled or [])
+        builtin_off = "builtin" in off
+        found: set[str] = set()
+        for n, folder in enumerate(roots):
+            if not folder.is_dir():
+                cat.errors.append(f"courses folder {folder} does not exist")
                 continue
-            if enabled and course.id not in enabled:
-                continue
-            if course.id in cat.courses:
-                cat.errors.append(f"course {course.id}: defined twice ({f.parent})")
-                continue
-            # Lesson ids are "<pack>/<slug>" everywhere (progress, drafts, URLs), so a pack id
-            # belongs to exactly one course.
-            for pack_id in list(course.registry.packs):
-                owner = cat.pack_course.get(pack_id)
-                if owner:
-                    cat.errors.append(f"course {course.id}: pack {pack_id!r} is already part of course {owner!r}; pack ids must be unique across courses")
-                    course.registry.packs.pop(pack_id)
-                else:
-                    cat.pack_course[pack_id] = course.id
-            cat.courses[course.id] = course
-            cat.errors += course.errors
+            for f in sorted(folder.glob("*/course.yaml")):
+                found.add(f.parent.name)
+                if f.parent.name in off or (builtin_off and n == 0):
+                    cat.skipped.append(f.parent.name)
+                    continue
+                try:
+                    course = load_course(f.parent)
+                except Exception as e:  # one broken course must not take the others down
+                    cat.errors.append(f"course {f.parent.name}: {e}")
+                    log.exception("failed to load course %s", f.parent)
+                    continue
+                found.add(course.id)
+                if course.id in off or (enabled and course.id not in enabled):
+                    cat.skipped.append(course.id)
+                    continue
+                cat._add(course)
+        for cid in sorted((set(enabled or []) | (off - {"builtin"})) - found):
+            log.warning("catalog: course %r is enabled or disabled by setting but does not exist", cid)
+        return cat._finish()
+
+    def _add(self, course: Course) -> None:
+        if course.id in self.courses:
+            self.errors.append(f"course {course.id}: defined twice ({course.path})")
+            return
+        # Lesson ids are "<pack>/<slug>" everywhere (progress, drafts, URLs), so a pack id
+        # belongs to exactly one course.
+        for pack_id in list(course.registry.packs):
+            owner = self.pack_course.get(pack_id)
+            if owner:
+                self.errors.append(f"course {course.id}: pack {pack_id!r} is already part of course {owner!r}; pack ids must be unique across courses")
+                course.registry.packs.pop(pack_id)
+            else:
+                self.pack_course[pack_id] = course.id
+        self.courses[course.id] = course
+        self.errors += course.errors
+
+    def _finish(self) -> "Catalog":
+        cat = self
         # A planned course's outline items become its packs, so claim their ids now.
         claimed = dict(cat.pack_course)
         for course in cat.courses.values():

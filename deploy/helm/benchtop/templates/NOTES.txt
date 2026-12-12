@@ -44,8 +44,12 @@ Benchtop {{ .Chart.AppVersion }} is deploying as release "{{ .Release.Name }}" i
 
 3. Courses
 {{- $list := include "benchtop.coursesList" . }}
-   Serving: {{ $list | default "every course in the image" }}
-{{- if $c.observability.enabled }}
+{{- $off := include "benchtop.coursesDisabled" . }}
+   Serving: {{ $list | default "every course found" }} (folders: {{ include "benchtop.coursesDir" . }})
+{{- if $off }}
+   Disabled: {{ $off | replace "builtin" "every built-in course" }}
+{{- end }}
+{{- if include "benchtop.otelOn" . }}
    * OpenTelemetry & Observability: backends {{ join ", " $c.observability.backends | default "none (live inspector only)" }}
 {{- if include "benchtop.grafanaBundled" . }}
        Grafana: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" .Values.backends.victoriametrics.grafana.publicUrl "host" "grafana" "port" 3000) }}
@@ -54,7 +58,7 @@ Benchtop {{ .Chart.AppVersion }} is deploying as release "{{ .Release.Name }}" i
        WARNING: the bundled Elastic stack has security disabled. Keep it off untrusted networks.
 {{- end }}
 {{- end }}
-{{- if $c.rabbitmq.enabled }}
+{{- if include "benchtop.rabbitOn" . }}
    * RabbitMQ: nodes rmq1..rmq3, controller {{ include "benchtop.componentName" (dict "ctx" $ "component" "controller") }}
        Management UI: oc -n {{ .Release.Namespace }} port-forward svc/rmq1 15672:15672
        Up to {{ $c.rabbitmq.maxSandboxes }} sandbox clusters of 1-3 pods ({{ .Values.controller.sandbox.memory }} each) may run at once.
@@ -74,6 +78,6 @@ Benchtop {{ .Chart.AppVersion }} is deploying as release "{{ .Release.Name }}" i
 {{- else }}
    WARNING: runner.networkPolicy.enabled=false - learner code can reach anything the pod can.
 {{- end }}
-{{- if and $c.rabbitmq.enabled (not .Values.rabbitmq.networkPolicy.enabled) }}
+{{- if and (include "benchtop.rabbitOn" .) (not .Values.rabbitmq.networkPolicy.enabled) }}
    WARNING: rabbitmq.networkPolicy.enabled=false - the "disconnect a node" lessons will not partition anything.
 {{- end }}

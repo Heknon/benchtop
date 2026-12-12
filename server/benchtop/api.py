@@ -48,7 +48,7 @@ class CodeAtRequest(BaseModel):
 
 def create_app(settings: Settings | None = None, catalog: Catalog | None = None) -> FastAPI:  # noqa: C901
     settings = settings or Settings()
-    catalog = catalog or Catalog.load(settings.courses_dir, settings.courses or None)
+    catalog = catalog or Catalog.load(settings.courses_dirs, settings.courses or None, settings.courses_disabled)
     app = FastAPI(title=settings.title, version=__version__)
     app.state.settings = settings
     app.state.catalog = catalog
