@@ -28,4 +28,4 @@ def adding_partitions(t: Trial, keys: int = 200, before: int = 3, after: int = 6
     moved = sum(1 for k in first if second.get(k) != first[k])
     t.set("keys_moved_percent", 100 * moved / max(1, len(first)))
     t.set("keys", len(first))
-    t.sleep(3600)
+

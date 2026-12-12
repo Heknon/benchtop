@@ -96,7 +96,8 @@ CURRENT: dict[str, Trial] = {}
 
 
 def start(name: str, conf: dict, params: dict) -> Trial:
-    stop_all()
+    _load(reload=True)  # trials added or edited since the platform started
+    stop(name)
     if name not in TRIALS:
         raise KeyError(f"no trial {name}; known: {', '.join(sorted(TRIALS))}")
     t = Trial(name, conf)
@@ -112,6 +113,14 @@ def start(name: str, conf: dict, params: dict) -> Trial:
 
     threading.Thread(target=go, daemon=True, name=f"trial-{name}").start()
     return t
+
+
+def stop(name: str) -> None:
+    t = CURRENT.pop(name, None)
+    if t:
+        t.stop.set()
+        time.sleep(0.5)
+        t.cleanup()
 
 
 def stop_all() -> list[dict]:
@@ -138,12 +147,21 @@ def stats() -> dict:
 
 
 
-def _load() -> None:
+def _load(reload: bool = False) -> None:
     import importlib
+    import sys
+
     import pkgutil
 
     for m in pkgutil.iter_modules(__path__):
-        importlib.import_module(f"{__name__}.{m.name}")
+        full = f"{__name__}.{m.name}"
+        try:
+            if reload and full in sys.modules:
+                importlib.reload(sys.modules[full])
+            else:
+                importlib.import_module(full)
+        except Exception:  # one broken trial must not stop the others
+            log.exception("trial module %s failed to load", full)
 
 
 _load()
