@@ -25,7 +25,7 @@ checks:
     type: output
     title: The client talked to the TLS listener
     regex: "connected to \\S+:(9094|1929\\d)"
-    fail: "The metadata your client printed lists the plaintext SASL listener, not the TLS one (see the `connected to` line)."
+    fail: "No `connected to` line names a broker on the TLS listener; the client reached the plaintext SASL listener or no broker at all (see the output)."
     pass: "The brokers your client reached are on the TLS listener."
   - id: written
     type: records

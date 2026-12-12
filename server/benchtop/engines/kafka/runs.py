@@ -240,6 +240,7 @@ class Lifecycle:
     def files(self, run: Run, lesson: Lesson) -> dict[str, str]:
         out = {name: f["content"] for name, f in lesson.files.items() if name not in ("starter", "solution") and f.get("content") is not None and f.get("ship", True)}
         out["kafkalab.py"] = (HERE / "kafkalab.py").read_text()
+        out["bin/kafka-transactions.sh"] = (HERE / "kafka-transactions.sh").read_text()  # abort goes through the lab
         out["client.properties"] = "\n".join([
             f"bootstrap.servers={self.s.runner_bootstrap}",
             "security.protocol=SASL_PLAINTEXT",

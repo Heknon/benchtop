@@ -139,7 +139,7 @@ def main() -> int:
                 kind = lesson["kind"]
                 extra: dict = {}
                 try:
-                    if kind in ("code", "config"):
+                    if kind in ("code", "config", "task"):
                         if not lesson.get("solution"):
                             print(f"SKIP {lid}: no solution", flush=True)
                             continue

@@ -178,6 +178,7 @@ VictoriaMetrics.
 
 - **Per run:** a SCRAM-SHA-512 user `run-<id>` with prefixed ACLs on everything under `run-<id>.`, plus cluster `IDEMPOTENT_WRITE` and `DESCRIBE`.
   - The ACLs are ALL on topics, groups and transactional ids. Writing anywhere else fails with `TOPIC_AUTHORIZATION_FAILED`.
+  - No run gets CLUSTER_ACTION, which `kafka-transactions.sh abort` needs to write an abort marker (it would let one run end another's transactions). Shell runs get a `bin/kafka-transactions.sh` first on `PATH`: `abort` goes to `POST /api/kafka/txn-abort/{token}`, which runs the real command as admin for a partition under the run's prefix only; every other subcommand is the real tool.
   - The run also gets run-prefixed registry subjects, a run-prefixed connector and a run directory on the Connect worker.
   - Purge, when the run ends plus its keep period, deletes topics, groups, registry subjects, connectors, the run directory, the user and its ACLs and quotas. It also kills holder processes.
   - A sweeper runs every `BENCHTOP_KAFKA_KEEP_S` (600 s) and removes orphaned `run-*` users, topics and groups.

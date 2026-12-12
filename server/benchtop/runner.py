@@ -255,6 +255,12 @@ async def execute_local(
     entry = {"java": "App.java", "shell": "main.sh"}.get(language, "main.py")
     (workdir / entry).write_text(code)
     for name, text in (files or {}).items():
+        if name.startswith("bin/") and name.count("/") == 1 and not name[4:].startswith(".") and name[4:]:
+            # commands that shadow the Kafka CLI for shell runs (first on PATH)
+            (workdir / "bin").mkdir(exist_ok=True)
+            (workdir / name).write_text(text)
+            (workdir / name).chmod(0o755)
+            continue
         if "/" in name or name.startswith(".") or name == entry:
             continue
         (workdir / name).write_text(text)
@@ -335,7 +341,7 @@ async def execute_local(
         program = None
         if language in ("java", "shell"):
             kafka_home = os.environ.get("KAFKA_HOME", "/opt/kafka")
-            jvm_env = child_env | {"KAFKA_HOME": kafka_home, "PATH": f"{kafka_home}/bin:" + child_env["PATH"],
+            jvm_env = child_env | {"KAFKA_HOME": kafka_home, "PATH": (f"{workdir}/bin:" if (workdir / "bin").is_dir() else "") + f"{kafka_home}/bin:" + child_env["PATH"],
                                    # The JVM reserves address space far beyond its heap: cap the heap instead of RLIMIT_AS.
                                    "KAFKA_HEAP_OPTS": f"-Xmx{max(128, memory_mb // 2)}m", "KAFKA_JVM_PERFORMANCE_OPTS": "-server -XX:+UseSerialGC -Xss512k -XX:TieredStopAtLevel=1 -Djava.awt.headless=true",
                                    "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={kafka_home}/config/tools-log4j2.yaml"}

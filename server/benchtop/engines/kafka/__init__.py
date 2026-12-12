@@ -501,6 +501,19 @@ class KafkaEngine(Engine):
                 run.emit("sink")
             return JSONResponse({"ok": True, "rows": len(run.sink)})
 
+        @app.post("/api/kafka/txn-abort/{token}", include_in_schema=False)
+        async def txn_abort(token: str, request: Request) -> dict:
+            """``kafka-transactions.sh abort`` from a run's shell script (see console.abort_for_run)."""
+            run = store.by_token(token)
+            if not run or run.status not in ("running", "collecting"):
+                raise HTTPException(404, "Unknown or finished run")
+            argv = (await request.json()).get("argv") or []
+            if "abort" not in argv:
+                raise HTTPException(400, "Only abort goes through the lab")
+            out = await kconsole.abort_for_run([str(a) for a in argv], run.prefix, s)
+            run.output.append({"stream": "system", "text": f"lab: ran kafka-transactions.sh abort as admin ({'ok' if out['ok'] else 'failed'})", "t": run.ms()})
+            return out
+
         @app.get("/api/kafka/sink/{token}", include_in_schema=False)
         async def sink_read(token: str) -> dict:
             run = store.by_token(token)

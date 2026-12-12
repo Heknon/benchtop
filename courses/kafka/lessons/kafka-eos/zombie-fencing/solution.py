@@ -65,6 +65,7 @@ except KafkaException as e:
     # Fenced: another instance owns this transactional id now. Nothing this process holds can be
     # committed any more; stop at once and let the group give the partitions to the new owner.
     print(f"pod {pod}: fenced by a newer instance, exiting: {err}")
+    pending = 0          # nothing left that could be committed: on_revoke must not try
     consumer.close()
     sys.exit(1)
 consumer.close()

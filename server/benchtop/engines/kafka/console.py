@@ -115,20 +115,63 @@ async def run_line(line: str, s, http: httpx.AsyncClient) -> dict:
         if "--timeout-ms" not in args:
             args += ["--timeout-ms", "6000"]
         if "--group" in args:
+            os.unlink(props)
             return {"ok": False, "output": "Reading with a group would commit offsets; use --partition and --offset (or --from-beginning) instead."}
-    cmd = [str(Path(s.kafka_home) / "bin" / tool), *args]
-    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "KAFKA_HEAP_OPTS": "-Xmx256m", "JAVA_HOME": os.environ.get("JAVA_HOME", ""),
-           "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={s.kafka_home}/config/tools-log4j2.yaml", # replace kafka-run-class.sh's G1 default, not add a second collector
-           "KAFKA_JVM_PERFORMANCE_OPTS": "-server -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Djava.awt.headless=true"}
     try:
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env={k: v for k, v in env.items() if v})
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=40)
-        except asyncio.TimeoutError:
-            proc.kill()
-            return {"ok": False, "output": "The command took longer than 40 s and was stopped."}
+        return await run_tool(tool, args, s)
     finally:
         os.unlink(props)
+
+
+async def run_tool(tool: str, args: list[str], s) -> dict:
+    """Run one Kafka CLI tool from the lab's Kafka (40 s at most); the caller supplies any
+    --command-config."""
+    cmd = [str(Path(s.kafka_home) / "bin" / tool), *args]
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "KAFKA_HEAP_OPTS": "-Xmx256m", "JAVA_HOME": os.environ.get("JAVA_HOME", ""),
+           "KAFKA_LOG4J_OPTS": f"-Dlog4j2.configurationFile={s.kafka_home}/config/tools-log4j2.yaml",
+           # replace kafka-run-class.sh's G1 default, not add a second collector
+           "KAFKA_JVM_PERFORMANCE_OPTS": "-server -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Djava.awt.headless=true"}
+    proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, env={k: v for k, v in env.items() if v})
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=40)
+    except asyncio.TimeoutError:
+        proc.kill()
+        return {"ok": False, "output": "The command took longer than 40 s and was stopped."}
     text = out.decode(errors="replace")
     text = "\n".join(ln for ln in text.splitlines() if not ln.startswith(("Picked up ", "Processed a total")) or "Processed a total" in ln)
     return {"ok": proc.returncode == 0, "output": text[:MAX_OUT]}
+
+
+ABORT_FLAGS = ("--topic", "--partition", "--producer-id", "--producer-epoch", "--coordinator-epoch", "--start-offset")
+
+
+async def abort_for_run(argv: list[str], prefix: str, s) -> dict:
+    """``kafka-transactions.sh abort`` on behalf of a run: writing the abort marker needs
+    CLUSTER_ACTION, which no run user gets (it would let one learner end another's
+    transactions). The lab runs it as admin, for a partition of the run's own topics only."""
+    i = argv.index("abort")
+    opts, extra = {}, []
+    it = iter(argv[i + 1:])
+    for a in it:
+        if a in ABORT_FLAGS:
+            opts[a] = next(it, "")
+        elif a.split("=", 1)[0] in ABORT_FLAGS:
+            k, v = a.split("=", 1)
+            opts[k] = v
+        else:
+            extra.append(a)
+    topic = opts.get("--topic", "")
+    if not topic.startswith(prefix):
+        return {"ok": False, "output": f"This lab aborts transactions on your run's topics only (names starting with {prefix})."}
+    if extra or not opts.get("--partition", "").isdigit():
+        return {"ok": False, "output": "Usage: kafka-transactions.sh abort --topic T --partition P (--start-offset O | --producer-id I --producer-epoch E --coordinator-epoch C)"}
+    if not all(v.lstrip("-").isdigit() for k, v in opts.items() if k != "--topic"):
+        return {"ok": False, "output": "Offsets, ids and epochs are numbers."}
+    props = _admin_props(s)
+    try:
+        args = ["--bootstrap-server", s.bootstrap, "--command-config", props, "abort"]
+        for k, v in opts.items():
+            args += [k, v]
+        return await run_tool("kafka-transactions.sh", args, s)
+    finally:
+        os.unlink(props)
