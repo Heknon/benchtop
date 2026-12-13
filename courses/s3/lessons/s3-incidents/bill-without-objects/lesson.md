@@ -9,8 +9,9 @@ tools: [victoriametrics:dashboards, victoriametrics:explore]
 console:
   examples:
   - bucket-stats --bucket docshare-docs
-  - list-multipart-uploads --bucket docshare-docs
   - list-objects-v2 --bucket docshare-docs --prefix previews/ --max-keys 5
+  - list-object-versions --bucket docshare-docs --max-keys 5
+  - list-multipart-uploads --bucket docshare-docs
   - get-bucket-lifecycle-configuration --bucket docshare-docs
 incident:
   duration_s: 900
@@ -22,16 +23,16 @@ incident:
     set:
       uploads: {orphan_parts: true}
 hints:
-- Compare `s3_bucket_bytes` with what a listing of the bucket adds up to.
-- Which bytes count towards a bucket but never show up in `ListObjectsV2`?
-- Look at the multipart requests `uploads` sends, operation by operation.
+- Compare `s3_bucket_bytes` with what `s3_bucket_objects` and a listing of `docshare-docs` show.
+- Which stored bytes count toward bucket usage without ever appearing in `ListObjectsV2`?
+- Look at `bucket-stats` and compare the write operations `uploads` sends against the objects that finish.
 quiz:
   questions:
   - id: start
     kind: time
     prompt: When did the unexplained storage start to grow? (to the minute)
     tolerance_s: 120
-    hint: "`s3_bucket_incomplete_uploads` was flat at zero before the fault."
+    hint: Look for the point where `s3_bucket_bytes` for `docshare-docs` diverges from `s3_bucket_objects`.
   - id: cause
     prompt: Where are the extra bytes?
     options:
@@ -83,29 +84,29 @@ sources:
 **#finance, 09:40**: *"Storage on the docs cluster is growing much faster than
 usual, but the document count is flat. Is thumbnailing writing huge previews?"*
 
-The thumbnailer is the obvious suspect: it writes an object for every document.
-But previews are small, and finance is looking at bytes, not objects. Bytes and
-objects should grow together. Find out why they don't.
+The thumbnailer is the obvious suspect: it writes a preview for every document.
+Yet previews are tiny, and finance is looking at billed bytes rather than key
+counts. Normally, bytes and object counts climb together—find out why they
+split apart.
 
 ## How to investigate
 
-- **What's growing?** The *docshare on S3* dashboard shows the docs bucket's
-  objects, bytes and unfinished uploads side by side. In **Explore**,
-  `s3_bucket_bytes` and `s3_bucket_objects` have a `bucket` label.
-- **Who writes what?** `s3tap_requests_total` and `s3tap_bytes_total` break
-  requests and bytes down by service and operation.
-- **What does the bucket hold right now?** In the console, `bucket-stats`
-  separates stored objects from multipart metadata, and `list-multipart-uploads`
-  shows uploads in progress.
+- **What is growing?** The *docshare on S3* dashboard plots each bucket's
+  storage and object metrics side by side. In **Explore**, `s3_bucket_bytes`
+  and `s3_bucket_objects` carry a `bucket` label.
+- **Who is writing what?** `s3tap_requests_total` and `s3tap_bytes_total` break
+  requests and bytes down by `service` and `op`.
+- **What does the bucket actually hold?** Use the console (`bucket-stats`,
+  listings, and bucket configuration) to inspect `docshare-docs` directly.
 
 ## Your job
 
-1. Press **Start incident**. docshare runs normally for a few minutes. The
-   incident runs for 15 minutes.
-2. Find **when** the growth started, **where** the bytes are and **why** a
-   listing doesn't show them.
+1. Press **Start incident**. docshare runs normally for a few minutes before
+   the fault triggers. The incident runs for 15 minutes.
+2. Find **when** the growth started, **where** the extra bytes are going, and
+   **why** a normal listing does not show them.
 3. Prove it with a MetricsQL query in **Explore**.
 
 > [!TIP]
-> A bucket is billed for everything it stores, and not everything it stores
-> has a key.
+> A bucket is billed for everything it stores—not just what `ListObjectsV2`
+> returns.

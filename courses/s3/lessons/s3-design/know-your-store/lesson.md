@@ -31,79 +31,66 @@ hints:
 - "For compare-and-swap, try both sides: a PUT with the current ETag should succeed, and one with a stale ETag should get 412."
 ---
 
-"S3-compatible" means a store speaks the S3 protocol: the same requests,
-signatures and XML. It does not mean every feature AWS S3 documents is
-there, or answers the same way. The course has met several differences on
-this lab's Ceph RGW already: SSE-S3 refused without a key management backend,
-`If-Match` on a PUT answered 412 even with the right ETag, bucket logging
-absent. StorageGRID, MinIO and others each have their own list, and the list
-changes between versions.
+Your service ran cleanly on AWS S3 for two years. You deploy it against a
+private S3-compatible store and things start breaking in subtle ways: a feature
+returns `405 MethodNotAllowed`, a header is accepted with `200` yet silently
+ignored, or a bucket limit hits much earlier than expected.
 
-Documentation lags and compatibility matrices are coarse. The reliable
-answer comes from asking the store, in a test you can rerun after every
-upgrade: try the feature, and check that it did what it claims.
+"S3-compatible" means a store speaks the S3 wire protocol—not that it
+implements every AWS feature identically. Ceph RGW, StorageGRID, and MinIO each
+have their own quirks, and those quirks change across versions. Compatibility
+tables go stale fast; the only reliable source of truth is an **automated
+probe** you can run against your actual store before shipping and after every
+upgrade.
 
-### A probe that can be trusted
+## Writing a probe that does not lie
 
-A probe has two halves: the attempt, and the evidence that it worked.
+A trustworthy probe has two halves: **attempt the feature**, then **verify the
+actual effect**:
 
 ```python
-def if_none_match_put():
+def probe_if_none_match_put():
     s3.put_object(Bucket=bucket, Key="probe/create-only", Body=b"first")
     try:
-        s3.put_object(Bucket=bucket, Key="probe/create-only",
-                      Body=b"second", IfNoneMatch="*")
-        return False                 # overwritten: the header was ignored
-    except ClientError as e:
-        ...                          # refused: is the old body intact?
+        s3.put_object(
+            Bucket=bucket, Key="probe/create-only",
+            Body=b"second", IfNoneMatch="*",
+        )
+        return False  # overwritten: header was ignored
+    except ClientError:
+        body = s3.get_object(Bucket=bucket, Key="probe/create-only")["Body"].read()
+        return body == b"first"
 ```
 
-Three things make probes lie:
+Watch out for three ways probes give false positives:
 
-- **Accepted is not applied.** A store can accept a header it does not
-  implement and carry on as if it were absent. A create-only PUT that
-  succeeds over an existing key, or a compare-and-swap that accepts a stale
-  ETag, means the condition is ignored. Test the case that should fail as
-  well as the one that should succeed, and read the result back.
-- **A read is not a write.** On this store, `GetBucketLogging` answers 200
-  with an empty configuration, while `PutBucketLogging` answers 405
-  MethodNotAllowed. Probe a feature by using it, not by reading its
-  configuration.
-- **Errors differ.** A missing feature can come back as 400
-  InvalidArgument, 403 AccessDenied, 405 MethodNotAllowed or 501
-  NotImplemented. Treat any refusal of a plain, valid request as "not
-  supported", and log the code.
+- **Accepted (`200`) does not mean enforced.** A store can accept a header it
+  ignores. Always test both the positive case (what should succeed) and the
+  negative case (what should be refused), and read back the stored result.
+- **A `GET` is not a `PUT`.** A store may answer `200` to `GetBucketLogging`
+  with an empty config even when `PutBucketLogging` returns `405
+  MethodNotAllowed`. Always probe by exercising the write path.
+- **Unsupported error codes vary.** Missing features can return `400
+  InvalidArgument`, `403 AccessDenied`, `405 MethodNotAllowed`, or `501
+  NotImplemented`. Treat any refusal of a valid request as unsupported and log
+  the error code.
 
-Probes write: keep them in a scratch bucket or prefix, and name any bucket
-they create after your environment (here, with `BUCKET_PREFIX`).
+Keep probes isolated in a scratch prefix (and prefix any temporary bucket names
+with `BUCKET_PREFIX`).
 
-### Limits and costs are part of the answer
+## The task
 
-Features are half the picture. The other half is limits and what you pay
-for, and both differ by store and by how the operator configured it:
+The starter prints AWS's documented defaults for five features without asking
+the store. Replace each assumption with a real probe and print one JSON object
+mapping each feature name to `true` or `false`:
 
-- **Quotas**: an operator can cap a user or bucket by bytes or object count;
-  RGW then refuses writes with `QuotaExceeded`. RGW also caps buckets per user
-  (`rgw_user_max_buckets`, 1,000 on this lab); AWS S3 has an account-wide
-  bucket quota. A bucket-per-customer design meets these limits first.
-- **What is counted**: storage includes noncurrent versions and the parts of
-  unfinished multipart uploads; requests cost per call on AWS and per CPU
-  cycle on your own gateways. RGW's Admin Ops API reports per-bucket usage
-  (objects, bytes, index shards; a new bucket here has 11) to whoever runs
-  the store; ask them for it.
-
-### The task
-
-The starter prints what the AWS documentation says for five features. Replace
-each assumption with a probe, and print one JSON object of feature name to
-`true` or `false`:
-
-| Name | Supported when |
+| Feature | Report `true` when… |
 |---|---|
-| `if_match_put` | a PUT with `IfMatch` set to the object's current ETag succeeds (and a stale ETag gets 412) |
-| `if_none_match_put` | a PUT with `IfNoneMatch="*"` on an existing key is refused with 412, and the object is unchanged |
-| `sse_s3` | a PUT with `ServerSideEncryption="AES256"` is stored encrypted that way |
-| `sse_kms` | a PUT with `ServerSideEncryption="aws:kms"` and `SSEKMSKeyId="lab-key"` is stored encrypted that way |
-| `object_lock` | a bucket can be created with `ObjectLockEnabledForBucket=True` (bonus: a locked version can't be deleted) |
+| `if_match_put` | a `PUT` with `IfMatch` set to the current ETag succeeds **and** one with a stale ETag returns `412` |
+| `if_none_match_put` | a `PUT` with `IfNoneMatch="*"` on an existing key returns `412` and leaves the original body intact |
+| `sse_s3` | a `PUT` with `ServerSideEncryption="AES256"` succeeds and `head_object` confirms `AES256` |
+| `sse_kms` | a `PUT` with `ServerSideEncryption="aws:kms"` and `SSEKMSKeyId="lab-key"` succeeds and `head_object` confirms `aws:kms` |
+| `object_lock` | a bucket can be created with `ObjectLockEnabledForBucket=True` (using `BUCKET_PREFIX`) |
 
-After your program ends, the checker tries each feature itself and compares.
+After your program finishes, the checker probes the same five features itself
+and compares its findings with your JSON report.

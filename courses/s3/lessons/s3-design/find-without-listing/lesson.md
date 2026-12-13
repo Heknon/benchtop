@@ -57,58 +57,59 @@ hints:
 ---
 
 An invoice service stores each invoice at
-`invoices/<customer>/<issue date>/<invoice id>.json`. That layout is handy for
-"everything for customer X in March", and useless for the question support
-asks all day: "show me `inv-00791`". The customer and date are not in the
-question, so the only way to find the key is to list `invoices/` and look for
-a key that ends in `/inv-00791.json`.
+`invoices/<customer>/<issue date>/<invoice id>.json`. That layout is great for
+"show me customer X's invoices in March," and terrible for the question support
+asks all day: "show me `inv-00791`." Because support does not know the customer
+or date, the only way to find the object is to list `invoices/` and scan for a
+key ending in `/inv-00791.json`.
 
-A listing returns at most 1,000 keys per request, in key order, and can't
-search for a suffix. On this bucket of 800 invoices that is one request per
-lookup. On a bucket of ten million it is 10,000 requests per lookup, and the
-lookup gets slower every day the bucket grows. On Ceph RGW each listing page
-also reads every index shard of the bucket (a new bucket here has 11) and
-merges the results, so a listing is far more work for the gateway than a GET.
+`ListObjectsV2` returns at most 1,000 keys per request in sorted order and
+cannot search by suffix. On 800 invoices that is one listing per lookup; on
+10 million invoices it is **10,000 serial requests per lookup**, getting slower
+every day. Worse, on stores like Ceph RGW that shard a bucket's index across
+multiple internal partitions, every ordered listing must fan out to *every*
+shard and merge the results—making listing far heavier than a direct `GET`.
 
-### Compute the key, or look it up
+## Compute the key, or look it up
 
-An object store is a key-value store. A GET by key costs the same with ten
-objects or ten billion; the work is in knowing the key. Two ways to know it:
+An object store is a key-value store: a `GET` by exact key costs the same
+whether the bucket holds ten objects or ten billion. The entire trick is
+knowing the key without scanning:
 
-- **A deterministic key**: build the key from what the reader has. If lookups
-  are by invoice id, a layout of `invoices/by-id/inv-00791.json` lets any
-  program compute the key. This is the first choice when you design the keys.
-- **An index** (a manifest): when the keys already exist and you can't
-  recompute them, store a map from what readers know to the key, at a key
-  every reader can compute. One listing pass builds it; each lookup is one GET
-  of the index (or a cached copy) and one GET of the object.
+- **Deterministic keys (first choice).** Build the key from what callers
+  already know. Storing invoices at `invoices/by-id/inv-00791.json` lets any
+  service compute the key in one line with zero listing.
+- **An index / manifest (when keys already exist).** Store a lookup map at a
+  well-known key (`index/invoices.json`). One listing pass builds it; every
+  subsequent lookup is one `GET` of the index (or a cached copy) plus one `GET`
+  of the invoice.
 
 ```text
 lookup("inv-00791")
-  without:  LIST invoices/ ... scan 800 keys ... GET
-  with:     GET index/invoices.json  (once)  ->  GET invoices/lumen/...
+  without:  LIST invoices/ ... scan every key ... -> GET
+  with:     GET index/invoices.json (once)        -> GET invoices/lumen/...
 ```
 
-Whoever writes new invoices then keeps the index current (or writes a small
-index object per invoice at `index/by-id/<id>`), the same way a database
-index is updated with each insert. A store with an inventory or metadata
-search feature can produce such lists for you, but those are vendor features
-that differ between AWS S3, Ceph RGW and StorageGRID; a manifest you write
-works everywhere.
+For live writes, note that multiple writers updating a single shared
+`index/invoices.json` concurrently will overwrite each other—so multi-writer
+systems either store the index in a database or write one tiny pointer object
+per id (`index/by-id/<id>`).
 
-### The task
+## The task
 
-`lookups.txt`, next to your program, holds 50 invoice ids. The starter lists
-`invoices/` for each one. Change it so that:
+`lookups.txt` (next to your program) lists 50 invoice IDs. The starter runs a
+separate `ListObjectsV2` for each one. Refactor it so that:
 
-1. `build_index()` walks `invoices/` once and stores a JSON object of
-   `{invoice id: object key}` at `index/invoices.json`;
-2. `load_index()` reads that object back;
-3. `lookup()` finds the key in the index and GETs the invoice, without listing.
+1. `build_index()` walks `invoices/` **once** and writes a JSON map of
+   `{invoice_id: full_key}` to `index/invoices.json`.
+2. `load_index()` reads that index back from the store.
+3. `lookup()` resolves each ID from the index and fetches the invoice directly
+   with `GetObject`, with zero listing calls.
 
-Keep the last line: the program prints how many invoices it found and their
-total, and the checker compares that with the invoices in the bucket.
+Keep the final JSON summary line (`found` and `total_cents`).
 
-Run the starter first and look at the request list: 50 `ListObjectsV2` rows,
-one per lookup. After your change there should be one listing, one PUT, and
-51 GETs.
+### What to look for
+
+Run the starter first and check the request list: 50 `ListObjectsV2` requests.
+After your fix, you should see **1** `ListObjectsV2`, **1** `PutObject`, and
+**51** `GetObject` requests.

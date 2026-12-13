@@ -48,50 +48,50 @@ hints:
 ---
 
 A multipart upload that is never completed or aborted stays open forever. Its
-parts are stored and counted against the bucket, but no listing of objects
-shows them: `ListObjectsV2` lists completed objects only. A backup job that
-crashes once a night leaves one more set of parts every night, and the bucket
-grows while its object count stays flat.
+parts are stored and billed against the bucket, yet `ListObjectsV2` never shows
+them because an open upload is not an object. A backup job that crashes once a
+night leaks another set of invisible parts every night, making storage climb
+while the object count stays flat.
 
-The `s3-data` track fixes this in the uploader (abort on failure) and with a
-sweep script. Neither helps when the process is killed before it can clean up.
-The store can do it for you with a lifecycle action:
+Aborting on error in application code helps, but a `SIGKILL`, power loss, or
+crashed container never runs an `except` block. The store itself can clean up
+abandoned uploads automatically with a lifecycle rule:
 
 ```json
-{"ID": "abort-stale-uploads",
- "Status": "Enabled",
- "Filter": {"Prefix": ""},
- "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}
+{
+  "ID": "abort-stale-uploads",
+  "Status": "Enabled",
+  "Filter": {"Prefix": ""},
+  "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}
+}
 ```
 
-**`AbortIncompleteMultipartUpload`** aborts every upload still open the given
-number of days after it was **initiated** (started with
-`CreateMultipartUpload`), and frees its parts. It acts on uploads only:
-completed objects are never touched, including one with the same key as an
-open upload.
+**`AbortIncompleteMultipartUpload`** aborts any multipart upload still open
+`DaysAfterInitiation` days after `CreateMultipartUpload` and frees all of its
+stored parts. It only touches incomplete uploads—completed objects are never
+affected, even if a completed object shares the exact same key.
 
-### Choosing the filter and the days
+## Choosing the filter and window
 
-This is one of the few rules where an empty filter is what you want: an
-abandoned upload is waste wherever it is. Filters on tags are not allowed with
-this action (an upload has no tags until it completes); this lab refuses them
-with `InvalidRequest`.
+- **Use a bucket-wide filter (`{"Prefix": ""}`).** Abandoned uploads are pure
+  waste under any prefix, and tag filters are forbidden with this action
+  (uploads do not have tags until completion; the store rejects them with
+  `InvalidRequest`).
+- **Pick a window longer than your slowest legitimate upload.** Seven days is a
+  common production default. Adding this rule to every bucket that accepts
+  multipart uploads is a cheap safety net.
+- **Keep it in its own rule.** Never combine `AbortIncompleteMultipartUpload`
+  and `Expiration` inside the same bucket-wide rule—the empty filter would
+  expire every completed object in the bucket too.
 
-Pick `DaysAfterInitiation` longer than your slowest legitimate upload. A large
-upload over a slow link can take hours; a week is a common choice in
-production. AWS recommends having this rule on every bucket that receives
-multipart uploads.
+## The task
 
-The trap is putting it in the same rule as an `Expiration`. With an empty
-filter, that rule also expires every object in the bucket.
+The `data` bucket holds three completed objects and three abandoned multipart
+uploads totaling 4 MiB of hidden parts (including one upload whose key matches
+an already-completed object). Add a lifecycle rule that aborts incomplete
+uploads anywhere in the bucket 1 day after initiation without expiring any
+objects.
 
-### The task
-
-The `data` bucket holds three completed objects and three uploads that were
-started and abandoned, 4 MiB of parts in all (one of them for a key that also
-exists as a completed object). Add a rule that aborts uploads one day after
-they started, anywhere in the bucket, and expires nothing.
-
-The checker waits up to three lab days, then counts open uploads, reads the
-gateway's own count of upload metadata (`rgw.multimeta` in the admin API's
-bucket stats), and looks for the completed objects.
+The checker waits up to three lab days, then verifies that zero open uploads
+remain, the gateway's multipart metadata counter (`rgw.multimeta`) drops to 0,
+and all three completed objects are still intact.

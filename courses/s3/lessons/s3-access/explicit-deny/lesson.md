@@ -114,13 +114,14 @@ such a policy; on other stores, test a broad Deny on a scratch bucket first.
   owner's deletes too.
 - **Adding another Allow.** No Allow can override a matching Deny.
 
-### The task
+## The task
 
-The policy is already on the bucket. Read it with `get_bucket_policy`, fix the
-Deny so the peer can read and add files in `shared/` again, and put it back.
-Deletes must stay refused for everyone except the owner. Keep the change
-small: in production you would be editing a policy with statements you did not
-write.
+The broken policy is already attached to the bucket. Fetch it with
+`get_bucket_policy`, narrow the `NoDeletesExceptOwner` Deny statement so the
+peer can read and upload in `shared/` again, and save the updated policy back.
+Deletes must remain blocked for everyone except the owner. Keep your edit
+minimal—just as you would when patching a production policy written by another
+team.
 
-After your program ends, the checker reads, writes and deletes as the peer, and
-deletes a scratch file as the owner.
+The checker tests reads, writes, and deletes as the peer, and verifies that the
+owner can still delete a scratch file.

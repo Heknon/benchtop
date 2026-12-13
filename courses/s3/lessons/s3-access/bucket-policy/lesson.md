@@ -53,54 +53,67 @@ hints:
 - "`s3.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))`: the policy is a JSON string."
 ---
 
-Every bucket belongs to one owner, and by default only the owner can do
-anything with it. Another user, even one on the same store, gets
-`AccessDenied`. To share, you attach a **bucket policy**: a JSON document that
-says who may do what to which resources.
+A partner needs to pull files from `reports/` in your bucket, while `payroll/`
+in the same bucket must stay completely private. You could hand them your own
+access keys—giving them full access to everything—or you can keep them on
+their own credentials and attach a **bucket policy** that opens only
+`reports/` for reading.
+
+By default, only the bucket owner can touch a bucket; every other user gets
+`AccessDenied`. A bucket policy is a JSON document attached to the bucket that
+spells out who may do what to which keys:
 
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [{
-    "Sid": "PartnerReadsReports",
+    "Sid": "PartnerReadsExports",
     "Effect": "Allow",
     "Principal": {"AWS": ["arn:aws:iam:::user/partner"]},
     "Action": ["s3:GetObject"],
-    "Resource": ["arn:aws:s3:::my-bucket/reports/*"]
+    "Resource": ["arn:aws:s3:::my-bucket/exports/*"]
   }]
 }
 ```
 
-- **Principal**: who the statement applies to. A user is named by its ARN. On
-  AWS that includes the account number; on Ceph RGW a user outside any account
-  is `arn:aws:iam:::user/<uid>`, and an account user is
-  `arn:aws:iam::<account-id>:user/<name>`. The lab gives you the peer's ARN in
-  `PEER_ARN`, so your program works on either.
-- **Action**: S3 operations as `s3:<Operation>`, such as `s3:GetObject`,
-  `s3:PutObject`, `s3:DeleteObject` and `s3:ListBucket`. Wildcards such as
-  `s3:Get*` are allowed and easy to regret.
-- **Resource**: the bucket (`arn:aws:s3:::my-bucket`) for bucket operations like
-  listing, or objects (`arn:aws:s3:::my-bucket/reports/*`) for object
-  operations. The `*` in a resource matches any characters, slashes included.
+- **`Principal`**: who the statement applies to, identified by an ARN (the lab
+  gives you the peer's exact ARN in `PEER_ARN`, so your code works on both AWS
+  and Ceph RGW without hard-coding account formats).
+- **`Action`**: the S3 operations being granted, written as `s3:<Operation>`
+  (such as `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:ListBucket`).
+  Avoid broad wildcards like `s3:*` or `s3:Get*`.
+- **`Resource`**: the target ARN. Bucket-level operations like listing target
+  the bucket (`arn:aws:s3:::my-bucket`); object operations target keys
+  (`arn:aws:s3:::my-bucket/exports/*`). A `*` matches any characters, slashes
+  included.
 
-### How a request is decided
+## How a request is evaluated
 
-The store gathers every statement that applies to the request: the bucket
-policy, and the caller's own (identity) policies if it has any. Then:
+When a request arrives, the store collects every statement that matches the
+caller, action, and resource (from the bucket policy and any identity policies
+on the caller), then applies three rules in order:
 
-1. If any applicable statement **denies** the request, it is denied.
-2. Otherwise, if any statement **allows** it, it is allowed.
-3. Otherwise it is denied. Nothing is allowed by default.
+1. If any matching statement says **`Deny`**, the request is **denied**.
+2. Otherwise, if any matching statement says **`Allow`**, the request is
+   **allowed**.
+3. Otherwise, the request is **denied by default**.
 
-Later lessons are about rule 1. Here you only need to allow precisely.
+Trace how that works on your bucket once you allow `s3:GetObject` on
+`reports/*`:
 
-### The task
+```text
+peer GET reports/q3.csv     -> matches Allow  -> ALLOWED
+peer GET payroll/2026-11.csv -> no match      -> DENIED (default)
+peer PUT reports/q5.csv     -> action mismatch -> DENIED (default)
+```
 
-The lab created a second user for this run, the **peer**. Its access keys are
-in `PEER_ACCESS_KEY_ID` and `PEER_SECRET_ACCESS_KEY`, and its ARN is in
-`PEER_ARN`. Write a bucket policy that lets the peer read objects under
-`reports/`: no other prefix, no writes, no deletes. The checker then tries
-reads, writes and deletes as the peer, and as you.
+## The task
 
-Try it yourself before the checker does: make a second client with the peer's
-keys and attempt a read of `reports/q3.csv` and of `payroll/2026-11.csv`.
+The lab created a second user for this run, the **peer**, with keys in
+`PEER_ACCESS_KEY_ID` and `PEER_SECRET_ACCESS_KEY` and its ARN in `PEER_ARN`.
+Attach a bucket policy that lets the peer read objects under `reports/`—no
+other prefix, no writes, and no deletes.
+
+Before letting the checker run, try it yourself in your script: build a second
+client with the peer's credentials and attempt to read both `reports/q3.csv`
+and `payroll/2026-11.csv`.

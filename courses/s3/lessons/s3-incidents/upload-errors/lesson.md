@@ -30,7 +30,7 @@ quiz:
     kind: time
     prompt: When did the upload errors start? (to the minute)
     tolerance_s: 120
-    hint: Look at the `uploads` service's failed operations or its 503s.
+    hint: Look at `docshare_operations_total` for failed uploads or non-2xx responses from `uploads`.
   - id: cause
     prompt: Why do the uploads fail?
     options:
@@ -86,27 +86,27 @@ sources:
 It started after the client library upgrade, but only under load. The network
 team says the links are fine."*
 
-The uploads team suspects a bug in the new library and wants to roll back. A
-rollback might help, but nobody would know why. Find out what the store answers
-and what the client does with it.
+The uploads team suspects a bug in the new library and wants to roll back
+immediately. Rolling back might quiet the alerts, but nobody would know what
+broke. Find out what the store is returning and how the client handles it.
 
 ## How to investigate
 
-- **What do the failed uploads get back?** The *docshare on S3* dashboard
-  shows responses per service and status code. In **Explore**,
-  `s3tap_requests_total` has `service`, `op` and `code` labels.
-- **What does the application see?** `docshare_operations_total` counts
+- **What do the failing requests get back?** The *docshare on S3* dashboard
+  breaks responses down by service and status code. In **Explore**,
+  `s3tap_requests_total` has `service`, `op`, and `code` labels.
+- **What does the application report?** `docshare_operations_total` counts
   uploads per service and `result` (`ok` or `error`).
-- **Does the client try again?** Compare how many `PutObject` requests
-  `uploads` sends with how many uploads it completes.
+- **Compare store traffic with app outcomes.** Look at how `PutObject` counts
+  line up with successful and failed uploads.
 
 ## Your job
 
-1. Press **Start incident**. docshare runs normally for a few minutes, then
-   load goes up. The incident runs for 15 minutes.
-2. Find **when** the errors started, **why** uploads fail and **what** the
+1. Press **Start incident**. docshare runs normally for a few minutes before
+   load rises and the fault triggers. The incident runs for 15 minutes.
+2. Find **when** the errors started, **why** uploads fail, and **what** the
    client should do.
 3. Prove it with a MetricsQL query in **Explore**.
 
 > [!TIP]
-> Some errors are an instruction, not a failure.
+> Check both what the store answers and how the client reacts to it.

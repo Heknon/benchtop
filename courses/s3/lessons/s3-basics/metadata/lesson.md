@@ -69,81 +69,98 @@ hints:
 - "`head_object` returns the current `Metadata` dict; send it back in the copy."
 ---
 
-Upload an HTML page with `put_object` and open its URL in a browser: the
-browser downloads a file instead of showing the page. Nothing is wrong with
-the bytes. The store answers every GET with the **Content-Type** it recorded
-at upload, and you did not send one, so it recorded a generic type. boto3 does
-not guess types from file names (the `aws s3 cp` command does). On this store,
-a `put_object` without a type is served as `binary/octet-stream`.
+Upload an HTML page with `put_object` and open its URL in a browser: instead
+of rendering the page, the browser pops up a file download dialog. Nothing is
+wrong with the bytes. When a client fetches an object, the store returns the
+`Content-Type` recorded at upload time—and unlike the `aws s3 cp` CLI, `boto3`
+never guesses types from file extensions. If you omit `ContentType`, this store
+records `binary/octet-stream` (and many tools default to
+`application/octet-stream`), telling the browser to treat the page as raw
+binary data.
 
-### What an object carries besides its bytes
+## What an object carries besides its bytes
+
+Every object stores a small set of HTTP headers alongside its bytes:
 
 | Header | Set by | Used for |
 |---|---|---|
-| `Content-Type` | you, at upload | how browsers and clients treat the body |
-| `Cache-Control`, `Content-Disposition`, `Content-Encoding` | you, at upload | caching, "save as" names, compression |
-| `x-amz-meta-<name>` | you, at upload | your own key-value pairs: owner, source, checksum |
-| `ETag`, `Last-Modified`, `Content-Length` | the store | identity of the content, time, size |
+| `Content-Type` | you, at upload | how browsers and clients interpret the body |
+| `Cache-Control`, `Content-Disposition`, `Content-Encoding` | you, at upload | caching rules, download filenames, compression |
+| `x-amz-meta-<name>` | you, at upload | custom key-value pairs (owner, source, build id) |
+| `ETag`, `Last-Modified`, `Content-Length` | the store | content identity, timestamp, byte size |
 
-**User metadata** is a small set of string pairs stored with the object and
-returned on every GET and HEAD. boto3 takes a dict and sends each pair as an
-`x-amz-meta-<name>` header. Names come back lowercase (`Owner` reads back as
-`owner` on this store), values must be plain text, and the whole set is
-limited to 2 KB on AWS. Use it for facts about the object; it is not
-searchable, so it cannot replace an index.
+**User metadata** is a dictionary of short string pairs saved with the object
+and returned on every `GET` and `HEAD`. `boto3` sends each entry as an
+`x-amz-meta-<name>` HTTP header. Keep three constraints in mind:
 
-```python
-s3.put_object(Bucket=bucket, Key="exports/users.json", Body=data,
-              ContentType="application/json",
-              Metadata={"owner": "accounts", "schema": "v3"})
-```
-
-### Metadata can't be edited
-
-Headers and metadata are written with the object and fixed afterwards, like
-the bytes. To change them you write the object again. You don't have to
-upload it again: **CopyObject** copies an object inside the store, and the
-source and destination may be the same key. The store refuses a copy onto
-itself that changes nothing, so you also say that the request brings new
-headers:
+- Header names are case-insensitive and come back lowercase (`Owner` reads back
+  as `owner`).
+- Values must be plain ASCII text, and AWS caps total user metadata at 2 KB.
+- User metadata is **not searchable**—you can read it once you know the key,
+  but you cannot query a bucket by metadata.
 
 ```python
-s3.copy_object(Bucket=bucket, Key=key,
-               CopySource={"Bucket": bucket, "Key": key},
-               MetadataDirective="REPLACE",
-               ContentType="application/json",
-               Metadata={...})
+s3.put_object(
+    Bucket=bucket,
+    Key="exports/users.json",
+    Body=data,
+    ContentType="application/json",
+    Metadata={"owner": "accounts", "schema": "v3"},
+)
 ```
 
-`MetadataDirective` is `COPY` (the default: keep the source's headers) or
-`REPLACE` (use only the headers in this request). Measured on this store:
+## Updating metadata without re-uploading
 
-- a copy onto itself with a new `ContentType` and no directive answered
-  `400 InvalidRequest`, "trying to copy an object to itself without changing
-  the object's metadata";
-- with `REPLACE` and only a `ContentType`, the copy succeeded, and the
-  object's user metadata was gone: `{}`;
-- the ETag did not change, because the bytes did not change.
+Objects are immutable: you cannot edit an object's headers in place. Instead,
+you use **`CopyObject`** to copy the object onto itself inside the store,
+passing the new headers with `MetadataDirective="REPLACE"`.
 
-In a versioned bucket the copy is a new version, like any other write.
+There is one important catch: `REPLACE` discards **all** existing user metadata
+and replaces it with whatever your request sends. If you only want to fix
+`ContentType` while keeping existing custom metadata, you must read the current
+metadata first with `head_object` and pass it back in the copy:
 
-### The task
+```python
+head = s3.head_object(Bucket=bucket, Key=key)
+s3.copy_object(
+    Bucket=bucket,
+    Key=key,
+    CopySource={"Bucket": bucket, "Key": key},
+    MetadataDirective="REPLACE",
+    ContentType="text/html",
+    Metadata=head["Metadata"],
+)
+```
 
-1. Upload `reports/2026-11.csv` (the starter has the body) as `text/csv`, with
-   user metadata `owner=billing` and `source=nightly-export`.
-2. The three pages under `site/` were stored as `application/octet-stream`.
-   Make the store serve them as `text/html`, without uploading their bytes
-   again, and keep the `build` and `team` metadata they already have.
+Why both steps?
 
-The checker reads every object's headers back from the store and its body.
+- Without `MetadataDirective="REPLACE"`, the default is `COPY`, and the store
+  refuses a copy onto itself that changes nothing (`400 InvalidRequest`).
+- With `REPLACE` and no `Metadata=...`, the copy succeeds—and silently wipes
+  out all existing `x-amz-meta-*` keys.
+- Because the bytes do not change, the object's `ETag` stays the same (though
+  in a versioned bucket, the copy still creates a new version).
 
-### Common traps
+## The task
 
-- **`REPLACE` with only the header you wanted to change.** Every other user
-  metadata key is dropped. Read the current metadata with `head_object` first
-  and send it back.
-- **`COPY` (or no directive) with a new `ContentType`.** The store refuses a
-  copy onto itself that keeps everything.
-- **Downloading and uploading again.** It works, at the cost of moving every
-  byte twice; for a 5 GB video that is the difference between milliseconds and
-  minutes.
+1. Upload `reports/2026-11.csv` (the starter already has its body) with
+   `ContentType` set to `text/csv` and user metadata `owner=billing` and
+   `source=nightly-export`.
+2. The three HTML pages under `site/` were uploaded as
+   `application/octet-stream`. Fix them so the store serves them as `text/html`
+   using server-side copies, while preserving their existing `build` and `team`
+   metadata.
+
+The checker reads each object's headers and body back from the store and
+verifies that the `site/` pages were updated with `CopyObject`.
+
+## Common traps
+
+- **Calling `REPLACE` with only the new `ContentType`.** Every existing user
+  metadata key is silently wiped unless you read it with `head_object` and
+  include `Metadata=...` in the copy.
+- **Omitting `MetadataDirective="REPLACE"`.** Copying an object onto itself
+  with the default `COPY` directive fails with `400 InvalidRequest`.
+- **Downloading and re-uploading the bytes.** That works for tiny files, but
+  for a 5 GB asset it turns a millisecond server-side copy into minutes of
+  network transfer.

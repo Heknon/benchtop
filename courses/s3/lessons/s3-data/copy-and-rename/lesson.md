@@ -90,53 +90,68 @@ hints:
 - "`delete_objects(Bucket=..., Delete={'Objects': [{'Key': k}, ...]})` takes up to 1,000 keys and reports per-key `Errors`."
 ---
 
-The newsletter team wants `drafts/2026-q4/` to become `published/2026-q4/`.
-On a file system that is one `rename` call. In an object store there is no
-rename: there are no directories to rename, and a key is part of an object's
-identity, fixed when it was written. "Moving" a prefix means, for every
-object under it, writing a new object under the new key and deleting the old
-one.
+The newsletter team wants to move `drafts/2026-q4/` to `published/2026-q4/`.
+On a local filesystem that is a single atomic `rename` call. In S3 there is no
+rename operation: there are no directories to rename, and an object's key is
+immutable. "Moving" a prefix means copying every object to its new key and
+deleting the old keys afterwards.
 
-The question is how the new object is written. The obvious way downloads
-each object and uploads it again: every byte crosses the network twice, and
-the new object gets whatever headers the upload sets, which by default is
-`binary/octet-stream` and no user metadata. **CopyObject** asks the store to
-do it internally: one request per object, no body in either direction, and the
-source's Content-Type and metadata carried over.
+## Server-side copies with `CopyObject`
+
+Downloading each object and uploading it again wastes double the network
+bandwidth and drops the original `Content-Type` and user metadata unless you
+manually re-send them. **`CopyObject`** tells the store to copy the object
+internally—no bytes cross your client, and headers and metadata are preserved
+automatically:
 
 ```python
-s3.copy_object(Bucket=bucket, Key="published/2026-q4/post-000.md",
-               CopySource={"Bucket": bucket, "Key": "drafts/2026-q4/post-000.md"})
+s3.copy_object(
+    Bucket=bucket,
+    Key=dst_key,
+    CopySource={"Bucket": bucket, "Key": src_key},
+)
 ```
+
+Pass `CopySource` as a dictionary `{"Bucket": ..., "Key": ...}` rather than a
+`"bucket/key"` string: `boto3` URL-encodes the dict form safely, avoiding bugs
+with spaces or special characters in keys. And when rewriting keys, prefer
+`new_prefix + key.removeprefix(old_prefix)` over `.replace()`, which can
+accidentally alter substrings later in the key.
 
 | Option | Effect |
 |---|---|
-| `MetadataDirective='COPY'` (default) | Content-Type and user metadata copied from the source |
-| `MetadataDirective='REPLACE'` | headers taken from this request instead; the way to fix metadata in place |
-| `CopySourceIfMatch=etag` | copy only if the source is still that version |
+| `MetadataDirective="COPY"` (default) | copies `Content-Type` and user metadata from the source |
+| `MetadataDirective="REPLACE"` | replaces headers with those passed in this request |
+| `CopySourceIfMatch=etag` | copies only if the source still has this ETag |
 
-CopyObject handles objects up to 5 GB on AWS. Larger objects are copied as a
-multipart upload whose parts are **UploadPartCopy** requests, each naming a
-byte range of the source; boto3's `s3.copy(...)` does that for you above its
-multipart threshold.
+A single `CopyObject` supports objects up to 5 GB on AWS. Larger objects must
+be copied as a multipart upload using **`UploadPartCopy`** for each byte range;
+`boto3`'s `s3.copy(...)` handles that automatically above its multipart
+threshold.
 
-### A rename is not atomic
+## A move is not atomic
 
-Between the first copy and the last delete, readers see some objects in both
-places, then some in neither list they expect. A crash halfway leaves both
-prefixes partly filled. Copy everything first, delete only after every copy
-succeeded, and make the job safe to run again. For data that is renamed often,
-keep a stable key and put the human-friendly name in your database or in a
-manifest object.
+Between the first copy and the last delete, readers can see objects in both
+locations—and a crash halfway leaves both prefixes partially populated. Follow
+two rules to keep moves safe:
 
-Deleting is batched like listing: **DeleteObjects** takes up to 1,000 keys
-in one request and answers with per-key `Errors`, which you must read: the
-request itself succeeds even when some deletes failed.
+1. **Copy everything first, then delete.** Only delete originals once you know
+   their copies succeeded, and design the script to be safe to re-run.
+2. **Batch deletes with `DeleteObjects`.** Delete up to 1,000 keys per request
+   and inspect `r.get("Errors", [])`, since `DeleteObjects` returns HTTP 200
+   even when individual keys fail.
 
-### The task
+If your application frequently renames folders or objects, store objects under
+stable IDs (like UUIDs) and keep the mutable path or display name in a database
+or manifest instead.
 
-Move every object under `drafts/2026-q4/` (120 posts) to `published/2026-q4/`,
-same names after the prefix, with server-side copies, then remove the
-originals with batched deletes. Leave everything else under `drafts/` alone.
-The checks read the bucket afterwards and count the operations in your
-request list.
+## The task
+
+Move all 120 posts under `drafts/2026-q4/` to `published/2026-q4/` (keeping
+their filenames) using server-side `CopyObject` calls, then remove the
+originals in a single batched `DeleteObjects` request. Leave
+`drafts/2027-q1/` and `drafts/2026-q4-old.txt` untouched.
+
+The checks inspect the final bucket contents and verify that your program used
+`CopyObject` and `DeleteObjects` with zero `GetObject`, `PutObject`, or single
+`DeleteObject` calls.

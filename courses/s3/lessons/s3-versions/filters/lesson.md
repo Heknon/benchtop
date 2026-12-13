@@ -66,59 +66,69 @@ hints:
 - "Two independent clean-ups are two rules, each with its own `ID`, in the same `Rules` list."
 ---
 
-A prefix is a blunt filter. `uploads/` holds documents still being edited,
-which can go after a day, and finished ones, which must stay; their keys look
-the same. `logs/` holds real logs and thousands of near-empty heartbeat files
-written by a health check. Expire either prefix and you lose data you wanted.
+A prefix alone is often too blunt. `uploads/` holds both unfinished drafts (safe
+to expire after a day) and published documents (must be kept)—with identical key
+patterns. `logs/` holds real application logs mixed with thousands of tiny
+64-byte health-check heartbeats. Expiring either prefix outright deletes data
+you wanted to keep.
 
-A lifecycle **filter** can also look at an object's **tags** (key-value
-pairs stored with the object, set on PUT or with `PutObjectTagging`) and its
-**size**:
+## Combining prefix, tags, and size
 
-| Filter element | Matches objects |
+A lifecycle **filter** can match on **object tags** (mutable key-value pairs set
+at upload or via `PutObjectTagging`) and **object size** in bytes, not just
+prefix:
+
+| Filter element | Matches objects that… |
 |---|---|
-| `Prefix` | whose key starts with the string |
-| `Tag` | carrying this tag key with exactly this value |
-| `ObjectSizeGreaterThan` | larger than N bytes |
-| `ObjectSizeLessThan` | smaller than N bytes |
-| `And` | matching every condition inside it (prefix, a list of `Tags`, size bounds) |
+| `Prefix` | have a key starting with this exact string |
+| `Tag` | carry this single tag `{"Key": ..., "Value": ...}` |
+| `ObjectSizeGreaterThan` | are **strictly larger** than `N` bytes (`size > N`) |
+| `ObjectSizeLessThan` | are **strictly smaller** than `N` bytes (`size < N`) |
+| `And` | satisfy **every** condition inside it (`Prefix`, a list of `Tags`, and/or size bounds) |
 
 ```json
-{"ID": "expire-scratch-uploads",
- "Status": "Enabled",
- "Filter": {"And": {"Prefix": "uploads/",
-                    "Tags": [{"Key": "stage", "Value": "scratch"}]}},
- "Expiration": {"Days": 1}}
+{
+  "ID": "expire-wip-drafts",
+  "Status": "Enabled",
+  "Filter": {
+    "And": {
+      "Prefix": "drafts/",
+      "Tags": [{"Key": "status", "Value": "wip"}]
+    }
+  },
+  "Expiration": {"Days": 7}
+}
 ```
 
-A filter takes a single condition directly, or several under `And`, where all
-of them must match. There is no `Or`: two independent conditions are two rules.
-Rules in one configuration each need a unique `ID`; this lab refuses duplicates
-with `InvalidArgument`.
+A `Filter` holds either a single condition directly (`{"Prefix": ...}`) or
+multiple conditions wrapped in `{"And": {...}}`, where all of them must match.
+Notice the singular vs. plural naming: a standalone filter uses `Tag` (a dict),
+while inside `And` it uses `Tags` (a list of dicts). There is no `Or`
+operator—two independent cleanup policies belong in two separate rules, each
+with its own unique `ID` (duplicate IDs fail with `InvalidArgument`).
 
-Tags make the application, not the key layout, decide what is temporary: the
-editor tags a document `stage=scratch` when it creates it, and retags it
-`stage=final` when the user publishes. Lifecycle reads the tags at the time it
-runs.
+Tags decouple retention from key naming: an app can tag an object
+`stage=scratch` on creation and retag it `stage=final` when published without
+ever moving the key. Lifecycle evaluates tags at the time it runs.
 
-### Common traps
+## Common traps
 
-- **A tag filter without a prefix** applies to the whole bucket. Any object
-  anywhere tagged `stage=scratch` expires, including ones another team tagged
-  for its own reasons.
-- **Swapping the size bounds.** `ObjectSizeGreaterThan: 1024` expires the real
-  logs and keeps the heartbeats.
-- **Two rules for one job.** A rule for the prefix and another for the tag are
-  not a combination; each acts on its own, and the prefix rule expires the
-  finished documents.
+- **A tag filter without a prefix.** A standalone tag filter scans the *entire*
+  bucket, expiring objects under other prefixes (like `reports/draft.csv`) that
+  happen to share the same tag.
+- **Swapping `ObjectSizeLessThan` and `ObjectSizeGreaterThan`.** Reversing them
+  expires the real logs and keeps the tiny heartbeats.
+- **Splitting an `And` condition into two rules.** Two separate rules act as an
+  *OR*—a prefix-only rule expires finished documents too. Combine conditions
+  inside `Filter.And`.
 
-### The task
+## The task
 
-The starter prints every object with its size and tags. Add two rules to the
-`data` bucket, each expiring objects one day after they were written:
+The starter prints every object in `data` with its size and tags. Add **two**
+lifecycle rules, each expiring matching objects after 1 day:
 
-- under `uploads/`, objects tagged `stage=scratch`;
-- under `logs/`, objects smaller than 1 KiB (1,024 bytes).
+1. Objects under `uploads/` tagged `stage=scratch`.
+2. Objects under `logs/` smaller than 1 KiB (1,024 bytes).
 
-Everything else stays. The checker waits up to three lab days (thirty seconds,
-plus time for the worker) and then looks at what is left.
+Everything else must stay intact. The checker waits up to three lab days
+(~30 seconds plus worker time) and inspects what remains.

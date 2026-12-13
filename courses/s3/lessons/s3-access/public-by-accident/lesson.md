@@ -103,41 +103,41 @@ and an uploader that sends `public-read` keeps making new public objects. New
 designs should not use ACLs at all: AWS disables them by default on new
 buckets. Ceph RGW and StorageGRID still honour them.
 
-### Public access block
+## Public access block
 
-A **public access block** is a bucket setting with four switches that override
+A **public access block** adds four bucket-level safety switches on top of
 policies and ACLs:
 
 | Setting | Intended effect (AWS) |
 |---|---|
-| `BlockPublicAcls` | refuse requests that set a public ACL |
-| `IgnorePublicAcls` | treat existing public ACLs as if they were private |
-| `BlockPublicPolicy` | refuse a bucket policy that grants public access |
-| `RestrictPublicBuckets` | ignore public statements in the existing policy |
+| `BlockPublicAcls` | refuse requests that attach a public ACL |
+| `IgnorePublicAcls` | ignore existing public ACLs as if they were private |
+| `BlockPublicPolicy` | refuse saving a bucket policy that grants public access |
+| `RestrictPublicBuckets` | ignore public statements in an existing bucket policy |
 
-On this store, measured in the lab: `BlockPublicAcls` refused every upload,
-even a plain `PutObject` by the owner without any ACL; `IgnorePublicAcls` hid
-the `public-read` grants; `BlockPublicPolicy` refused a public policy; and
-`RestrictPublicBuckets` did not stop anonymous reads through a public policy
-that was already in place. So a block is a second line here, not the fix: the
-public statement and the public ACLs have to go.
+Test these switches against your store rather than assuming AWS parity. On this
+Ceph RGW gateway, `BlockPublicAcls` refuses *every* `PutObject`—even plain
+owner uploads with no ACL—and `RestrictPublicBuckets` does not stop anonymous
+reads through an already-attached public policy. Treat public access blocks as
+defence-in-depth, and remove the public policy statement and public ACLs
+directly.
 
 ## Common traps
 
-- **Fixing only the policy.** Objects uploaded with `public-read` stay
-  readable.
-- **Fixing only the existing objects.** The nightly job makes a new public
-  object every night.
-- **Turning on every block switch.** On this store `BlockPublicAcls` also
-  stops your own application from uploading.
+- **Fixing only the bucket policy.** Objects uploaded with `ACL="public-read"`
+  remain publicly readable even after the policy statement is removed.
+- **Fixing only existing objects.** If the nightly upload script still passes
+  `ACL="public-read"`, every new export goes public again.
+- **Enabling all four public access block switches blindly.** On this store,
+  `BlockPublicAcls` breaks normal owner uploads too.
 
-### The task
+## The task
 
-The starter first replays last month's nightly export, as it happened (leave
-that part alone), then runs tonight's job. Close the bucket to anonymous
-readers: every existing object, and every object the job uploads from now on.
-The partner (the peer) must keep reading `reports/`, and the owner must still
-be able to upload.
+The starter replays last month's nightly export as it originally ran (leave
+that setup intact), then runs tonight's upload job. Close the bucket to
+anonymous readers for both existing objects and tonight's new export, while
+keeping `reports/` readable by the partner (`peer`) and ensuring the owner can
+still upload normally.
 
-After your program ends, the checker reads objects anonymously and as the
-peer, and uploads as the owner.
+The checker tests anonymous reads across the bucket, partner reads on
+`reports/`, and a fresh upload as the owner.

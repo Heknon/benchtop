@@ -42,15 +42,16 @@ checks:
   type: exit
   title: The program finished without an error
 hints:
-- "`s3.generate_presigned_url('get_object', Params={'Bucket': bucket, 'Key': key}, ExpiresIn=20)`."
-- "Signing happens on your machine: no request is made, so a typo in the key still gives you a URL. Fetch it once to be sure."
+- "`s3.generate_presigned_url('get_object', Params={'Bucket': bucket, 'Key': key}, ExpiresIn=60)` signs a GET URL valid for 60 seconds."
+- "Signing happens locally without contacting the store, so a typo in the key still produces a URL. Fetch it once to verify."
 ---
 
-You want a customer to download their invoice. You will not give them your
-access keys, and you do not want to stream the file through your own server.
-A **presigned URL** solves both: your program signs one specific request (this
-method, this bucket, this key, until this time) with your secret key, and
-anyone holding the URL can make exactly that request.
+You want a customer to download their invoice. You will not hand them your
+access keys, and you do not want to proxy gigabytes of downloads through your
+application server. A **presigned URL** solves both: your server signs one
+specific HTTP request (this method, this bucket, this key, valid until this
+timestamp) with your secret key, and anyone holding the URL can run that exact
+request directly against the store.
 
 ```text
 http://store/bucket/invoices/INV-1042.pdf
@@ -62,33 +63,30 @@ http://store/bucket/invoices/INV-1042.pdf
   &X-Amz-Signature=7c0e...
 ```
 
-Everything that matters is in the signature: change the key, the method or
-the expiry in the URL and the store answers `403 SignatureDoesNotMatch`. The
-store checks the signature with the same secret key, and refuses the URL after
-`X-Amz-Date` plus `X-Amz-Expires`.
+Every constraint is baked into the signature. If someone edits the key, changes
+`GET` to `PUT`, or extends `X-Amz-Expires`, the signature no longer matches and
+the store rejects the request with `403 SignatureDoesNotMatch`. Once
+`X-Amz-Date + X-Amz-Expires` passes, the store rejects the URL as expired.
 
-Three facts that surprise people:
+## Three things that surprise people
 
-- **Generating the URL makes no request.** boto3 signs locally. A URL for a key
-  that doesn't exist is perfectly valid until someone uses it and gets `404`.
-- **The URL acts with your permissions, at the time it is used.** If the
-  signing user loses access, or its key is deleted, the URL stops working
-  before it expires.
-- **The host is signed too.** A URL signed for one endpoint does not work
-  through another name for the same store.
+- **Generating a URL makes zero network calls.** `boto3` signs locally, so a
+  typo in the key still produces a valid-looking URL—until a user clicks it and
+  gets `404`.
+- **Permissions are checked when the URL is used, not when it is signed.** If
+  the signing key is deactivated or loses permission, every URL it signed stops
+  working immediately.
+- **The hostname is part of the signature.** A URL signed for an internal
+  endpoint will not work if rewritten to a public proxy hostname.
 
-Which signature version signs the URL depends on the SDK, the region and its
-configuration: boto3 may produce an older **Signature Version 2** URL
-(`AWSAccessKeyId=...&Signature=...&Expires=...`) unless told otherwise. The lab's
-config file sets `signature_version = s3v4`; in your own code, say so explicitly
-with `Config(signature_version="s3v4")`. Stores are retiring SigV2.
+Always sign with Signature Version 4 (`Config(signature_version="s3v4")`),
+since older SigV2 URLs are deprecated across stores. Also note that maximum
+lifetimes vary by store: AWS caps SigV4 presigned URLs at 7 days, whereas Ceph
+RGW accepts longer expirations.
 
-AWS caps presigned URLs at seven days. Ceph RGW accepted an eight-day URL in
-the lab's evidence run, so a store's limit is something to check, not assume.
+## The task
 
-### The task
-
-Print a presigned GET URL for `invoices/INV-1042.pdf` that expires after **20
-seconds**, on a line of its own. The checker downloads with it, tries it on
-another invoice, tries to upload with it, and tries it again after it has
-expired.
+Print a presigned `GET` URL for `invoices/INV-1042.pdf` that expires after
+**20 seconds**, on its own line. The checker downloads the invoice with your
+URL, tries swapping the key to `INV-1043.pdf`, tries a `PUT`, and retries the
+URL after it expires.

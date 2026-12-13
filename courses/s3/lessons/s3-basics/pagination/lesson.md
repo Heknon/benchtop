@@ -46,87 +46,96 @@ checks:
   status: 200
   count: {min: 3}
   label: ListObjectsV2
-  pass: The tap saw one ListObjectsV2 request per page of 1,000 keys.
+  pass: The request list recorded one ListObjectsV2 request per page of 1,000 keys.
   hint: Each response carries a `NextContinuationToken` while there is more to read.
 - id: exit
   type: exit
   title: The program finished without an error
 hints:
-- "A response with `IsTruncated: true` is one page of several."
-- "Send the response's `NextContinuationToken` back as `ContinuationToken` to get the next page."
-- "`s3.get_paginator('list_objects_v2').paginate(Bucket=..., Prefix=...)` yields one response per page."
+- "A response with `IsTruncated: true` means there are more pages after this one."
+- "Pass the previous response's `NextContinuationToken` back as `ContinuationToken` to fetch the next page."
+- "`s3.get_paginator('list_objects_v2').paginate(Bucket=..., Prefix=...)` handles the token loop for you and yields one response per page."
 ---
 
-A nightly job totals the size of yesterday's request logs. It ran fine for a
-year. Then traffic grew, and the number it reports stopped growing: it now
-says 1,000 objects every single night. No error, no warning. The job reads
-the first response of the listing, and a listing never returns more than
-1,000 keys in one response.
+A nightly job totals the size of yesterday's request logs. It runs cleanly for
+a year. Then traffic grows, and the reported count suddenly flattens out at
+exactly 1,000 objects every single night—with no errors and no warnings.
 
-### A listing is paged
+The bug is silent because `ListObjectsV2` never returns more than 1,000 keys in
+a single response. Code that reads only the first response keeps working, it
+just silently ignores everything past key 1,000.
 
-`ListObjectsV2` returns at most **1,000** keys per request. The `MaxKeys`
-parameter can lower that, never raise it: in the lab's evidence run,
-`MaxKeys=5000` still returned 1,000. Every response tells you whether there
-is more:
+## How pagination works
+
+`ListObjectsV2` caps every response at **1,000** entries. Passing a larger
+`MaxKeys` (like `MaxKeys=5000`) is clamped back to 1,000; `MaxKeys` can only
+shrink a page, never grow it. Instead, each response tells you whether more
+pages remain:
 
 | Field | Meaning |
 |---|---|
-| `Contents` | up to 1,000 objects: `Key`, `Size`, `ETag`, `LastModified`, `StorageClass` |
-| `KeyCount` | entries in *this* response (keys plus common prefixes) |
-| `IsTruncated` | `true` when more entries follow |
-| `NextContinuationToken` | send it back as `ContinuationToken` for the next page |
+| `Contents` | up to 1,000 objects, each with `Key`, `Size`, `ETag`, `LastModified`, and `StorageClass` |
+| `KeyCount` | number of entries in *this* page (objects plus common prefixes) |
+| `IsTruncated` | `True` when more entries follow |
+| `NextContinuationToken` | opaque cursor to pass back as `ContinuationToken` on the next request |
 
-Pages are sorted by key in UTF-8 byte order, and each page continues where
-the last one stopped. Reading them all is a loop that ends when `IsTruncated`
-is false:
+Keys are returned in UTF-8 byte order, and each page picks up right where the
+previous page stopped. Reading an entire prefix means looping until
+`IsTruncated` is `False`:
 
 ```python
 kw = {"Bucket": bucket, "Prefix": prefix}
 while True:
     r = s3.list_objects_v2(**kw)
     for obj in r.get("Contents", []):
-        ...
+        total += obj["Size"]
     if not r["IsTruncated"]:
         break
     kw["ContinuationToken"] = r["NextContinuationToken"]
 ```
 
-boto3 has this loop built in as a **paginator**, which yields one response
+In practice, you rarely need to write that loop by hand. `boto3` provides a
+**paginator** that manages the continuation token and yields one response dict
 per page:
 
 ```python
-for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
-    ...
+paginator = s3.get_paginator("list_objects_v2")
+for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+    for obj in page.get("Contents", []):
+        total += obj["Size"]
 ```
 
-Note `r.get("Contents", [])`: a page with no objects has no `Contents` key at
-all, so `r["Contents"]` raises `KeyError` on an empty prefix.
+Always use `page.get("Contents", [])` rather than `page["Contents"]`: when a
+prefix matches zero objects, S3 omits the `Contents` key completely, so direct
+indexing raises `KeyError`.
 
-### What a full listing costs
+## What a full listing costs
 
-Each page is a request, and requests are what object stores bill and
-rate-limit. The lab's evidence run listed 3,001 keys in 4 pages in 0.31 s, and
-a prefix of 100 keys in 0.05 s. A bucket of 10 million objects is 10,000
-requests, one after another, because each page needs the previous page's
-token. Listing is fine for a nightly job over one prefix; it is the wrong tool
-for "find this object" on every request (the design pack comes back to this).
+Every page is a separate HTTP request, and object stores bill and rate-limit by
+request count. Listing 3,000 keys takes 3–4 sequential requests (a few hundred
+milliseconds on this lab), because each request needs the previous page's
+continuation token before it can start.
 
-### The task
+For a nightly batch job over one day's prefix, that is fine. For a bucket with
+10 million objects, a full listing means 10,000 serial requests—far too slow
+and expensive to run on an interactive request path.
 
-The bucket holds 2,500 request logs under `logs/2026-12-01/` and 150 under
-`logs/2026-12-02/`. The starter totals `logs/2026-12-01/` from the first
-response only. Make it read every page, and print the count and total in the
-same `objects=... total_bytes=...` form.
+## The task
 
-The checker compares your numbers with the sizes stored, and counts your
-listing requests in the tap.
+The bucket contains 2,500 request logs under `logs/2026-12-01/` and 150 under
+`logs/2026-12-02/`. The starter only reads the first page of
+`logs/2026-12-01/`. Update it to read every page under that prefix and print
+the total in the same `objects=... total_bytes=...` format.
 
-### Common traps
+The checker compares your totals against what the store holds and verifies in
+the request list that your program fetched multiple pages.
 
-- **One request, no loop.** The result is plausible and wrong, and nothing
-  fails.
-- **Looping on `KeyCount == 1000`.** A page can hold fewer entries than the
-  maximum and still be followed by another; `IsTruncated` is what says so.
-- **Dropping the prefix while fixing the loop.** The total then includes
-  `logs/2026-12-02/`.
+## Common traps
+
+- **Reading only one response.** Once a prefix crosses 1,000 objects, the
+  result stays plausible but quietly stops growing.
+- **Stopping when `KeyCount < 1000`.** A store is allowed to return fewer than
+  1,000 entries on an intermediate page and still set `IsTruncated: True`.
+  Always check `IsTruncated` (or use a paginator).
+- **Forgetting the prefix when rewriting the loop.** Dropping `Prefix` pulls in
+  `logs/2026-12-02/` and throws off both the count and the byte total.

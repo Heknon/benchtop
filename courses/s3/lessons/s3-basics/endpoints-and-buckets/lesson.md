@@ -35,7 +35,7 @@ checks:
   count: {min: 2}
   label: successful CreateBucket
   pass: Two CreateBucket requests reached the store path-style and were accepted.
-  hint: Each bucket is one CreateBucket request, and the recorder reads the bucket from the URL path.
+  hint: Each bucket is one CreateBucket request sent with path-style addressing.
 - id: refused
   type: requests
   title: The invalid name was sent to the store, and the store refused it
@@ -50,107 +50,120 @@ checks:
   title: Your program printed the error code the store answered
   contains: InvalidBucketName
   fail: The output does not name the error code the store answered for `Q3_Exports`.
-  hint: "A refused request raises `botocore.exceptions.ClientError`; the code is in `e.response['Error']['Code']`."
+  hint: "A refused request raises `botocore.exceptions.ClientError`; inspect `e.response['Error']['Code']`."
 - id: exit
   type: exit
   title: The program finished without an error
 hints:
-- "`boto3.client('s3', endpoint_url=..., region_name=..., config=Config(...))`: every argument you pass wins over the environment and config files."
-- "`Config(s3={'addressing_style': 'path'})` keeps the bucket in the path: `http://host:port/<bucket>/<key>`."
-- "Bucket names may hold lowercase letters, digits, hyphens and dots, 3 to 63 characters, starting and ending with a letter or digit."
+- "`boto3.client('s3', endpoint_url=..., region_name=..., config=Config(...))` overrides the environment and config files."
+- "`Config(signature_version='s3v4', s3={'addressing_style': 'path'})` keeps the bucket in the URL path: `http://host:port/<bucket>/<key>`."
+- "Catch `ClientError` around the invalid `create_bucket` call and print `e.response['Error']['Code']`."
 ---
 
-`boto3.client("s3")` with no arguments worked in the first lesson because the
-lab set everything in the environment. Your service will not always run in
-such a friendly place: a container with another team's `AWS_*` variables, a
-laptop whose `~/.aws/config` points at AWS, a job that talks to two stores. A
-client that picks up whatever it finds talks to the wrong store, or signs for
-the wrong region, and you find out from an `InvalidAccessKeyId` in production.
-Spell out what matters.
+`boto3.client("s3")` with no arguments worked in the previous lesson only
+because the lab set every environment variable cleanly. Production is rarely
+that tidy: a container might inherit another team's `AWS_*` variables, a laptop
+might have `~/.aws/config` pointing at AWS, or one service might talk to two
+different stores. If your client silently picks up the wrong defaults, it sends
+requests to the wrong host or signs them for the wrong region—and you only find
+out from an `InvalidAccessKeyId` error in production.
 
-### Three settings decide where a request goes
+## Three settings decide where a request goes
+
+When connecting to a specific store, spell out the three routing settings
+explicitly:
 
 ```python
+from botocore.config import Config
+import boto3
+
 s3 = boto3.client(
     "s3",
     endpoint_url="http://store.internal:7480",   # which store
     region_name="us-east-1",                     # which region to sign for
-    config=Config(signature_version="s3v4",
-                  s3={"addressing_style": "path"}),
+    config=Config(
+        signature_version="s3v4",
+        s3={"addressing_style": "path"},
+    ),
 )
 ```
 
-- **Endpoint**: the URL of the store. Without one, boto3 talks to AWS
-  (`s3.<region>.amazonaws.com`). Ceph RGW, StorageGRID and MinIO always need it.
-- **Region**: part of every Signature Version 4 signature, so a wrong region
-  makes the store refuse the signature. On AWS it is also where buckets live.
-  On this RGW, the region boto3 signs for can be `us-east-1`, but the bucket's
-  location is the zonegroup's name: `GetBucketLocation` answers `default`, and a
-  `CreateBucket` with `LocationConstraint: eu-west-1` answered
-  `IllegalLocationConstraintException`. Leave the location out unless your store
-  asks for it.
-- **Addressing style**: where the bucket name goes.
+| Setting | What it controls | Store differences to watch for |
+|---|---|---|
+| `endpoint_url` | Which server receives the HTTP request | Omitting it sends traffic to AWS (`s3.<region>.amazonaws.com`). Ceph RGW, StorageGRID, and MinIO always need an explicit URL. |
+| `region_name` | The region baked into every SigV4 signature | A wrong region makes the store reject the signature. On AWS, it also chooses where the bucket lives. On this Ceph RGW, `us-east-1` signs cleanly, while passing `LocationConstraint` on `CreateBucket` fails with `IllegalLocationConstraintException` unless it matches the cluster's zonegroup (`default`). Leave `LocationConstraint` out unless your store requires it. |
+| `addressing_style` | Whether the bucket name goes in the URL path or the hostname | See below—prefer setting `"path"` explicitly for private stores. |
+
+Leave **credentials** out of your source code. Let the environment, a
+credentials file, or your platform's secret store supply them so rotating keys
+never requires a redeploy.
+
+## Path-style vs. virtual-hosted addressing
+
+There are two ways to put a bucket name into an HTTP URL:
 
 ```text
-path-style     http://store.internal:7480/run-1a2b-photos/cat.jpg
-virtual-hosted http://run-1a2b-photos.store.internal:7480/cat.jpg
+path-style      http://store.internal:7480/run-1a2b-photos/cat.jpg
+virtual-hosted  http://run-1a2b-photos.store.internal:7480/cat.jpg
 ```
 
-Virtual-hosted style needs DNS that resolves every `<bucket>.<host>` to the
-store: a wildcard record, and on RGW a configured `rgw_dns_name` (empty in this
-lab). AWS uses it by default and has announced the deprecation of path-style; most private
-stores are set up for path-style. botocore 1.44, measured here, uses path-style
-under the default `auto` when you give it an `endpoint_url`, and also when the
-endpoint is an IP address even if you ask for `virtual`. With a host name and
-`virtual`, it puts the bucket into the host name. Say `path` when your store
-needs it, rather than relying on a default that changed between versions.
+Virtual-hosted style puts the bucket name in the subdomain, which requires
+wildcard DNS (`*.store.internal`) and server-side DNS configuration (such as
+`rgw_dns_name` on Ceph RGW). AWS S3 uses virtual-hosted style by default, while
+most private object stores use path-style.
 
-Credentials are the fourth setting, and the one you should *not* write in
-code: leave the keys to the environment, a credentials file or the platform's
-secret store, so rotating them does not mean redeploying.
+Although newer versions of `botocore` default to path-style when `endpoint_url`
+is set or when the host is an IP address, that default has changed across SDK
+versions. Passing `addressing_style="path"` explicitly guarantees your client
+will not break after an SDK upgrade.
 
-### Bucket names
+## Bucket naming rules
 
-A bucket name is part of a URL and, in virtual-hosted style, of a host name.
-So the rules are DNS rules: 3 to 63 characters; lowercase letters, digits,
-hyphens and dots; starting and ending with a letter or digit; not shaped like
-an IP address. On AWS a name is unique across every account in a partition; on
-a private store, across the store (RGW: per tenant).
+Because a bucket name can appear in a hostname, S3 enforces DNS-like rules:
 
-What this store answered, measured with names built on a run prefix:
+- 3 to 63 characters long
+- lowercase letters, digits, hyphens (`-`), and dots (`.`) only
+- must start and end with a letter or digit
+- cannot be formatted like an IP address (such as `192.168.10.12`)
 
-| Name | Answer |
+On AWS, bucket names are globally unique across all accounts in a partition. On
+a private store, they are unique across the store (or per tenant on Ceph RGW).
+Here is how this store responds to different names:
+
+| Name | Result |
 |---|---|
-| `run-…-photos` | 200, created |
-| `run-…-photos` again, as its owner | 200, nothing changes |
-| `run-…-photos`, as another user | 409 `BucketAlreadyExists` |
-| uppercase, underscore, `..`, trailing `-`, 64 characters, `192.168.10.12` | 400 `InvalidBucketName` |
-| a name with `/` | never sent: botocore raises `ParamValidationError` |
+| `run-…-photos` | `200` created |
+| `run-…-photos` again, as the owner | `200` no-op (idempotent) |
+| `run-…-photos`, as another user | `409 BucketAlreadyExists` |
+| uppercase, `_`, `..`, trailing `-`, 64 chars, or `192.168.10.12` | `400 InvalidBucketName` |
+| a name containing `/` | never sent: `botocore` raises `ParamValidationError` locally |
 
-Most names are judged by the store, not by the SDK, so the same name can be
-accepted by one store and refused by another (RGW has
-`rgw_relaxed_s3_bucket_names` for old names with uppercase letters). Your code
-has to handle the refusal.
+Notice that most naming checks happen on the store, not in the SDK—and stores
+can differ (for example, RGW has a `rgw_relaxed_s3_bucket_names` setting for
+legacy uppercase names). Always let the store validate and handle the refusal
+in your code.
 
-### The task
+## The task
 
-The lab gives this run no bucket. Every bucket your program creates must start
-with the run's prefix, in `BUCKET_PREFIX` (`run-<id>-`), so the lab can find
-and clean it up.
+This run starts with no buckets. Every bucket you create must start with the
+prefix in `BUCKET_PREFIX` (`run-<id>-`) so the lab can track and clean it up.
 
-1. Build the client explicitly: endpoint from `AWS_ENDPOINT_URL`, region from
-   `AWS_DEFAULT_REGION`, Signature Version 4 and path-style addressing.
+1. Build the S3 client explicitly with `endpoint_url` from `AWS_ENDPOINT_URL`,
+   `region_name` from `AWS_DEFAULT_REGION`, Signature Version 4, and path-style
+   addressing.
 2. Create `<prefix>photos` and `<prefix>exports`.
-3. Try to create `<prefix>Q3_Exports`. Don't let the refusal crash the
-   program: print the error code the store answered.
+3. Attempt to create `<prefix>Q3_Exports`. Catch the store's refusal without
+   crashing and print the error code it returned.
 
-The checker lists both buckets as you, and reads your requests from the
-recorder: two accepted `CreateBucket` requests, one refused.
+The checker verifies both buckets exist under your account and inspects the
+request list for two accepted `CreateBucket` calls and one refused call.
 
-### Common traps
+## Common traps
 
-- **Validating the name yourself and never sending it.** A regex in your code
-  only says what *you* think the rules are. The check wants the store's answer.
-- **Treating `BucketAlreadyExists` like success.** Creating a bucket you
-  already own is harmless here (200), but `409 BucketAlreadyExists` means
-  someone else owns that name: your data would not go where you think.
+- **Validating bucket names yourself and skipping the request.** A client-side
+  regex only checks what *you* think the rules are, not what the store accepts.
+  Send the request and handle `ClientError`.
+- **Treating `BucketAlreadyExists` as success.** Re-creating a bucket you
+  already own returns `200` here, but `409 BucketAlreadyExists` means *someone
+  else* owns that name. Ignoring it would send your data to the wrong bucket or
+  fail later with `AccessDenied`.

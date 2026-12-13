@@ -49,52 +49,56 @@ checks:
   type: exit
   title: The program finished without an error
 hints:
-- "The lab's setup script, `deploy/store/ceph-lab.sh`, adds the store's second storage class to the default placement."
-- "Try a PUT with `StorageClass='GLACIER'` and another with the class the setup script defines: which does the store accept?"
-- "`'Transitions': [{'Days': 1, 'StorageClass': ...}]` is a list: a rule can move objects through several classes over time."
+- "This lab's Ceph RGW defines one extra storage class alongside `STANDARD`: `COLD`."
+- "Try a PUT with `StorageClass='GLACIER'` versus `StorageClass='COLD'` to see how the store reacts to an unknown class."
+- "`'Transitions': [{'Days': 1, 'StorageClass': ...}]` is a list so a rule can step objects through multiple tiers over time."
 ---
 
-Old data is read rarely, but stored at the same price as data read every
-minute. A **storage class** is a tier the store keeps objects in: AWS has
-`STANDARD`, `STANDARD_IA`, `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE` and more,
-each cheaper to store and dearer (or slower) to read. A **transition** is a
-lifecycle action that moves objects to another class after some days:
+Last year's quarterly reports are almost never read, yet they sit on the same
+expensive tier as hot application data. **Storage classes** let a store keep
+ageing data on cheaper media (slower disks, erasure-coded pools, or cold
+archives), and a lifecycle **transition** moves objects between classes
+automatically after a set number of days:
 
 ```json
-{"ID": "archive-to-cold",
- "Status": "Enabled",
- "Filter": {"Prefix": "archive/"},
- "Transitions": [{"Days": 1, "StorageClass": "COLD"}]}
+{
+  "ID": "tier-old-exports",
+  "Status": "Enabled",
+  "Filter": {"Prefix": "exports/"},
+  "Transitions": [{"Days": 30, "StorageClass": "ARCHIVE_TIER"}]
+}
 ```
 
-The object keeps its key, version id and content; listings and HEAD report the
-new `StorageClass`.
+A transition never changes an object's key, version id, or bytes; only its
+`StorageClass` changes in `HEAD` and listings.
 
-### Every store names its tiers
+## Storage class names are store-specific
 
-Storage class names are not a standard. Each store defines its own, and the
-same name can mean different things:
+Unlike `PutObject` or `GetObject`, storage class names are **not** portable
+across S3 vendors:
 
-- On **AWS**, the classes are fixed. `GLACIER` and `DEEP_ARCHIVE` objects must
-  be restored (`RestoreObject`, minutes to hours) before a GET works.
-- On **Ceph RGW**, an operator defines classes per placement target, each
-  backed by its own pool (faster disks, erasure coding, or a cloud tier). This
-  lab's setup script adds one class, `COLD`, backed by the pool
-  `default.rgw.cold.data`. Objects in it read back directly, with no restore.
-- On **StorageGRID**, the grid administrator's ILM rules decide where objects
-  are kept; a bucket's own lifecycle configuration can only expire objects.
+- **AWS S3** uses fixed tiers (`STANDARD`, `STANDARD_IA`, `GLACIER_IR`,
+  `GLACIER`, `DEEP_ARCHIVE`). Objects in `GLACIER` or `DEEP_ARCHIVE` cannot be
+  read with a plain `GET` until you restore them with `RestoreObject`.
+- **Ceph RGW** lets the cluster operator define custom class names per
+  placement target (for instance, `COLD` backed by a separate pool). Objects
+  transitioned to an on-cluster Ceph class stay immediately readable without a
+  restore step.
+- **StorageGRID** controls tier placement through grid-level ILM policies;
+  bucket lifecycle rules can only expire objects.
 
-An object PUT with a class the store doesn't define is refused: on this lab,
-`StorageClass='GLACIER'` answers `InvalidArgument`. A lifecycle rule is a
-different story. Run the starter and see what the store does with a rule that
-names a class it doesn't have.
+Here is the trap: if you send a `PutObject` with a storage class the store does
+not recognize (such as `GLACIER` on a Ceph cluster that does not define it),
+the store immediately rejects it with `InvalidArgument`. A **lifecycle
+transition rule** naming an unknown class behaves differently—run the starter
+first and watch what happens.
 
-### The task
+## The task
 
-`archive/` holds last year's quarterly figures; `current/` this year's. Add a
-rule that moves objects under `archive/` to the lab's cold class one day after
-they were written. `current/` stays in `STANDARD`, and every archived object
-must still read back.
+`archive/` holds last year's quarterly reports; `current/` holds this year's.
+Update the lifecycle rule so objects under `archive/` transition to this
+store's cold storage class (`COLD`) after 1 day while `current/` stays in
+`STANDARD` and every archived object remains readable.
 
-The checker waits up to four lab days, then reads each object's storage class
-and content.
+The checker waits up to four lab days and then verifies each object's
+`StorageClass` and content.

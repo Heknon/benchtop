@@ -18,8 +18,8 @@ quiz:
   questions:
   - id: small-part
     prompt: |
-      A multipart upload on this lab's gateway sends part 1 with 1 MiB and
-      part 2 with 1 MiB, then calls `CompleteMultipartUpload`. What happens?
+      A multipart upload sends part 1 with 1 MiB and part 2 with 1 MiB, then
+      calls `CompleteMultipartUpload`. What happens?
     options:
     - {id: part1, label: "UploadPart 1 is refused with `EntityTooSmall`; nothing is stored"}
     - {id: complete, label: "Both parts are stored; the complete is refused with `EntityTooSmall`"}
@@ -72,7 +72,7 @@ quiz:
     - {id: encoding, label: "The store returns large ETags base64-encoded instead of hex"}
     - {id: crc, label: "botocore replaces the ETag with its CRC32 checksum on large uploads"}
     answer: multipart
-    explanation: "8 MiB is the transfer manager's default multipart threshold. A multipart object's ETag is the MD5 of the parts' MD5s with `-<parts>` appended (this lab's 24 MiB, three-part object ended in `-3`). Verify with a hash you computed and stored yourself, such as a `sha256` metadata value."
+    explanation: "8 MiB is the transfer manager's default multipart threshold. A multipart object's ETag is the MD5 of the parts' MD5s with `-<parts>` appended (a three-part object ends in `-3`). Verify with a hash you computed and stored yourself, such as a `sha256` metadata value."
   - id: slowdown
     prompt: |
       A bulk loader with 64 threads sees about 1 in 5 PutObject requests
@@ -86,7 +86,10 @@ quiz:
     explanation: "SlowDown asks the client to reduce its rate. Backoff with jitter spreads the retries out; botocore's `standard` mode does that, and `adaptive` also limits the client's own send rate while it is throttled. Immediate retries and more threads add load exactly when the store is shedding it."
 ---
 
-Six questions on the limits and defaults that decide how large and many
-objects move: part sizes and counts, the transfer manager's settings, what
-the retry configuration counts, copies that never leave the store, and what an
-ETag can and cannot tell you.
+Moving gigabytes of data reliably means knowing where S3's hard limits and SDK
+defaults actually kick in—before a nightly backup fails at the last part or a
+loader drops records under throttling.
+
+Work through these six scenarios covering multipart part rules, transfer
+manager sizing, retry counters, server-side copies, and what an ETag can and
+cannot verify.

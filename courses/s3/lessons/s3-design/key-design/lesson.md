@@ -72,46 +72,41 @@ hints:
 - "Splitting by key ranges keeps neighbouring keys together. Splitting by a hash of the key scatters them. Ask which requests touch one part, and which touch all of them."
 ---
 
-You pick a key scheme once and live with it for years: every program that
-writes, reads or lists the bucket builds on it. Advice about key names is
-everywhere ("randomize your prefixes", "never use dates first") and much of
-it comes from one store, at one point in its history. To judge it, you need
-to know what a key is to the store underneath.
+An ingest pipeline starts throwing `503 SlowDown` at peak load, and someone
+quotes the classic S3 rule of thumb: "never start keys with a date—put a random
+hash in front!" That advice can fix a real hotspot on AWS S3, or add pointless
+complexity on Ceph RGW while breaking prefix listings. To judge key-naming
+advice, you need to know how the store underneath actually indexes keys.
 
-### Every bucket has an index
+## Every bucket has an index
 
-A bucket is a flat map from key to object. To find an object by key and to
-list keys in order, the store keeps an **index** of the bucket's keys. A
-large bucket's index is too big for one place, so it is split into parts,
-and each part has its own capacity for requests. How a store chooses the part
-for a key decides where load goes:
+A bucket is a flat map from keys to objects. To answer `GET`s quickly and list
+keys in sorted order, the store maintains an **index** of every key. Because a
+large bucket's index outgrows a single partition, stores split it in one of two
+ways:
 
 ```text
 by key range:   [a ... f] [g ... m] [n ... s] [t ... z]
-                 neighbours stay together; a busy range is one part
+                neighbours stay together; a busy prefix hits one partition
 
 by key hash:    shard = hash(key) % shards
-                 neighbours scatter; every part holds every range
+                neighbours scatter; every shard holds keys from every range
 ```
 
-### Two stores, two schemes
+## Two stores, two designs
 
-**AWS S3** partitions by key prefix. Its documentation states request rates
-per prefix and describes splitting a prefix that stays busy; the split
-follows load, and takes time.
+- **AWS S3 (range / prefix partitioning).** AWS scales request capacity per key
+  prefix (documented at 3,500 writes/s and 5,500 reads/s per prefix) and splits
+  hot prefixes over time as load rises. Pouring all writes into one date prefix
+  concentrates traffic on one partition until AWS finishes splitting it.
+- **Ceph RGW (hash sharding).** RGW splits each bucket's index across a fixed
+  number of **shards** (11 by default for a new bucket here, reported as
+  `num_shards` in bucket stats) and routes each key via `hash(key)`. Because
+  shards are finite, RGW also supports **dynamic resharding**: when a shard
+  exceeds `rgw_max_objs_per_shard` (100,000 by default), a background thread
+  periodically rewrites the bucket index across more shards so no single shard
+  grows too large.
 
-**Ceph RGW** keeps each bucket's index in **shards**, a number set per
-bucket. A new bucket on this lab has 11 shards (from
-the Admin Ops bucket stats, `num_shards`). Gateway options, quoted in the
-questions, govern what happens to the shard count as the bucket grows.
-
-**StorageGRID** and other stores have their own index designs and document
-their own guidance; the questions below are about the two this course can
-show.
-
-### What the scheme decides
-
-The partitioning scheme decides which requests a key layout makes cheap or
-expensive: whether many writes to keys that sort together compete for one
-part, and how much work a listing in key order is. Answer the questions with
-the two diagrams above in mind.
+Keep both diagrams in mind as you answer the four scenarios below: ask which
+operations touch a single partition/shard, and which must fan out across all of
+them.

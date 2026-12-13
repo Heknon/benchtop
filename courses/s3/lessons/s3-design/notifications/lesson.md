@@ -31,47 +31,66 @@ hints:
 - "Filter: `{'Key': {'FilterRules': [{'Name': 'prefix', 'Value': 'images/'}, {'Name': 'suffix', 'Value': '.jpg'}]}}`."
 ---
 
-A thumbnail service needs to know when a new image arrives. The tempting
-answer is to list the bucket every few seconds and compare. That costs a
-listing request (or many) per poll, finds new objects late, and gets slower as
-the bucket grows: a bucket with a million keys needs a thousand listing
-requests to walk once.
+A thumbnail service needs to know whenever a new image arrives. Polling
+`ListObjectsV2` every few seconds burns listing requests, introduces lag, and
+collapses as the bucket grows—walking a million keys takes 1,000 serial listing
+requests per poll.
 
-The store can tell you instead. A **bucket notification** says: when an event
-of this kind happens to a key matching this filter, send a message to this
-destination. Events include `s3:ObjectCreated:*` (any PUT, POST, copy or
+**Bucket notifications** invert the pattern so the store pushes events to you:
+
+```text
+1. sns.create_topic(push-endpoint=URL) --> TopicArn
+2. put_bucket_notification_configuration(TopicArn, Filter)
+3. PUT images/cat.jpg --> filter match --> POST webhook
+```
+
+Events include `s3:ObjectCreated:*` (any `PUT`, `POST`, `CopyObject`, or
 completed multipart upload) and `s3:ObjectRemoved:*`.
 
-Where the message goes differs by store, and this is the least portable corner
-of S3:
+## Destinations and filtering
+
+The bucket notification schema is portable across stores, while topic creation
+is store-specific:
 
 | Store | Destinations |
 |---|---|
 | AWS S3 | SNS topics, SQS queues, Lambda functions, EventBridge |
-| Ceph RGW | topics created through RGW's SNS-compatible API, pushing to HTTP, AMQP or Kafka endpoints |
+| Ceph RGW | topics created via RGW's SNS-compatible API (same endpoint as S3: `boto3.client("sns")`), pushing to HTTP, AMQP, or Kafka |
 | StorageGRID | SNS-style endpoints (HTTP, Kafka, AWS SNS) configured per bucket |
 
-The bucket's notification configuration has the same shape everywhere; only
-the topic you point it at is created differently.
+Filter rules let you trigger only on matching prefixes and suffixes:
 
-### Delivery is at least once
+```python
+"Filter": {
+    "Key": {
+        "FilterRules": [
+            {"Name": "prefix", "Value": "uploads/"},
+            {"Name": "suffix", "Value": ".pdf"},
+        ]
+    }
+}
+```
 
-Notifications can arrive late, and a consumer can see the same event twice
-(after a retry). They are a trigger to look, not a ledger: a robust consumer
-fetches the object and is idempotent. Persistent topics on RGW (`persistent:
-true`) queue events and retry delivery; the lab's topics push immediately.
+Both `prefix` and `suffix` apply together (AND) against the full key string.
 
-### The task
+## Delivery is at least once
 
-Configure the `data` bucket so that a new object whose key **starts with
-`images/` and ends with `.jpg`** is announced to the webhook in `WEBHOOK_URL`,
-and nothing else is. On this gateway:
+Notifications can arrive out of order or more than once after a retry. Treat
+them as a "go check this key" trigger rather than an exact ledger: make your
+consumer idempotent.
 
-1. create a topic with the SNS API, with the attribute `push-endpoint` set to
-   `WEBHOOK_URL`. Topic names share one namespace on the gateway, so name it
-   after your bucket, such as `<bucket>-images`;
-2. put a notification configuration on the bucket with a topic configuration
-   for `s3:ObjectCreated:*` and filter rules for the prefix and suffix.
+## The task
 
-After your program ends, the checker uploads five objects, some matching and
-some not, and looks at what the webhook received.
+Configure the `data` bucket so every new object whose key **starts with
+`images/` and ends with `.jpg`** triggers a notification to `WEBHOOK_URL`, and
+nothing else does:
+
+1. Create an SNS topic via `boto3.client("sns")` (it uses the lab's endpoint
+   automatically) with `Attributes={"push-endpoint": webhook_url}`. Because
+   topic names share one namespace on the gateway, include your bucket name
+   (for example, `f"{bucket}-images"`).
+2. Attach a `TopicConfigurations` notification to `data` for
+   `s3:ObjectCreated:*` with prefix and suffix filter rules.
+
+The checker uploads five test objects (some matching, some not) and verifies
+that the webhook receives only `images/cat.jpg` and `images/raw/dog.jpg`.

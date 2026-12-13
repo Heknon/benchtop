@@ -61,51 +61,46 @@ don't wait for each other, so the fix is to keep several in flight:
             |--PUT 3--|--PUT 7--|
 ```
 
-### Threads and connections come in pairs
+## Threads and connections come in pairs
 
-A boto3 client is safe to share between threads, and sharing one is better
-than one per thread (each client loads its service model and keeps its own
-pool). Each request in flight needs its own HTTP connection, taken from the
-client's **connection pool**. botocore's pool holds **10** connections unless
-you set `max_pool_connections` in the client's `Config`.
+A single `boto3` client is thread-safe—sharing one across workers is far better
+than creating one per thread (which duplicates service models and pools). Each
+in-flight request checks out an HTTP connection from the client's **connection
+pool**, which defaults to **10** connections (`max_pool_connections=10`).
 
-With more threads than pooled connections, nothing fails. urllib3, the HTTP
-library under botocore, opens an extra connection for the request, and when
-the request is done it finds the pool full and closes the connection:
+If you run more threads than pooled connections, nothing crashes, but `urllib3`
+opens extra connections and immediately throws them away when each request
+finishes:
 
 ```text
 WARNING urllib3.connectionpool: Connection pool is full, discarding
 connection: 127.0.0.1. Connection pool size: 10
 ```
 
-Every discarded connection means a new TCP connection (and a new TLS
-handshake on a real endpoint) for a later request, which costs a round trip
-or two. urllib3 logs this warning only when your program configures logging,
-so many programs pay the cost without ever seeing it. Size the pool to the
-threads: `Config(max_pool_connections=16)` for 16 threads.
+Every discarded connection forces a fresh TCP (and TLS) handshake later. Even
+worse, `urllib3` only prints that warning if logging is enabled, so many
+services pay the penalty silently. Always match `max_pool_connections` to your
+worker count (for example, `Config(max_pool_connections=16)` for 16 threads).
 
-### How many threads
+## Choosing thread count
 
-Enough to keep the network busy, and no more than the store is happy to take
-from one client. For small objects, 8 to 64 requests in flight per process is
-a usual range; for large objects the transfer manager's multipart uploads
-already run several parts at once (10 by default). Past a point, more
-threads only queue at the gateway, and a gateway that sheds load answers 503
-(the next lesson).
+Use enough concurrency to keep the network busy without overwhelming the
+gateway: 8 to 64 in-flight requests per process is typical for small objects
+(for large objects, the transfer manager already parallelizes parts). Pushing
+past the store's capacity just builds queues and triggers `503 SlowDown`.
 
-On this lab the store is on the same machine, so a round trip takes well
-under a millisecond and the gain is modest: the starter's 400 uploads take
-about 3.3 s, and 16 threads bring that to between 1.4 and 1.8 s. Over a
-network with 20 ms round trips, the same 400 sequential PUTs would take at
-least 8 seconds, and 16 threads would cut that by an order of magnitude.
+(Because this lab's gateway runs on the same host, round trips are sub-millisecond,
+so 16 threads cut the starter's ~3.3 s runtime to ~1.5 s. Across a real network
+with 20 ms RTT, 400 sequential PUTs take 8+ seconds and 16 threads deliver a
+roughly 10× speedup.)
 
-### The task
+## The task
 
-The starter uploads 400 pages of 64 KiB one at a time. Upload them through a
-thread pool, sharing one client whose connection pool is as large as the
-thread pool. The program logs to stdout, so pool warnings show up in the
-output.
+The starter uploads 400 pages (64 KiB each) sequentially. Upload them using a
+`ThreadPoolExecutor` sharing one `boto3` client whose `max_pool_connections` is
+at least as large as your worker count.
 
-The checker counts the stored pages, reads how many PUTs overlapped in time
-in the request list, and reads the log for pool warnings. Try a run with more
-threads than connections first, to see the warning.
+The checker verifies all 400 pages landed, confirms at least 8 `PutObject`
+calls overlapped in flight, and checks stdout for `Connection pool is full`
+warnings. Try running with more threads than connections once to see the
+warning for yourself.

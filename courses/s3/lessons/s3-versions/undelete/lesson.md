@@ -58,51 +58,56 @@ hints:
 - "Is a marker that is not the latest one still in the way? Look at what becomes current after the top marker goes."
 ---
 
-Someone ran a cleanup script against the wrong prefix, and `docs/` is empty:
-listings show nothing, and GET answers `404 NoSuchKey`. The bucket is
-versioned, so nothing was actually erased.
+Someone ran a cleanup script against the wrong prefix, and `docs/` now looks
+empty: `ListObjectsV2` returns nothing and `GetObject` answers `404 NoSuchKey`.
+Because the bucket is versioned, none of the actual data was erased.
 
-In a versioned bucket, a DELETE without a version id does not remove data. It
-adds a **delete marker**: a new, empty version on top of the key that says
-"deleted". GET and listings look at the top of each key's stack, see the
-marker, and act as if the object were gone. The versions underneath are still
-stored:
+## How deletes work in a versioned bucket
+
+In a versioned bucket, a `DELETE` *without* a `VersionId` does not remove any
+bytes. Instead, it pushes a **delete marker**—a zero-byte tombstone with its
+own version id—onto the top of that key's version stack. Plain `GET` and
+`ListObjectsV2` look only at the top of each stack, see the delete marker, and
+report the object as missing while every real version remains safely stored
+underneath:
 
 ```text
 docs/pricing.csv           docs/roadmap.md
-  marker   (latest)          marker   (latest)
+  marker   (IsLatest)        marker   (IsLatest)
   marker                     v3 "# Roadmap (v3)"
   v1 "plan,eur..."           v2 "# Roadmap (v2)"
                              v1 "# Roadmap"
 ```
 
-To undelete, delete the marker itself, by its version id. The version below it
-becomes current again, with the version id, ETag, metadata and modification
-time it always had. Nothing is uploaded and nothing is copied.
+To undelete an object, delete the **delete marker** itself by passing its
+`VersionId`. The real version underneath immediately becomes current again—with
+its original version id, ETag, metadata, and timestamp intact. No bytes are
+copied or re-uploaded.
 
-`ListObjectVersions` returns the two kinds of entry in separate lists:
-`Versions` (with `Size` and `ETag`) and `DeleteMarkers` (no size; they hold no
-data). Both carry `IsLatest`.
+`ListObjectVersions` returns real versions and tombstones in two separate
+lists: `Versions` (each with `Size` and `ETag`) and `DeleteMarkers` (no `Size`,
+since markers hold no data). Across *both lists combined*, at most one entry
+per key has `IsLatest: True`—whichever sits on top of the stack.
 
-### Common traps
+## Common traps
 
-- **Restoring by copying.** `copy_object` from an old version, or a new PUT of
-  the old bytes, makes the key readable again, but as a new version with a new
-  id. The history now holds a copy, the original metadata and timestamps are
-  lost, and anything that recorded the version id points at a noncurrent
-  version.
-- **Removing only the top marker.** A key deleted twice has two markers.
-  Remove the top one and the next marker becomes current: the object still
-  looks deleted.
-- **Deleting by the wrong version id.** A DELETE with the id of a real version
-  removes that data permanently. Delete markers have no size and appear only in
-  `DeleteMarkers`; use those ids and no others.
+- **Restoring by copying or re-uploading.** Copying an old version onto the key
+  makes it readable again, but creates a *new* version with a new version id,
+  duplicates the stored bytes, and breaks anything tracking the original id.
+- **Deleting only the top marker (`IsLatest: True`).** If a key was deleted
+  twice, it has two stacked delete markers (like `docs/pricing.csv` above).
+  Removing only the top marker exposes the second marker, leaving the object
+  hidden.
+- **Deleting a real version's id by mistake.** A `DELETE` targeting a version
+  from `Versions` permanently destroys those bytes. Only pass `VersionId`
+  values taken from `DeleteMarkers`.
 
-### The task
+## The task
 
 The `data` bucket is versioned. Everything under `docs/` was deleted by
-mistake, one key twice. `tmp/build.log` was deleted on purpose. Restore every
-object under `docs/` with its original version, and leave `tmp/` alone.
+mistake (and one key was deleted twice), while `tmp/build.log` was deleted on
+purpose. Restore every object under `docs/` to its original version by removing
+its delete markers, and leave `tmp/` untouched.
 
-The starter prints each version and marker under `docs/`. Read its output
-before you change anything: it shows the stacks above.
+Run the starter first: it prints every version and delete marker under `docs/`
+so you can see the exact stacks before changing anything.

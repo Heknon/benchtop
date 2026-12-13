@@ -43,10 +43,10 @@ hints:
 ---
 
 Overwrite `settings.json` by mistake in a plain bucket and the old bytes are
-gone: a PUT to an existing key replaces the object, and there is no undo.
-**Versioning** changes that. With it on, every PUT to a key adds a new
-**version** with its own **version id**, and the previous ones stay stored,
-readable by id.
+gone forever: every `PUT` to an existing key replaces the object with no undo.
+**Versioning** turns each key into a stack of immutable revisions. Every `PUT`
+adds a new **version** with its own **version id**, while previous versions
+stay stored and readable by id:
 
 ```text
 PUT settings.json  light       ->  v1 (current)
@@ -56,35 +56,39 @@ GET settings.json              ->  solarized
 GET settings.json?versionId=v1 ->  light
 ```
 
-A plain GET still returns the **current** version, so code that does not know
-about versions keeps working. The older ones are **noncurrent**: listed by
-`ListObjectVersions`, readable with `VersionId=`, and stored (and paid for)
-like any other object.
+A plain `GET` always returns the **current** version, so existing applications
+that know nothing about versioning keep working unchanged. Older revisions
+become **noncurrent**: they appear in `ListObjectVersions`, can be fetched with
+`VersionId=...`, and are stored and billed just like live objects.
 
-### Three states, not two
+## Three versioning states, not two
 
-A bucket's versioning is in one of three states:
+A bucket's versioning is always in one of three states:
 
-| State | What a PUT does | How you get there |
+| State | What a `PUT` does | How you get there |
 |---|---|---|
-| never enabled | replaces the object (its version id is `null`) | every new bucket starts here |
-| `Enabled` | adds a version | `PutBucketVersioning` with `Status: Enabled` |
-| `Suspended` | replaces the `null` version; older versions stay | `Status: Suspended` |
+| never enabled | replaces the single object (its version id is the literal string `"null"`) | every new bucket starts here |
+| `Enabled` | adds a new version with a unique version id | `PutBucketVersioning` with `Status: "Enabled"` |
+| `Suspended` | writes with version id `"null"`, replacing any previous `"null"` version while keeping older versioned revisions | `Status: "Suspended"` |
 
-Once enabled, a bucket can never go back to "never enabled": the best you can
-do is suspend it, and every version already kept stays until something deletes
-it. That matters for cost (the next lessons) and is required by replication and
-Object Lock.
+Objects written while versioning is off or suspended share the special version
+id `"null"`, so there can be at most one `"null"` version per key. Once
+versioning is enabled on a bucket, it can **never** return to "never
+enabled"—you can only suspend it, and every version already stored stays until
+explicitly deleted or expired.
 
-Version ids are opaque strings chosen by the store: on this lab they are 31
-characters like `c3MZ2L4CGxbzZtXwwrAibez.oPHZm02`. Don't parse them or compare
-them for order; use `IsLatest` and `LastModified` from the listing.
+Version ids are opaque strings chosen by the store (31 characters on this lab,
+such as `c3MZ2L4CGxbzZtXwwrAibez.oPHZm02`). Never parse them or sort by them;
+use `IsLatest` and `LastModified` from `ListObjectVersions` to determine order.
 
-### The task
+## The task
 
-The starter writes three themes to `settings.json` and prints what it reads.
-Turn versioning on before the writes, then read back the **first** body written
-by its version id and print it on a line starting with `first:`.
+The starter writes three themes to `settings.json` and prints the current
+value. Enable versioning on the bucket *before* the writes, then read back the
+**first** version written using its `VersionId` and print it on a line starting
+with `first:`.
 
-After your run, the bucket view shows the three versions of the key. The
-current one is the last write; the other two are noncurrent.
+### What to look for
+
+After your run, inspect the bucket view: `settings.json` should show three
+versions—the latest write as current and the two earlier writes as noncurrent.

@@ -37,11 +37,11 @@ hints:
 - "Iterating over the body itself (`for x in body`) yields fixed-size chunks, not lines."
 ---
 
-A nightly job totals the month's sales export, a 52 MiB CSV. It worked for
-a year. Then the export grew, the job moved to a container with a memory
-limit, and it started dying with `MemoryError` (or being killed by the
-kernel's OOM killer, with no Python traceback at all). The code never
-changed:
+A nightly job totals the month's sales export, a 52 MiB CSV. It runs fine for
+a year. Then the file grows, the job moves into a container with a 128 MiB
+memory limit, and it starts crashing with `MemoryError` (or getting killed by
+the kernel OOM killer with no Python traceback at all). The culprit is two
+innocent-looking lines:
 
 ```python
 text = s3.get_object(Bucket=bucket, Key=key)["Body"].read().decode()
@@ -49,54 +49,55 @@ for line in text.splitlines():
     ...
 ```
 
-Each step makes another full copy. `read()` holds the whole body as bytes;
-`decode()` makes a string of the same size; `splitlines()` makes a list with
-one string object per line, each with about 50 bytes of overhead. In this lab,
-the program's peak address space was 84 MiB with boto3 loaded and the export
-published, 151 MiB after `read()`, 183 MiB after `decode()` and 313 MiB at
-`splitlines()`: for a 52 MiB file. Read line by line, the peak stayed at
-84 MiB. With `read()`, memory grows with the object,
-and objects grow.
+Each step makes another full copy in RAM. `read()` loads all 52 MiB as `bytes`,
+`decode()` allocates a second copy as a Python `str`, and `splitlines()` builds
+a list of millions of individual string objects, each carrying ~50 bytes of
+Python object overhead. For a 52 MiB CSV, peak memory climbs from 84 MiB to
+151 MiB after `read()`, 183 MiB after `decode()`, and **313 MiB** after
+`splitlines()`. Streamed line by line, peak memory stays flat at 84 MiB no
+matter how large the file grows.
 
-### The body is a stream
+## The response body is a stream
 
-`get_object` returns as soon as the store has sent the headers. `Body` is a
-`StreamingBody` wrapped around the open connection: bytes arrive as you read
-them, and what you have processed can be dropped. Read it in pieces and the
-memory you need depends on the piece, not on the object.
+`get_object` returns as soon as the store sends the HTTP headers. `r["Body"]`
+is a `StreamingBody` wrapping the live socket: bytes arrive only as you read
+them, and once a line is processed, Python can immediately reuse that memory.
 
-| Call | Yields |
+| Method | What it yields |
 |---|---|
-| `body.read()` | everything, at once |
-| `body.read(65536)` | up to 64 KiB per call; `b""` at the end |
-| `body.iter_chunks(65536)` | chunks of up to 64 KiB |
-| `body.iter_lines()` | one line at a time, as bytes, without the line ending |
+| `body.read()` | the entire object into memory at once |
+| `body.read(65536)` | up to 64 KiB of bytes per call (`b""` at EOF) |
+| `body.iter_chunks(65536)` | chunks of up to 64 KiB of bytes |
+| `body.iter_lines(chunk_size=65536)` | one line at a time as `bytes`, without the trailing newline |
 
 ```python
-for line in body.iter_lines(chunk_size=64 * 1024):
+lines = body.iter_lines(chunk_size=64 * 1024)
+header = next(lines)  # skip the CSV header row
+for line in lines:
     order_id, store, amount = line.decode().split(",")
 ```
 
-For CSV with quoted fields, wrap the stream for the `csv` module instead:
-`csv.reader(codecs.getreader("utf-8")(body))` reads it incrementally too.
+For CSVs with quoted fields or embedded commas, wrap the stream for Python's
+`csv` module instead: `csv.reader(codecs.getreader("utf-8")(body))` also parses
+incrementally. If you stop reading a stream early (before EOF), call
+`body.close()` so the underlying connection can be released cleanly.
 
-### Common traps
+## Common traps
 
-- **`for chunk in body`** looks like iterating over lines, as it would for a
-  file opened in text mode. It yields 1 KiB chunks: a line split across two
-  chunks becomes two broken rows.
-- **Keeping everything anyway.** Appending every row to a list, or building a
-  DataFrame of the whole file, holds it all again. Keep only the running
-  aggregates.
-- **Downloading to disk first** works when there is disk to spare and you need
-  the file more than once, but it trades memory for disk and doubles the time
-  before the first row is processed.
+- **Writing `for chunk in body:` expecting lines.** Unlike a text file,
+  iterating over a `StreamingBody` directly yields raw 1 KiB chunks, slicing
+  lines in half and producing corrupted rows. Use `body.iter_lines()`.
+- **Accumulating rows in memory anyway.** Appending every row to a list or
+  loading the whole CSV into a DataFrame defeats streaming. Keep only running
+  counters and totals.
+- **Downloading to disk first.** That avoids RAM spikes when you have spare
+  disk and need multiple passes, but it adds disk I/O and delays processing
+  until the entire file finishes downloading.
 
-### The task
+## The task
 
-This run's memory limit is 128 MiB (`runtime.memory_mb`, enforced as a limit
-on the process's address space). `salesdata.py` (read-only, next to your
-program) publishes the export. The starter computes the number of rows, the
-total in cents and the store with the highest total, and dies with
-`MemoryError`. Compute the same numbers from the response stream, one line at
-a time.
+This run enforces a 128 MiB memory limit on your process. `salesdata.py`
+(read-only, next to your program) seeds the 52 MiB export. The starter tries to
+compute the row count, total cents, and highest-grossing store by loading the
+entire file at once, hitting `MemoryError`. Rewrite it to compute the exact
+same totals by streaming the response body line by line.
