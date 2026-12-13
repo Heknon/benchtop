@@ -166,6 +166,8 @@ def _num(v):
         f = float(v)
     except (TypeError, ValueError):
         return v
+    if f != f or f in (float("inf"), float("-inf")):
+        return v  # "+Inf", "-Inf" or "NaN" as VictoriaMetrics wrote it: JSON has no such numbers
     return f if f != int(f) or abs(f) > 1e15 else int(f)
 
 
