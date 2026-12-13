@@ -434,6 +434,30 @@ def sink_status() -> dict:
         return {}
 
 
+def sink_past_express() -> dict:
+    """Reset for sink-drops-plain-json: move the sink past the express service's plain-JSON
+    records before it goes back to errors.tolerance=none. A sink task commits its offsets only
+    every offset.flush.interval (60 s), so a restarted task re-reads the last minute of
+    shipments; with plain JSON in it, a task without tolerance dies on every restart. The sink
+    already wrote (or dropped) everything up to the end while it tolerated errors, so its new
+    position is the end of each partition."""
+    url = f"{CONNECT}/connectors/warehouse-sink"
+    httpx.put(f"{url}/stop", timeout=30).raise_for_status()
+    for _ in range(30):
+        if sink_status().get("connector", {}).get("state") == "STOPPED":
+            break
+        time.sleep(1)
+    c = Consumer(CONF | {"group.id": f"orders-reset-{uuid.uuid4().hex[:6]}"})
+    parts = c.list_topics("shipments", timeout=10).topics["shipments"].partitions
+    ends = {p: c.get_watermark_offsets(TopicPartition("shipments", p), timeout=10)[1] for p in parts}
+    c.close()
+    offsets = [{"partition": {"kafka_topic": "shipments", "kafka_partition": p}, "offset": {"kafka_offset": o}} for p, o in ends.items()]
+    httpx.patch(f"{url}/offsets", json={"offsets": offsets}, timeout=30).raise_for_status()
+    put_sink(SINK_CONFIG)
+    httpx.put(f"{url}/resume", timeout=30).raise_for_status()
+    return {"step": "warehouse-sink moved past the express shipments", "ok": True}
+
+
 def warehouse_rows() -> int:
     try:
         with open(WAREHOUSE_FILE, "rb") as f:
@@ -585,8 +609,11 @@ def reset(svc: str) -> list[dict]:  # noqa: C901
                 steps.append({"step": "reconciliation transaction aborted", "ok": False, "error": str(e)[:200]})
             S.hung = None
     if svc == "warehouse-sink":
+        express = "express" in S.stop
         stop_extra("express")
         try:
+            if express or any(t.get("state") == "FAILED" for t in sink_status().get("tasks", [])):
+                steps.append(sink_past_express())
             put_sink(SINK_CONFIG)
             st = {}
             for _ in range(20):
