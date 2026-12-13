@@ -37,63 +37,92 @@ checks:
     pass: "`warehouse.txt` has all 12 shipments."
 ---
 
-The shipping service writes `shipments` as plain JSON, one object per record. The
-warehouse team adds a sink connector to copy the topic into their store, and the task
-fails on the first record:
+The shipping service publishes plain JSON objects to `shipments`. The warehouse
+team configures a `FileStreamSinkConnector` with `JsonConverter` to write those
+shipments to `warehouse.txt`, starts it, and the task immediately crashes on
+the very first record:
 
 ```text
 org.apache.kafka.connect.errors.DataException: JsonConverter with schemas.enable
 requires "schema" and "payload" fields and may not contain additional fields.
 ```
 
-A sink connector never sees bytes. The worker consumes each record and hands the key
-and value to a **converter**, which turns bytes into Connect's internal form, a
-value plus an optional schema, before the connector writes it. `JsonConverter` can
-read JSON in two shapes, and `schemas.enable` picks which:
+Nothing is wrong with the shipping service's JSON. The mismatch is inside the
+Connect pipeline.
+
+## Where converters sit in a sink pipeline
+
+A sink connector never reads raw bytes from Kafka. The Connect worker consumes
+each record and runs its **key converter** and **value converter** first,
+turning raw bytes into Connect's internal data model (a value plus an optional
+schema) before handing the record to the sink task:
 
 ```text
- schemas.enable=true (the shipped default):
-   {"schema": {"type": "struct", "fields": [...]},
-    "payload": {"order_id": "o-9001", "carrier": "dhl", ...}}
-
- schemas.enable=false:
-   {"order_id": "o-9001", "carrier": "dhl", ...}
+  shipments (bytes) -> [Converter] -> Connect Record -> [Sink]
 ```
 
-With `true`, every record must be that envelope, so that sinks which need types (a
-JDBC table, say) know them. Applications almost never write it; it is what Connect
-writes when a source connector uses `JsonConverter` with the default. The worker
-config Kafka ships, `config/connect-distributed.properties`, sets
-`value.converter.schemas.enable=true`, and this lab's worker keeps that default.
+`JsonConverter` supports two completely different JSON wire formats, controlled
+by `schemas.enable`:
 
-Converter settings belong to the connector that needs them. A connector config may
-name its own converters and pass them settings, prefixed with `key.converter.` or
-`value.converter.`:
+```text
+  schemas.enable=true (Connect worker default):
+    {"schema": {"type": "struct", "fields": [...]},
+     "payload": {"order_id": "o-9001", "carrier": "dhl"}}
+
+  schemas.enable=false (schemaless plain JSON):
+    {"order_id": "o-9001", "carrier": "dhl"}
+```
+
+When `schemas.enable=true`, `JsonConverter` expects every JSON message to be a
+two-field envelope containing `"schema"` and `"payload"` — the format another
+Connect source connector writes by default so typed sinks (like a JDBC
+connector) know column types. Regular application producers almost never emit
+that envelope; they write plain JSON objects. Because Kafka's default
+`connect-distributed.properties` sets `value.converter.schemas.enable=true`,
+any sink using `JsonConverter` on application-produced JSON fails unless you
+override it.
+
+## Scoping converter settings per connector
+
+Rather than changing the shared worker defaults, configure each converter
+directly inside the connector JSON using the `key.converter.` or
+`value.converter.` prefix:
 
 ```json
 "value.converter": "org.apache.kafka.connect.json.JsonConverter",
 "value.converter.schemas.enable": "false"
 ```
 
-`StringConverter` is the other way out when the sink only needs the text: it hands
-the connector the bytes as a string, whatever they contain.
+Here, `value.converter` selects `JsonConverter` for the value side, and
+`value.converter.schemas.enable` passes `schemas.enable=false` specifically to
+that value converter. If a sink only needs the raw text without parsing JSON at
+all, `StringConverter` is an even simpler alternative — it passes the UTF-8
+bytes straight through as a string.
+
+> [!TIP]
+> Always keep `key.converter` and `value.converter` independent. Topics whose
+> values are JSON objects almost always have plain-text keys like `o-9001` —
+> which are not valid JSON and should stay on `StringConverter`.
 
 ## Common traps
 
-- `"schemas.enable": "false"` without the prefix. The worker passes it to no
-  converter, and the task fails exactly as before.
-- Fixing it in the worker's config. Every connector on that worker changes, and
-  the next one that writes the envelope breaks instead.
-- `JsonConverter` on keys that are plain text such as `o-9001`. They are not JSON
-  at all; keep keys on `StringConverter`.
+- **Writing `"schemas.enable": "false"` without the `value.converter.`
+  prefix**: Connect only forwards prefixed keys to the converter, so an
+  unprefixed setting is silently ignored and the task keeps crashing.
+- **Changing `value.converter.schemas.enable` in the worker config**: a worker
+  is shared by many connectors; flipping the worker default fixes this sink
+  while breaking other connectors that rely on schema envelopes.
+- **Using `JsonConverter` for plain-text keys**: a bare key like `o-9001` is
+  not valid JSON (it has no quotes), so `JsonConverter` fails to parse it. Keep
+  plain-text ID keys on `StringConverter`.
 
 ## Try it
 
-The starter sinks `shipments` into `warehouse.txt` with `JsonConverter` and the
-worker's default for `schemas.enable`. Change the connector's config so the task reads
-the shipping service's records.
+`starter.json` sinks `shipments` into `warehouse.txt` using `JsonConverter`
+with the worker's default `schemas.enable=true`. Update the connector config so
+the task decodes the shipping service's plain JSON records cleanly.
 
 ### What to look for
 
-The task RUNNING instead of FAILED, and twelve lines in the warehouse file, one per
-shipment.
+`to-warehouse` and its task stay `RUNNING` instead of `FAILED`, and
+`warehouse.txt` receives all 12 shipment lines (`o-9001` through `o-9012`).

@@ -50,64 +50,94 @@ checks:
     pass: "`payments-dlq` holds the 3 bad records, each with the exception and source offset in its headers."
 ---
 
-A legacy billing system was pointed at `payments` and wrote three records in its own
-format, `PAY;o-old-0;1999`, among the JSON. The payments app reads them with a JSON
-serde, and its stream thread stops on the first one:
+A legacy billing system accidentally got pointed at `payments` and wrote three
+semicolon-delimited records (`PAY;o-old-0;1999`) right into the middle of your JSON
+stream. Your Kafka Streams app reads `payments` with a JSON serde, hits the first
+poison record, and its stream thread immediately dies:
 
 ```text
-stream thread died: org.apache.kafka.streams.errors.StreamsException:
-  Deserialization exception handler is set to fail upon a deserialization error.
+stream thread died: StreamsException:
+  Deserialization exception handler is set to fail
+  upon a deserialization error.
 ```
 
-Restarting does not help: the app resumes from its last commit, reads the same record
-and stops again. On a cluster with several instances, the task moves to the next
-instance, which stops too.
+Restarting the pod does nothing: the app resumes from its last committed offset, reads
+the exact same poison record, and crashes again. In a multi-instance deployment, the
+task rebalances to another pod, which crashes too—a classic **poison-pill outage**.
 
-## Handlers
+## Exception handlers at every stage
 
-Streams has an exception handler for each place a record can fail:
+Kafka Streams provides three pluggable exception handlers corresponding to the three
+places a record can fail:
 
-| Handler setting | Called when |
+| Handler config | Triggered when |
 |---|---|
-| `deserialization.exception.handler` | a source record's key or value cannot be deserialized |
-| `processing.exception.handler` | your code in a processor throws |
-| `production.exception.handler` | a record cannot be written to an output topic |
+| `deserialization.exception.handler` | A source record's key or value bytes fail to deserialize |
+| `processing.exception.handler` | Your topology code (e.g. `mapValues`, `filter`) throws |
+| `production.exception.handler` | Writing an output record to Kafka fails |
 
-Each handler returns whether to **fail** (stop the thread, the default) or
-**continue** (skip the record). The built-in classes are `LogAndFailExceptionHandler`
-and `LogAndContinueExceptionHandler`, plus processing variants of both. Skipping keeps
-the app alive, but a skipped record exists only as a log line and a
-`dropped-records` metric.
+Each handler decides whether to **fail** (stop the stream thread—the safe default) or
+**continue** (skip the bad record and advance the offset). For deserialization errors,
+Kafka Streams ships two built-in implementations in `org.apache.kafka.streams.errors`:
+- `LogAndFailExceptionHandler` (default) — logs the error and stops the thread.
+- `LogAndContinueExceptionHandler` — logs a warning, increments `dropped-records`, and
+  continues processing the next record.
 
-## A dead letter queue
+## Routing poison pills to a Dead Letter Queue (DLQ)
 
-`errors.dead.letter.queue.topic.name` (KIP-1034) tells the built-in handlers to write
-each failed record to a topic, its raw key and value unchanged, with headers that
-say what went wrong: `__streams.errors.exception`, `__streams.errors.message`,
-`__streams.errors.topic`, `__streams.errors.partition`, `__streams.errors.offset` and
-the stack trace. Someone can then fix and replay those records. A custom handler you
-write yourself ignores this setting and decides on its own.
+Simply skipping bad payments keeps the app alive, but silently drops financial data
+into a log line. Starting in Kafka 4.x (KIP-1034), setting
+`errors.dead.letter.queue.topic.name` instructs the built-in exception handlers to
+forward every failed record—raw key and value bytes intact—to a **dead letter queue**
+topic:
+
+```text
+payments -> [JSON serde] --ok---> accepted-payments
+                 |
+              (error)
+                 v
+           payments-dlq  (+ exception, offset, topic headers)
+```
+
+Kafka Streams automatically attaches diagnostic headers to each DLQ record:
+`__streams.errors.exception`, `__streams.errors.message`, `__streams.errors.topic`,
+`__streams.errors.partition`, `__streams.errors.offset`, and the stack trace. An
+operator or automated job can inspect, fix, and replay them later without blocking
+live traffic.
 
 ```java
-p.put(StreamsConfig.DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, ...);
-p.put(StreamsConfig.ERRORS_DEAD_LETTER_QUEUE_TOPIC_NAME_CONFIG, System.getenv("TOPIC_PAYMENTS_DLQ"));
+p.put(
+    StreamsConfig.DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG,
+    LogAndContinueExceptionHandler.class);
+p.put(
+    StreamsConfig.ERRORS_DEAD_LETTER_QUEUE_TOPIC_NAME_CONFIG,
+    System.getenv("TOPIC_PAYMENTS_DLQ"));
 ```
+
+> [!NOTE]
+> `errors.dead.letter.queue.topic.name` applies to Kafka Streams' built-in exception
+> handlers. If you write a custom `DeserializationExceptionHandler`, your handler
+> returns the DLQ records explicitly via `Response.resume(deadLetterQueueRecords)`.
 
 ## Common traps
 
-- Continuing without a dead letter queue. The app is healthy, and the three
-  payments are gone, with nothing to replay them from.
-- Setting the DLQ topic and keeping the fail handler. The bad record is written to the
-  DLQ, and then the thread stops anyway.
-- Catching the exception inside a `mapValues`. Deserialization happens before your
-  code sees the record, so a try/catch there never runs.
+- **Continuing without a DLQ.** The app stays `RUNNING` and alerts stay green, while
+  real customer payments quietly vanish with nothing to replay them from.
+- **Setting the DLQ topic while keeping `LogAndFailExceptionHandler`.** The poison
+  record is written to `payments-dlq`, and then the stream thread stops anyway.
+- **Wrapping `mapValues` in `try/catch` to handle bad bytes.** Deserialization happens
+  *before* any operator runs; a `try/catch` inside your topology never executes when a
+  serde throws.
 
 ## Try it
 
-Make the app continue past records it cannot deserialize, and send them to
-`payments-dlq`.
+Configure `App.java` so deserialization errors do not stop the app and every
+unparseable record is routed to `payments-dlq`.
 
 ### What to look for
 
-`state at the end: RUNNING`, 30 records on `accepted-payments` and 3 on
-`payments-dlq`. The run's output also shows a warning per skipped record.
+Stdout should end with `state at the end: RUNNING` alongside three warning lines for
+the skipped records. In the cluster view, `accepted-payments` should hold all 30 valid
+payments, and `payments-dlq` should hold the 3 legacy records with `__streams.errors.*`
+headers attached.
+

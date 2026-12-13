@@ -41,62 +41,74 @@ checks:
     title: The program exits cleanly
 ---
 
-The notifications team launches a new service that emails a confirmation for
-every order. It works in testing: new orders get their email within a second.
-In production it turns out the 60 orders placed this morning, before the
-service started, never got one. Nothing failed; the consumer just never saw
-them.
+The notifications team launches a new `emails` service that sends an order
+confirmation for every record on `orders`. Staging looks great: every test
+order placed after the service boots gets an email in under a second. Then they
+deploy to production at noon—and discover that the 60 orders placed earlier
+that morning never received a confirmation. No errors were logged, and the
+consumer never saw them.
 
-## A position nobody has stored
+## When a group has no saved position
 
-A consumer group remembers where it is by committing offsets. A group that has
-never committed anything has no position, and the client has to pick one. That
-is what `auto.offset.reset` decides. Its doc string in `ConsumerConfig.java`:
+Normally, when a consumer joins a group, it asks the broker: "What offset did
+this group last commit for each of my partitions?" It then resumes from that
+saved checkpoint.
 
-> What to do when there is no initial offset in Kafka or if the current offset
-> does not exist any more on the server (e.g. because that data has been
-> deleted)
+A brand-new `group.id` has never committed anything, so the broker has no
+position on file. (The same thing happens if a group's old committed offset has
+since been deleted by topic retention.) In either case, the consumer must fall
+back to `auto.offset.reset` to decide where to place its initial fetch
+position:
 
-| Value | A group with no committed offset starts at |
+| Value | Where a group with no valid committed offset starts |
 |---|---|
-| `latest` (the default) | the end of each partition: only records written from now on |
-| `earliest` | the log start: everything the topic still holds |
-| `none` | nowhere: the consumer gets an error instead |
+| `latest` (default) | The log end of each partition—only records written *after* the group joins |
+| `earliest` | The log start of each partition—all retained history plus new records |
+| `error` (or `none` in Java) | Nowhere—the client surfaces an error so your code decides what to do |
 
-The Java client also accepts `by_duration:<ISO-8601 duration>`, a point in time
-back from now. librdkafka spells `earliest` and `latest` also as `smallest` and
-`largest`.
+Some clients also support `by_duration:<ISO-8601 duration>` to start a fixed
+window back from now, and librdkafka accepts `smallest` and `largest` as
+aliases for `earliest` and `latest`.
 
 ```text
 orders p0:  [0][1][2] ... [19] | new records ->
-             ^ earliest          ^ latest (default)
+             ^                   ^
+             earliest            latest (default)
 ```
 
-The lab's evidence script wrote 100 records, then started a new group with the
-defaults: it read 0 of them.
+With the default `latest`, the new `emails` consumer jumped straight past all
+60 existing orders to the end of each partition and waited for fresh traffic.
 
-The setting only applies when there is no committed offset (or the committed
-one has been deleted by retention). Once the group has committed, it resumes
-from there whatever `auto.offset.reset` says. So changing it on an existing
-group changes nothing, and renaming a `group.id` throws the position away.
+> [!NOTE]
+> `auto.offset.reset` is a fallback, not a permanent starting rule. Once a
+> group commits an offset on a partition, it resumes from that committed offset
+> on every future restart—regardless of what `auto.offset.reset` is set to.
+> Changing `auto.offset.reset` on an existing group does nothing, whereas
+> renaming `group.id` creates a brand-new group with no saved offsets.
 
 ## Common traps
 
-- **Trusting the default.** `latest` is right for a live dashboard that only
-  cares about now, and wrong for anything that must handle every record.
-- **Testing with a fresh topic.** If the topic is empty when the group starts,
-  `latest` and `earliest` behave the same. The difference appears on the first
-  deploy against real data.
-- **Seeking to the beginning on every start** to "be safe". That reprocesses
-  everything the group has already committed, on every restart.
+- **Trusting the `latest` default for backfill-sensitive services.** `latest`
+  makes sense for a live metrics ticker that only cares about what happens
+  from now on. For email confirmations, billing, or search indexing, `latest`
+  silently drops every record written before the first deploy.
+- **Testing only against an empty topic.** If you create a fresh topic and
+  start the consumer before producing test records, `latest` and `earliest`
+  behave identically. The bug stays hidden until you deploy against a topic
+  that already holds production data.
+- **Hard-coding a `seek` to the beginning on every startup.** Calling `seek()`
+  to offset 0 to "be safe" overrides the group's committed offsets on every
+  restart and reprocesses the entire topic history every time a pod recycles.
 
 ## Try it
 
-`orders` holds 60 orders when your program starts, and 10 more arrive five
-seconds later. Make the new group `emails` store one confirmation for every
-order on the topic.
+`orders` already holds 60 orders when your program starts, and 10 more orders
+arrive five seconds later. Update the starter's consumer configuration so the
+new `emails` group processes all 60 existing orders *and* the 10 new ones,
+storing one confirmation per order via `kafkalab.sink()`.
 
 ### What to look for
 
-70 confirmations, one per order. The run's panel shows `emails` committed at
-the end of every partition.
+Your run should store 70 confirmations—one for every order on the topic. In the
+run panel, the `emails` group should show committed offsets at the end of all
+three partitions.

@@ -60,26 +60,35 @@ checks:
     pass: "All 8 records carry `source: legacy-export`."
 ---
 
-The legacy order system exports cancelled order ids, one per line. Services that
-react to cancellations need each record keyed by the order id, so that a cancellation
-lands on the same partition as the rest of that order's events, and they want to know
-where it came from. A source connector reading the file produces records with no key
-and a bare string as the value.
+The legacy order system dumps cancelled order IDs into `cancelled.txt`, one ID
+per line (`o-8003`, `o-8011`, ...). Downstream services reading `cancellations`
+need two things that `FileStreamSourceConnector` does not produce on its own:
 
-You could put a small consumer-producer between the connector and the topic that
-everyone reads. For per-record changes this small, Connect has **single message
-transforms** (SMTs): functions applied to each record inside the connector's task,
-after a source connector produces it and before the converter serializes it (for a
-sink, after the converter and before the connector writes).
+1. Each record **keyed** by its `order_id` as plain text, so cancellations hash
+   to the same partition as other events for that order.
+2. A `"source": "legacy-export"` field stamped onto every value so consumers
+   know which system originated the cancellation.
+
+Out of the box, `FileStreamSourceConnector` emits records with a `null` key and
+a bare string value (`"o-8003"`). Writing and operating a separate
+consumer-producer microservice just to add one field and set a key is overkill.
+
+## Single message transforms (SMTs)
+
+For lightweight, stateless, per-record reshaping, Kafka Connect provides
+**single message transforms** (SMTs). SMTs run in-process inside the connector
+task as an ordered pipeline — after a source connector produces a record and
+before the converter serializes it (or, for a sink, after the converter
+deserializes it and before the sink writes it):
 
 ```text
- file line --> source task --> SMT 1 --> SMT 2 --> ...
-                                                     |
-                               topic <-- converter <-+
+  file line -> [Source Task] -> [SMT 1] -> [SMT 2] -> ...
+                                                       |
+                             cancellations <- [Conv] <-+
 ```
 
-They are configured as a chain. `transforms` names the steps in order, and each step
-takes `transforms.<name>.type` plus its own settings:
+You declare the chain with `transforms` (a comma-separated list of names you
+choose) and configure each step under `transforms.<name>.*`:
 
 ```json
 "transforms": "wrap,stamp",
@@ -90,37 +99,52 @@ takes `transforms.<name>.type` plus its own settings:
 "transforms.stamp.static.value": "legacy-export"
 ```
 
-Most transforms come in a `$Key` and a `$Value` variant, for the side they change.
-The ones that matter here, all in Kafka's `connect-transforms`:
+Most built-in transforms ship in `$Key` and `$Value` variants so you can target
+whichever side of the record you want to reshape. Four transforms from Kafka's
+`org.apache.kafka.connect.transforms` package cover the common reshaping steps:
 
-- `HoistField` wraps the whole key or value in a struct with one named field, so
-  `"o-8003"` becomes `{"order_id": "o-8003"}`.
-- `InsertField` adds a field: a fixed `static.field` and `static.value`, or the
-  record's topic, partition, offset or timestamp.
-- `ValueToKey` replaces the key with a struct built from the listed `fields` of the
-  value.
-- `ExtractField` replaces a struct with the value of one of its fields.
+- **`HoistField$Value` / `$Key`**: wraps a bare value into a struct under one
+  field name (`"o-8003"` becomes `{"order_id": "o-8003"}`).
+- **`InsertField$Value` / `$Key`**: adds a field — either a fixed
+  `static.field` / `static.value`, or record metadata like topic, partition,
+  offset, or timestamp.
+- **`ValueToKey`**: copies one or more `fields` from the value into a new
+  struct on the key (`key` becomes `Struct{order_id=o-8003}`).
+- **`ExtractField$Key` / `$Value`**: unwraps a single `field` out of a struct
+  so the key or value becomes that bare scalar (`"o-8003"`).
 
-SMTs are for small, stateless, per-record changes: renaming, routing, adding a field,
-picking the key. Anything that looks up other data, joins, aggregates or produces
-several records from one belongs in a stream processor, where it can be tested and
-scaled on its own.
+Notice how `ValueToKey` and `ExtractField$Key` work as a pair: `ValueToKey`
+always builds a struct on the key, and `ExtractField$Key` pulls the raw string
+out of that struct so `StringConverter` writes `o-8003` instead of a struct
+representation.
+
+> [!NOTE]
+> Keep SMTs strictly for small, stateless, single-record adjustments (renaming,
+> masking, routing, keying, stamping metadata). Anything needing lookups,
+> joins, aggregations, or fan-out belongs in a real stream processor where it
+> can be unit-tested, versioned, and scaled independently.
 
 ## Common traps
 
-- Stopping at `ValueToKey`. The key is then a struct, which `StringConverter` writes
-  as `Struct{order_id=o-8003}` and nobody else keys by.
-- Ordering the chain wrongly. A transform that needs `order_id` in the value fails
-  if it runs before the one that creates it.
-- Business logic in SMTs. A chain of ten transforms is a program without tests,
-  versioning or a place to debug it.
+- **Stopping after `ValueToKey` without extracting the field**: `ValueToKey`
+  sets the key to a Connect `Struct`. `StringConverter` then serializes it as
+  `Struct{order_id=o-8003}` instead of `o-8003`, which breaks key matching and
+  partition hashing against other topics.
+- **Listing transforms in the wrong order**: transforms execute strictly in the
+  order listed in `"transforms"`. Running `ValueToKey` before `HoistField`
+  fails because `order_id` does not exist on the value yet.
+- **Stuffing business logic into long SMT chains**: a ten-step JSON transform
+  chain is effectively an untestable program hidden inside deployment config.
 
 ## Try it
 
-The starter wraps each line in `{"order_id": ...}`. Extend the chain so every record
-is keyed by its order id as plain text and carries `"source": "legacy-export"`.
+`starter.json` already uses `HoistField$Value` (`wrap`) to turn each file line
+into `{"order_id": "o-80xx"}`. Extend the `transforms` chain so every record on
+`cancellations` is keyed by its plain-text `order_id` and also carries
+`"source": "legacy-export"` in its value.
 
 ### What to look for
 
-Eight records whose keys read `o-80xx` and whose values have both `order_id` and
-`source`.
+`cancellations-import` and its task are `RUNNING`, and `cancellations` holds 8
+records whose keys are plain `o-80xx` strings and whose JSON values contain
+both `order_id` and `"source": "legacy-export"`.

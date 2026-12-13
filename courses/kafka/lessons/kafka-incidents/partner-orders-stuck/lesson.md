@@ -44,11 +44,13 @@ quiz:
       answer: partitioners
       hint: Both updates of a partner order are on `order-updates`. Are they on the same partition?
       explanation: >-
-        Partner orders' `paid` updates are still written by payments, and their
-        `created` updates are now written by the new `partner-api`. Both use the order
-        id as the key, but partner-api is a Java service (murmur2 hash) and payments uses
-        librdkafka's default (CRC32). For most order ids the two hashes pick different
-        partitions, and fulfilment never sees the pair together.
+        Both `created` and `paid` events are present on `order-updates` for every
+        partner order, ruling out missing writes from `payments`, a broken Streams
+        upgrade, or an expired join window. The culprit is a partitioner mismatch
+        between the two producers writing `order-updates`: the new Java `partner-api`
+        service hashes the `order_id` key with Kafka's Java default (`murmur2`), while
+        `payments` (built on `librdkafka`) uses `librdkafka`'s default (`CRC32`). For
+        most partner order IDs, the two hash functions choose different partitions.
     - id: mechanism
       prompt: What is happening?
       options:
@@ -59,14 +61,20 @@ quiz:
       answer: copartition
       hint: Find one partner order id on `order-updates` and note the partition of each of its updates.
       explanation: >-
-        A Kafka Streams join is done per partition: task N reads partition N of its
-        inputs and keeps its own window store. Two records with the same key only meet
-        if every producer put that key on the same partition number. With murmur2 and
-        CRC32 on six partitions about one key in six still lines up by chance, so a few
-        partner orders ship and most do not. On call: make the producers agree (set
-        `partitioner: murmur2_random` on the librdkafka producers, or have one service
-        write both updates), and re-key or replay the partner orders that missed the
-        join.
+        Kafka Streams executes stream-stream joins locally per partition: task N reads
+        partition N and keeps its own isolated window state store. Two records with
+        the same key can only join if every producer maps that key to the exact same
+        partition number (co-partitioning). Because `murmur2` and `CRC32` agree by
+        chance on only ~1 in 6 keys across six partitions, roughly five-sixths of
+        partner orders split their `created` and `paid` events onto different
+        partitions and silently expire out of `fulfilment`'s join window without ever
+        producing a shipment. Immediate remediation: align the partitioner across all
+        producers—configure `partitioner=murmur2_random` on the `librdkafka` producers
+        (or route `created` writes back through a single producer/service)—and replay
+        or re-key the partner orders that missed the join. Long-term prevention:
+        standardize on `murmur2_random` in shared client configs across languages,
+        document partitioner requirements for any multi-producer keyed topic, and
+        alert on the end-to-end `shipments / orders` conversion ratio.
     - id: evidence
       kind: query
       backend: victoriametrics
@@ -83,38 +91,53 @@ quiz:
       hint: "Divide the rate of `kafka_partition_high_watermark{topic=\"shipments\"}` (summed over partitions) by the rate of checkout's `orders_web` and `orders_partner` events."
       placeholder: sum(rate(kafka_partition_high_watermark{topic="shipments"}[5m])) / sum(rate(...))
       explanation: >-
-        Healthy, every order ships and the ratio is about 1 (1.02 on this lab before the
-        release). With partner-api released it fell to about 0.72 to 0.84, settling near
-        the expected 0.79: a quarter of orders are partner orders, and about five in six
-        of those no longer join. Reading `order-updates` for one partner order id
-        shows the split, for example `created` on partition 2 and `paid` on partition 4:
-        68 of the partner orders paid in the first three minutes were split like that,
-        while all 1595 web orders had both updates on one partition.
+        `sum(rate(kafka_partition_high_watermark{topic="shipments"}[5m])) /
+        sum(rate(orders_events_total{service="checkout",event=~"orders_web|orders_partner"}[5m]))`
+        tracks end-to-end order-to-shipment conversion. Healthy, every order ships and
+        the ratio sits right around 1.0 (1.02 on this lab before the release). After
+        `partner-api` rolls out, the ratio drops into the 0.72 to 0.84 band, settling
+        near the theoretical 0.79: partner orders make up 25% of volume, and 5/6 of
+        them (~21% of all orders) fail to join. Inspecting `order-updates` confirms it
+        directly: partner order IDs show `created` on one partition (e.g., partition 2)
+        and `paid` on another (e.g., partition 4)—68 partner orders split in the first
+        three minutes, while all 1,595 web orders kept both updates on the same
+        partition.
 ---
 
-**#fulfilment, 10:30**: *"Orders placed through partners are paid but never ship.
-Web orders ship fine. It started after this morning's releases."*
+**#fulfilment, 10:30**: *"Partner orders are getting charged, but almost none of them
+are generating shipments. Web orders are shipping normally. This started right after
+this morning's releases."*
 
-Every order gets two updates on `order-updates`, both keyed by order id: `created`
-when it is placed and `paid` once payments has charged it. fulfilment, a Kafka Streams
-application, joins the two within two minutes and writes a shipment. This morning
-partner-api went out, a Java service that now writes the `created` update for partner
-orders. A Streams version bump also went out this week.
+Every order produces two updates on `order-updates`, both keyed by `order_id`: a
+`created` event when placed and a `paid` event after `payments` charges it.
+`fulfilment`—a Kafka Streams application—joins the two events within a two-minute
+window and emits a record to `shipments`. Two changes shipped recently: this morning,
+`partner-api` (a new Java service) took over writing `created` updates for partner
+orders, and earlier this week `fulfilment` received a Kafka Streams version bump.
 
 ## How to investigate
 
-- **What share stops shipping?** Compare the rate of records on `shipments` with the
-  rate of orders checkout places, by source (`orders_events_total{service="checkout"}`
-  has `orders_web` and `orders_partner`).
-- **Who writes `order-updates` now?** `kafka-consumer-groups.sh --list` in the
-  console shows the services that read `orders`.
-- **Where do one order's updates land?** Read `order-updates` with
-  `--property print.key=true` from a partition and offset, and look for a partner
-  order's `created` and `paid`. Type `help` in the console for the read-only tools.
+- **Measure the end-to-end drop-off.** In **Explore**, compare the rate of records
+  written to `shipments` (`kafka_partition_high_watermark{topic="shipments"}`) against
+  checkout's incoming web and partner order rates
+  (`orders_events_total{service="checkout"}` with `orders_web` and `orders_partner`).
+  Check when the ratio shifts and what fraction of orders stopped shipping.
+- **Check consumer health and active services.** Verify `kafka_group_lag` for
+  `payments` and `fulfilment` in **Explore**, and run
+  `kafka-consumer-groups.sh --list` in the console to confirm which services are
+  actively consuming `orders` and `order-updates` without falling behind.
+- **Trace a partner order on `order-updates`.** Sample messages with keys using
+  `kafka-console-consumer.sh --topic order-updates --partition <N> --offset <O>
+  --max-messages 10 --property print.key=true`. Look for a single partner `order_id`:
+  verify whether both `created` and `paid` exist, whether their payloads look valid,
+  and which partition each event landed on. Type `help` in the console for all
+  available read-only tools.
 
 ## Your job
 
-1. Press **Start incident**. The platform runs normally for a few minutes; watch
-   shipments against orders. The incident runs for 15 minutes.
-2. Find **when** it started, **where** the cause is and **what** is happening.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. The platform runs normally for a few minutes before the
+   release triggers; watch `shipments` throughput against incoming orders. The
+   incident runs for 15 minutes.
+2. Determine **when** it started, **where** the root cause lives, and **what**
+   mechanism is preventing partner orders from shipping.
+3. Prove your diagnosis with a MetricsQL query in **Explore**.

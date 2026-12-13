@@ -44,66 +44,106 @@ checks:
     pass: The producer id the script printed is the one that held the transaction open.
 ---
 
-The dashboard consumer reads `orders` with read_committed. It has shown
-nothing new for twenty minutes, its lag keeps growing, and every producer of
-`orders` looks healthy. The cause is a transaction that a batch job opened and
-never finished: the job's pod was killed, and the transaction is still open.
+Your real-time orders dashboard (`isolation.level=read_committed`) has shown
+zero new orders for twenty minutes. Consumer lag is climbing steadily, yet
+every checkout producer looks healthy and new orders are landing in the
+partition every second. Restarting the dashboard consumer does nothing—it
+freezes at the exact same offset.
 
-## Why one open transaction stops everyone
+The culprit is a **hanging transaction**: a one-off batch job opened a
+transaction on `orders`, wrote five records, and died before committing or
+aborting—and unlike a long-running service, that job is never coming back to
+restart.
 
-A read_committed consumer reads only up to the **last stable offset** (LSO):
-the first offset that is part of a still-open transaction. Records after it
-wait, even if they were written outside any transaction, because the consumer
-cannot know yet whether the open transaction's records will commit or abort.
+## Why one open transaction stalls every `read_committed` reader
+
+A `read_committed` consumer must deliver records in strict offset order without
+ever exposing uncommitted data. Even when plain (non-transactional) records or
+later committed transactions sit further ahead in the partition, the consumer
+cannot skip past an undecided transaction—it does not yet know whether those
+earlier offsets will commit or abort.
+
+So every `read_committed` reader stops at the **Last Stable Offset (LSO)**: the
+first offset belonging to any still-open transaction.
 
 ```text
-offset:  0 ......... 19 | 20 ... 24 | 25 ......... 34
-         plain records  | open txn  | plain records
-                        ^ LSO: read_committed stops here
+offset: 0 ........ 19 | 20 ... 24 | 25 ........ 34
+        plain records | open txn  | plain records
+        (readable)    ^ (deciding)  (blocked!)
+                      LSO: read_committed stops here
 ```
 
-The broker aborts an open transaction once it is older than its producer's
-`transaction.timeout.ms` (60 s by default in Java, and up to the broker's
-`transaction.max.timeout.ms`, 15 minutes by default). A producer that asked for
-a long timeout and died holds the partition back for all of it. If the
-producer comes back with the same `transactional.id`, `init_transactions()`
-aborts the transaction at once; here it will not come back.
+Normally, one of two safety nets clears an open transaction:
+- **Restarting the producer** with the same `transactional.id` calls
+  `init_transactions()`, which aborts the unfinished transaction immediately.
+- **Transaction timeout:** the broker aborts an idle transaction once it
+  exceeds the producer's `transaction.timeout.ms` (60 seconds by default, up to
+  the broker's `transaction.max.timeout.ms`, which defaults to 15 minutes).
 
-## Finding and aborting it
+When a job requests a long timeout and dies without restarting—or when a
+transaction coordinator bug leaves an orphaned marker—every `read_committed`
+consumer on that partition is stuck at the LSO until an operator intervenes.
 
-`kafka-transactions.sh` works per partition:
+## Finding and aborting a hanging transaction
+
+Kafka ships `kafka-transactions.sh` to inspect and resolve stuck transactions:
 
 ```text
-describe-producers --topic T --partition P   producers that wrote to it
-find-hanging --broker-id B                   open transactions older than a limit
+describe-producers --topic T --partition P
+    List producers with active state on that partition.
+find-hanging --broker-id B
+    Find open transactions older than a broker threshold.
 abort --topic T --partition P --start-offset N
+    Force-write an abort marker for the txn at offset N.
 ```
 
-`describe-producers` prints one row per producer. A producer in an open
-transaction has a number in `CurrentTransactionStartOffset`; that is the
-offset `abort` needs. `abort` writes an abort marker for that producer into
-the partition, so the transaction's records are dropped by read_committed
-readers and the LSO moves on.
+Start with `describe-producers` on the stalled partition. Its output table
+shows one row per producer, including `ProducerId` and
+`CurrentTransactionStartOffset`. Any producer currently holding an open
+transaction has a numeric offset (instead of `None`) in
+`CurrentTransactionStartOffset`.
 
-Aborting is not free: whatever the batch job wrote in that transaction is
-discarded. The job has to run again.
+Passing that offset to `kafka-transactions.sh abort` writes an abort marker for
+that producer directly into the partition. The moment the abort marker lands,
+`read_committed` consumers drop the five aborted records, the LSO advances to
+the end of the log, and the stalled consumers immediately drain the backlog.
+
+> [!WARNING]
+> Manually aborting a hanging transaction unblocks downstream consumers right
+> away, but it permanently discards the uncommitted records inside that
+> transaction. If those records represent real work, the upstream batch job
+> must be re-run.
 
 ## Common traps
 
-- **Restarting the consumer.** It resumes at the same LSO and stops again.
-- **Waiting it out.** With a long `transaction.timeout.ms` that is up to 15
-  minutes of stalled consumers per partition.
-- **Looking at `kafka-consumer-groups.sh` lag only.** It measures to the log
-  end, so it shows the stall but not its cause.
+- **Restarting the stalled consumer.** The consumer reconnects, fetches up to
+  the exact same LSO, and stalls again. The problem is on the partition, not in
+  the consumer process.
+- **Checking `kafka-consumer-groups.sh` lag alone.** Consumer-group lag
+  compares the committed offset against the log end offset (LEO). It confirms
+  that consumers are falling behind, but it will not show you the LSO or the
+  open transaction causing the block.
+- **Waiting out a long timeout in an outage.** A producer configured with the
+  maximum 15-minute `transaction.timeout.ms` freezes every `read_committed`
+  consumer on that partition for the full 15 minutes unless aborted manually.
 
 ## Try it
 
-Your script runs with the Kafka CLI on `PATH`, `client.properties` for your
-run's user, and `$TOPIC_ORDERS`. Find the producer with an open transaction on
-partition 0 of `orders`, abort that transaction, and print a JSON line with
-its `producer_id` and `start_offset`.
+Your script runs with `kafka-transactions.sh` on `PATH`, `client.properties`
+configured for your user, and `$TOPIC_ORDERS` pointing to the `orders` topic.
+
+1. Use `kafka-transactions.sh describe-producers` on partition `0` of
+   `$TOPIC_ORDERS` to find the producer with an open transaction and its
+   `CurrentTransactionStartOffset`.
+2. Run `kafka-transactions.sh abort` for that topic, partition, and start
+   offset.
+3. Print a JSON line containing the hanging transaction's `producer_id` and
+   `start_offset` (for example: `{"producer_id": 1234, "start_offset": 20}`).
 
 ### What to look for
 
-`describe-producers` shows one row with a start offset; after `abort`,
-running it again shows `None` in that column.
+Before `abort`, `describe-producers` shows one row with a numeric
+`CurrentTransactionStartOffset`. After `abort`, running `describe-producers`
+again shows `None` in that column, and a `read_committed` reader can now read
+all 30 non-aborted orders.
+

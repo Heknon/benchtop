@@ -20,13 +20,13 @@ order: 25
 icon: workflow
 color: "#231f20"
 level: beginner to advanced
-topics: [producers, consumers, consumer groups, offsets, idempotence, transactions, exactly-once, Schema Registry, compaction, Kafka Connect, Kafka Streams, share groups, incidents]
+topics: [producers, consumers, consumer groups, offsets, idempotence, transactions, exactly-once, Schema Registry, compaction, Kafka Connect, Kafka Streams, incidents]
 outline:
   - {id: kafka-basics, title: Kafka from zero, summary: "The log, partitions and keys, offsets, retention and what acks protect."}
   - {id: kafka-producing, title: Producing without losing data, summary: "Delivery reports, timeouts, batching, idempotence and where keys land."}
-  - {id: kafka-consuming, title: Consuming correctly, summary: "Commits, liveness, rebalances, lag, replay, poison records, retries and share groups."}
+  - {id: kafka-consuming, title: Consuming correctly, summary: "Commits, liveness, rebalances, lag, replay, parallel workers, poison records and retries."}
   - {id: kafka-eos, title: Delivery guarantees and transactions, summary: "Idempotent sinks, transactions, exactly-once pipelines, fencing and the outbox."}
-  - {id: kafka-data, title: Data contracts and integration, summary: "Serialization, Schema Registry and evolution, compaction, event design and Connect."}
-  - {id: kafka-streams, title: Kafka Streams, summary: "Topologies, state, joins, windows and time, and running Streams apps in production (Java)."}
-  - {id: kafka-production, title: Clients in production, summary: "TLS, SASL and ACLs, performance, client metrics, testing, asyncio and failover."}
+  - {id: kafka-data, title: Data contracts and integration, summary: "Serialization, Schema Registry and evolution, compaction, tombstones and Connect."}
+  - {id: kafka-streams, title: Kafka Streams, summary: "Topologies, state, joins, windows and running Streams apps in production (Java)."}
+  - {id: kafka-production, title: Clients in production, summary: "TLS, SASL and ACLs, client statistics, hot partitions, quotas and asyncio."}
   - {id: kafka-incidents, title: Incidents, summary: "Seven incidents on a live order platform, diagnosed from Kafka's own signals."}

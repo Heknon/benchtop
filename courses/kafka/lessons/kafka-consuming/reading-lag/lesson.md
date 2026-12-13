@@ -35,13 +35,17 @@ checks:
     title: The program exits cleanly
 ---
 
-The on-call channel asks "is payments behind?" and the dashboard shows a single
-number for the whole group. To answer properly you need lag per partition: one
-partition far behind is a different problem from all of them a little behind.
+"Is `payments` falling behind?" asks the on-call engineer. The executive
+dashboard shows a single summed number—`164`—which tells you almost nothing. Is
+every partition ~40 records behind and draining steadily, or is one single
+partition stuck at 100 records behind while the other three sit at zero?
 
-## Two offsets per partition
+To diagnose real consumer problems, you always inspect lag **per partition**.
 
-**Lag** is how many records the group has not consumed yet, per partition:
+## How lag is calculated
+
+For any given partition, **consumer lag** is the number of unread records
+between where the group last committed and the current end of the log:
 
 ```text
 lag = log end offset (high watermark) - committed offset
@@ -51,49 +55,79 @@ partition 1:  [0] ... [36] [37] ... [99] | 100
               lag = 100 - 37 = 63
 ```
 
-- The **log end offset**, or high watermark, is the offset the next record will
-  get, so it is one past the last record. `OffsetSpec.latest()` asks for it.
-- The **committed offset** is the offset of the next record the group will read,
-  also "one past" what it finished. The two line up, so there is no `- 1`.
+Notice there is no `- 1` anywhere in that formula, because both numbers use the
+same "next offset" convention:
 
-`kafka-consumer-groups.sh --describe --group payments` prints the same three
-columns: `CURRENT-OFFSET` (committed), `LOG-END-OFFSET` and `LAG`. A partition the
-group never committed shows `-` there.
+- **Log end offset (high watermark)**: the offset that will be assigned to the
+  *next* record written to the partition (one past the last existing record).
+- **Committed offset**: the offset of the *next* record the consumer group will
+  read (one past the last record it finished).
 
-In Python the Admin API has both halves:
+When a group has caught up completely on a 100-record partition (`0..99`), its
+committed offset is `100` and the log end offset is `100`, giving `100 - 100 = 0`.
+
+## Reading both halves from the Admin API
+
+The CLI command `kafka-consumer-groups.sh --describe --group payments` prints
+`CURRENT-OFFSET`, `LOG-END-OFFSET`, and `LAG` for every partition (showing `-`
+if a partition has no committed offset yet). Under the hood, it makes the same
+two calls available in Python's `AdminClient`:
 
 ```python
-res = admin.list_consumer_group_offsets([ConsumerGroupTopicPartitions(group)])[group].result(15)
-# res.topic_partitions: TopicPartition(topic, partition, offset) per committed partition
+# 1. Committed offsets for the group
+res = admin.list_consumer_group_offsets(
+    [ConsumerGroupTopicPartitions(group)]
+)[group].result(15)
+# res.topic_partitions: TopicPartition(topic, partition, offset)
 
-futures = admin.list_offsets({TopicPartition(topic, p): OffsetSpec.latest() for p in partitions})
-# one future per partition, whose result has .offset
+# 2. Log end offsets (high watermarks) for every partition
+futures = admin.list_offsets({
+    TopicPartition(topic, p): OffsetSpec.latest()
+    for p in partitions
+})
+# each future resolves to an object with .offset
 ```
 
-A partition with no committed offset is either missing from the first answer or
-has a negative offset. What it means depends on the group's
-`auto.offset.reset`; for a group that will start at the beginning, every record
-on the partition is still to be read.
+Walk through what happens for a partition that the group has **never committed**
+(for example, a new partition or one a consumer has not touched yet): it is
+either absent from `list_consumer_group_offsets` or carries a negative offset.
+To get the full list of partitions on the topic, inspect topic metadata (or
+`describe_topics`) instead of iterating only over the keys that already have a
+commit. For a group that reads from the beginning, an uncommitted partition's
+lag is the full distance from the log start (`0` here) to the log end.
 
-Lag counts records, not time. A partition with a lag of 100 is fine if 100
-records take a second, and a disaster if each one takes a minute.
+> [!NOTE]
+> Lag measures **records**, not **time**. A lag of 100 records is invisible if
+> your consumer processes 500 records per second, but it is a 100-minute outage
+> if each record takes a minute to process. Pair record lag with a processing
+> rate or oldest-record timestamp alert in production.
 
 ## Common traps
 
-- **Subtracting from the wrong end.** `OffsetSpec.earliest()` is the log start,
-  not the end.
-- **An off-by-one.** The high watermark is already one past the last record.
-  Subtracting 1 from it reports a fully consumed partition as `-1` behind.
-- **Skipping partitions with no commit.** They are often the most behind.
+- **Querying `OffsetSpec.earliest()` instead of `OffsetSpec.latest()`.**
+  `earliest()` returns the log start offset (usually `0`), not the high
+  watermark—subtracting committed from `0` gives nonsense negative numbers.
+- **Adding a `- 1` adjustment.** Because both log end offset and committed
+  offset point one past the last record, subtracting `1` makes a completely
+  caught-up partition report a lag of `-1`.
+- **Iterating only over partitions that have a committed offset.** If you loop
+  over `committed.keys()`, any partition the group has never committed simply
+  vanishes from your report—even though it often has the largest backlog of
+  all.
 
 ## Try it
 
-The group `payments` has committed offsets on three of the four partitions of
-`orders`; each partition holds 100 records. Finish the starter so it prints one
-JSON line with `lag`, mapping each partition number to its lag.
+`orders` has four partitions holding 100 records each (`0..99`). The `payments`
+group has committed offsets on three of those partitions and has never
+committed on the fourth.
+
+Complete the starter so it fetches the high watermark for all four partitions,
+computes the lag for every partition (including the uncommitted one), and
+prints a single JSON line with `lag` (mapping each partition number to its lag)
+and `total`.
 
 ### What to look for
 
-Four entries, one per partition, which add up to a total in the low hundreds.
-The run's panel shows the topic's offsets and the group's commits, so you can
-check one partition by hand.
+Your JSON output should contain four partition entries (`0` through `3`) whose
+lags sum to `164`. You can cross-check any partition against the topic offsets
+and group commits shown in the run panel.

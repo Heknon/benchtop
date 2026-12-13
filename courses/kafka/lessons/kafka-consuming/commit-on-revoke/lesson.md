@@ -44,71 +44,99 @@ checks:
     committed: end
 ---
 
-The payments consumer commits every 200 records: committing after every record
-costs a round trip each, and 200 is a good batch. It is correct when nothing
-changes. Then the team scales from one pod to two, and for a few seconds after
-each deploy some orders are charged twice.
+To avoid paying a broker round trip on every single record, the payments
+consumer commits offsets in batches of 200. During steady traffic it works
+flawlessly. Then the team scales from one pod to two during a busy afternoon—and
+for a few seconds after every deploy or autoscale event, dozens of orders get
+charged twice.
 
-## What a rebalance does to work in flight
+## What a rebalance does to uncommitted work
 
-When a member joins or leaves, the group **rebalances**: partitions are taken
-from some members and given to others. The member that receives a partition
-starts reading it at the group's **committed** offset. Anything the old owner
-processed after its last commit is processed again.
+When a new member joins a consumer group (or an existing one leaves), Kafka
+**rebalances** partitions across the group. Whoever receives a partition begins
+reading from the group's last **committed offset** on the broker—not from where
+the previous owner's in-memory loop happened to be.
+
+Any record the old owner already processed since its last commit is invisible
+to the new owner, so the new owner reads and processes it all over again:
 
 ```text
-member A: processed o-0 .. o-149, last commit at offset 0
+member A: processed o-0..o-149 (last commit: offset 0)
           |
-          rebalance: p0 -> member B
+          rebalance: partition 0 moves to member B
           |
-member B: starts p0 at committed offset 0 -> o-0 .. o-149 again
+member B: starts p0 at committed offset 0 -> replays o-0..149
 ```
 
-The client tells you before it takes partitions away. In the Java client this
-is `ConsumerRebalanceListener.onPartitionsRevoked`; its doc string gives the
-reason it exists: "By saving offsets in the onPartitionsRevoked(Collection)
-call we can ensure that any time partition assignment changes the offset gets
-saved." In confluent-kafka the callbacks are arguments of `subscribe()`:
+## Saving your progress in `on_revoke`
+
+Before the client hands a partition back to the group, it gives your code one
+last chance to flush state and save offsets via a **rebalance callback**. In
+`confluent-kafka`, you pass `on_assign` and `on_revoke` to `subscribe()`:
 
 ```python
 def on_revoke(consumer, partitions):
-    consumer.commit(asynchronous=False)  # what this member has processed
+    consumer.commit(asynchronous=False)
 
-consumer.subscribe([kafkalab.topic("orders")], on_assign=on_assign, on_revoke=on_revoke)
+consumer.subscribe(
+    [kafkalab.topic("orders")],
+    on_assign=on_assign,
+    on_revoke=on_revoke,
+)
 ```
 
-The callbacks run inside `poll()`, on your thread, between two records. So when
-`on_revoke` runs, the record you last got from `poll()` has been processed, and
-`commit()` with no arguments commits exactly up to it. Commit synchronously: the
-partitions belong to someone else the moment the callback returns.
+Walk through why this works cleanly:
 
-With the **eager** protocol (the `range` and `roundrobin` assignors), every
-member gives up all its partitions at the start of each rebalance and gets a new
-set at the end, even if it is the same set. The cooperative lesson shows the
-alternative.
+- **Runs on your poll thread.** `on_revoke` is invoked *inside* `poll()`,
+  between two records. When it runs, your loop has already finished processing
+  the last record returned by `poll()`, so calling `commit()` with no arguments
+  saves the exact offset of everything you completed.
+- **Must be synchronous.** Use `asynchronous=False` so the broker confirms the
+  commit *before* `on_revoke` returns. The moment the callback returns, the
+  consumer relinquishes ownership and another member can start reading those
+  partitions.
+- **Reset your batch counter if you track one.** If your loop counts records
+  since the last commit, reset that counter after committing in `on_revoke` so
+  your book-keeping stays accurate.
 
-There is also `on_lost`: called when the partitions were already taken (the
-member was evicted, as in the max.poll.interval.ms lesson). A commit there fails
-because the member no longer owns them.
+With the **eager** protocol (`range` and `roundrobin` assignors), every member
+revokes *all* of its partitions at the start of a rebalance and receives a fresh
+assignment at the end—even for partitions it ends up keeping. The next lesson
+explores cooperative rebalancing, which revokes only the partitions that
+actually move.
+
+> [!NOTE]
+> There is also an `on_lost` callback for exceptional cases where partitions
+> were *already* taken away (for example, after exceeding
+> `max.poll.interval.ms`). Inside `on_lost`, committing will fail because this
+> member no longer owns the partitions.
 
 ## Common traps
 
-- **Committing only on a counter or a timer.** Correct between rebalances,
-  wrong at every rebalance.
-- **An asynchronous commit in `on_revoke`.** On this lab one still worked,
-  because librdkafka happened to send it before rejoining. Nothing promises that,
-  and an error in it goes unseen; a synchronous commit raises.
-- **Slow work in the callback.** The whole group waits for every member's revoke
-  to finish.
+- **Committing only on a counter or a timer.** A batch counter of 200 is fine
+  while membership is static, but any rebalance that lands at record 149 replays
+  all 149 records on the new owner.
+- **Using an asynchronous commit inside `on_revoke`.** An async commit returns
+  immediately without waiting for the broker. If it arrives late—after the new
+  owner has already started reading or committed—you either get duplicate
+  processing or a silent failure.
+- **Doing slow work inside `on_revoke`.** Under an eager rebalance, the entire
+  group is paused waiting for every member's revoke callback to finish. Keep it
+  fast: flush and commit, nothing more.
 
 ## Try it
 
-Three seconds after your consumer starts, the lab starts a second member in
-`payments`. It takes one partition for five seconds, processes nothing, and
-leaves. Make the starter commit what it has processed when its partitions are
-revoked, so that no order is processed twice.
+`orders` holds 300 orders across two partitions. Three seconds after your
+consumer starts, a second member joins `payments`, takes one partition for five
+seconds (without processing anything), and then leaves.
+
+Update the starter so that `on_revoke` commits the work processed since the
+last batch commit before partitions are handed off, ensuring no order is
+processed twice across the rebalance.
 
 ### What to look for
 
-The output shows `revoked`, then `assigned` with one partition, then both again
-when the lab's member leaves. The sink holds 300 orders, each once.
+Your output should print `revoked` followed by `assigned` with one partition
+when the second member joins, and both callbacks again when it leaves. The sink
+should hold all 300 unique orders with zero duplicates, and `payments` should
+finish with committed offsets at the end of both partitions.

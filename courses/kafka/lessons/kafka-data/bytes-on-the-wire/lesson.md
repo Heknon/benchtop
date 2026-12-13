@@ -51,28 +51,41 @@ checks:
     title: The program exits cleanly
 ---
 
-A broker never looks inside a record. To Kafka, a key and a value are byte arrays,
-and the cluster stores and returns exactly the bytes it was given. Whatever turns
-your `dict` into those bytes decides who can read them: a Python-only format such as
-`repr()` or `pickle` works until the first consumer written in Java, Go or SQL shows
-up, and then every record on the topic is noise to it.
+A checkout service in Python writes orders to `orders`. Weeks later, the
+warehouse team deploys a Go consumer on the same topic — and every single
+message fails to parse. When you inspect the raw bytes on the broker, you see
+`b"{'order_id': 'o-1001', 'paid': True}"`. Python's `repr()` looked fine in a
+terminal, so nobody noticed it was never valid JSON.
+
+Kafka itself will not catch this. A broker never parses or validates a record's
+contents. To Kafka, a key and a value are opaque byte arrays: the cluster
+stores the exact bytes a producer hands it and hands those exact bytes to every
+consumer. Whatever turns your in-memory object into bytes decides which other
+programs can ever read the topic.
 
 ```text
- order --serializer--> bytes --> topic --> bytes
- (dict)                                       |
-                                       deserializer
-                                              |
-                                  object (any language)
+  order (dict)                      bytes on broker
+       |                                   |
+  [serializer] -----> bytes -----> [orders topic]
+                                           |
+                                    [deserializer]
+                                           |
+                                 object (Go, Java, SQL)
 ```
 
-The **serializer** is the producer's half of that contract and the **deserializer**
-the consumer's. They have to agree on a format, and nothing in Kafka checks that they
-do: a mismatch shows up as a consumer that crashes, or worse, one that reads garbage.
+The **serializer** is the producer's half of the format contract; the
+**deserializer** is the consumer's half. Both sides must agree on the wire
+format out of band. When they disagree, Kafka happily delivers the bytes and
+the consumer either crashes on decode or silently reads garbage.
 
-`SerializingProducer` is the confluent-kafka producer with serializers built in. You
-give it a `key.serializer` and a `value.serializer`, each a callable that takes the
-object and a `SerializationContext` (which topic, key or value) and returns bytes.
-`produce()` calls them before the record joins the local queue:
+## Wiring serializers into `SerializingProducer`
+
+`SerializingProducer` wraps the confluent-kafka producer so you attach a
+`key.serializer` and a `value.serializer` once at construction time. Each
+serializer is a callable taking `(obj, ctx)` — the Python value and a
+`SerializationContext` (carrying the topic name and whether this is a key or a
+value) — and returning `bytes`. `produce()` invokes both before the record
+enters the producer's local send buffer:
 
 ```python
 from confluent_kafka import SerializingProducer
@@ -80,38 +93,57 @@ from confluent_kafka.serialization import StringSerializer
 
 producer = SerializingProducer(kafkalab.client_config(
     key_serializer=StringSerializer("utf_8"),
-    value_serializer=lambda order, ctx: json.dumps(order).encode(),
+    value_serializer=lambda order, ctx: json.dumps(order).encode("utf-8"),
 ))
 producer.produce(kafkalab.topic("orders"), key="o-1001", value=order)
 ```
 
-`StringSerializer` encodes text with a codec, UTF-8 by default. The library also has
-`IntegerSerializer` and `DoubleSerializer`, which write big-endian binary: 4 or 8
-bytes that only a reader expecting exactly that can decode. Keys are usually ids, and
-ids are best sent as text, because the key is also what other tools print, compare
-and hash.
+Walk through what happens on that `produce()` call:
 
-A failure inside a serializer raises `KeySerializationError` or
-`ValueSerializationError` from `produce()` itself, before anything is sent. A broker
-error arrives later, in the delivery report. When a send fails, that tells you which
-side to look at.
+1. `StringSerializer("utf_8")` turns `"o-1001"` into the 6 UTF-8 bytes
+   `o-1001` — no surrounding quotes, no Python escaping.
+2. The value serializer runs `json.dumps(order)` to produce standard JSON
+   (double quotes, `true`/`null`, native numbers) and encodes it as UTF-8 bytes.
+3. Only after both succeed does the record join the producer's local queue to
+   be batched and sent to the broker.
+
+The `confluent_kafka.serialization` module also ships `IntegerSerializer` and
+`DoubleSerializer`, which write 4-byte or 8-byte big-endian binary numbers.
+Those are compact, but only a consumer expecting that exact binary width can
+decode them. For keys — which are almost always entity IDs — plain UTF-8 text
+is usually the right choice: every language can read it, CLI tools print it
+cleanly, and partition hashing stays easy to inspect and reproduce.
+
+> [!NOTE]
+> Serialization happens synchronously inside `produce()`, before any network
+> I/O. A bad value raises `KeySerializationError` or `ValueSerializationError`
+> right at the call site, whereas broker or network errors arrive later in the
+> delivery callback. That split tells you immediately whether to debug your
+> data or the cluster.
 
 ## Common traps
 
-- `str(order)` and `repr(order)` look like JSON in a terminal, but they use single
-  quotes, `True` and `None`. `json.loads` rejects them.
-- `repr()` of a string adds the quotes: the key becomes `'o-1001'`, which matches no
-  other service's id.
-- Turning every field into a string on the way out (`str(amount)`) makes the value
-  valid JSON whose numbers are now text. Every consumer has to guess them back.
+- **Using `str(order)` or `repr(order)` for JSON**: they look like JSON at a
+  glance, but Python emits single quotes, `True`/`False`, and `None`. Any
+  standard JSON parser in Go, Java, or Python (`json.loads`) rejects them at
+  runtime.
+- **Passing keys through `repr()`**: `repr("o-1001")` wraps the string in
+  literal quote characters, putting `'o-1001'` on the wire instead of `o-1001`.
+  Downstream joins and lookups against `"o-1001"` silently miss every key.
+- **Stringifying numeric fields before encoding**: converting `amount_cents` to
+  `"1999"` produces valid JSON, so nothing crashes on write, but every consumer
+  now receives text where it expects a number and either fails type checks or
+  falls back to brittle string parsing.
 
 ## Try it
 
-The starter reads twenty orders from `orders.jsonl` and produces them with one
-serializer for both key and value. Give the producer a key serializer that writes the
-order id as UTF-8 text and a value serializer that writes the order as JSON.
+The starter reads twenty orders from `orders.jsonl` and uses one `to_bytes`
+function (backed by `repr()`) for both key and value. Replace it so the
+producer writes each order ID as plain UTF-8 text for the key and each order
+dict as valid JSON for the value.
 
 ### What to look for
 
-Twenty records on `orders`. In the run's panel each key reads `o-10xx` with no
-quotes, each value is a JSON object, and `amount_cents` is a plain number.
+Twenty records on `orders`. In the run's panel, each key reads `o-10xx` with no
+extra quotes, each value decodes as a JSON object, and `amount_cents` is a
+plain number rather than a quoted string.

@@ -16,7 +16,7 @@ kafka:
 runtime:
   timeout: 40
 hints:
-  - "`TopicConfig.java` lists every topic setting with its documentation. Look for the one that chooses between deleting old segments and compacting them."
+  - Look for the topic configuration setting that chooses between deleting old segments by age and compacting them by key.
   - The cleaner never touches the segment the broker is still writing to. How long does a segment stay open by default?
   - The cleaner also waits until enough of a log is dirty. Which setting says how much is enough?
 checks:
@@ -53,71 +53,106 @@ checks:
     title: The program exits cleanly
 ---
 
-An order's status changes five times on its way to the customer. A service that
-needs "the current status of every order" can read every change from the beginning
-and keep the last one per order, but on a topic that keeps everything for a week the
-replay grows with traffic, and once retention deletes a segment, the orders whose
-only record was in it are gone from the table.
+An order moves through five statuses (`created`, `paid`, `packed`, `shipped`,
+`delivered`). A support dashboard wants to boot up, read `order-status` from
+the beginning, and hold the current status of every order in memory. On a
+normal topic with time-based retention (`cleanup.policy=delete`), two things go
+wrong: the replay grows linearly with every historical update, and the moment
+retention expires an old segment, any quiet order whose last update lived in
+that segment vanishes from the dashboard entirely.
 
-A **compacted topic** keeps, for each key, at least the latest record, and over time
-drops the older ones. It behaves like a table you can replay: the key is the primary
-key and the newest value is the row.
-
-```text
- written:    o1:created o2:created o1:paid o1:packed o2:paid
- compacted:                                o1:packed o2:paid
-```
-
-`cleanup.policy` chooses what the broker does with old data: `delete` (the default)
-drops whole segments after `retention.ms`, `compact` keeps the latest value per key,
-and `compact,delete` does both.
-
-Compaction is lazy, and it works on segments. A partition's log is a series of
-segment files; the broker appends to the newest, the **active segment**, and starts a
-new one after `segment.ms` (7 days by default) or `segment.bytes`. The log cleaner, a
-background thread on each broker, only compacts closed segments, and only when the
-dirty share of the log (written since the last clean) exceeds
-`min.cleanable.dirty.ratio` (0.5 by default):
+A **compacted topic** (`cleanup.policy=compact`) solves both problems. Instead
+of deleting whole segments by age, the broker keeps at least the latest record
+for every key indefinitely and discards older superseded values for that key.
+The topic behaves like a replayable key-value table: the key is the primary
+key, and the newest value for that key is the current row.
 
 ```text
- [ seg 0 ][ seg 1 ][ seg 2 ][ seg 3 ][ active ]
- |<------ cleaner may compact ----->| never touched
+  written:    o1:created  o2:created  o1:paid  o1:packed  o2:paid
+  compacted:                                   o1:packed  o2:paid
 ```
 
-So a compacted topic with the defaults may not compact anything for a week, and the
-active segment always holds whatever was written last, duplicates included. A reader
-still has to keep the last value per key; compaction bounds how much it reads.
+`cleanup.policy` controls how the broker reclaims space: `delete` (the default)
+drops old segments after `retention.ms`, `compact` deduplicates by key, and
+`compact,delete` does both.
 
-Topics are created with their configuration from code:
+## How the log cleaner actually works
+
+Compaction does not happen synchronously when a producer writes a record. Each
+partition is split into sequential **segment files** on disk. The broker
+appends new records to the newest file — the **active segment** — and only
+closes (rolls) it when it reaches `segment.ms` (7 days by default) or
+`segment.bytes` (1 GiB by default).
+
+A background broker thread called the **log cleaner** scans only **closed**
+segments, never the active segment. Even then, it skips a partition until the
+**dirty ratio** (bytes written since the last clean divided by total log size)
+exceeds `min.cleanable.dirty.ratio` (`0.5` by default):
+
+```text
+  [ seg 0 ][ seg 1 ][ seg 2 ][ seg 3 ][ active segment ]
+  |<------- cleaner may compact ------>| never touched
+```
+
+Two practical consequences follow immediately:
+
+1. With default settings, a freshly created compacted topic may not compact a
+   single record for seven days, because all writes sit inside the active
+   segment.
+2. Even after compaction runs, the active segment still holds whatever was
+   written most recently, including duplicate keys. Consumers must still
+   overwrite their local map on each record; compaction bounds replay size
+   rather than guaranteeing a single record per key.
+
+## Configuring a compacted topic from code
+
+You pass topic settings through `NewTopic(..., config={...})` when creating the
+topic with `AdminClient`:
 
 ```python
 from confluent_kafka.admin import AdminClient, NewTopic
 
-topic = NewTopic(name, num_partitions=3, replication_factor=3,
-                 config={"cleanup.policy": "compact", "segment.ms": "1000"})
+topic = NewTopic(
+    name,
+    num_partitions=3,
+    replication_factor=3,
+    config={
+        "cleanup.policy": "compact",
+        "segment.ms": "1000",
+    },
+)
 AdminClient(kafkalab.client_config()).create_topics([topic])[name].result(30)
 ```
 
-The values here are lab-sized so the cleaner works within one run. In production
-`segment.ms` stays in hours or days: every segment is open files on the broker.
+> [!NOTE]
+> Short `segment.ms` values (like `"1000"` ms) are useful in a lab so segments
+> roll and the cleaner runs during a short test. In production, keep
+> `segment.ms` in hours or days: every segment costs open file descriptors and
+> memory-mapped index files on the broker.
 
 ## Common traps
 
-- `cleanup.policy=compact` alone, and nothing shrinks: the records are all still in
-  the active segment, waiting for a roll that is a week away.
-- Records without a key. The broker refuses them on a compacted topic, since there
-  is nothing to compact by.
-- Expecting exactly one record per key. Compaction guarantees at least the latest;
-  until the cleaner runs, and always in the active segment, you see more.
+- **Setting `cleanup.policy=compact` and expecting immediate shrinkage**: if
+  `segment.ms` and `segment.bytes` stay at their defaults, every record sits in
+  the active segment for up to a week and the cleaner cannot touch it.
+- **Producing records with a `None` key**: Kafka rejects unkeyed records on a
+  compacted topic with a broker error because there is no key to compact by.
+- **Assuming a compacted topic contains at most one record per key**:
+  compaction guarantees *at least* the latest value per key. Duplicates remain
+  in the active segment and in uncleaned closed segments until the cleaner
+  reaches them.
 
 ## Try it
 
-The starter creates `order-status` with the default configuration and writes five
-statuses for each of twenty orders, one round every 1.5 seconds. Configure the topic
-so it is compacted, and so the cleaner can get to the closed segments during the run.
+The starter creates `order-status` with default topic settings and writes five
+status transitions for each of 20 orders (100 records total), pausing 1.5
+seconds between rounds. Update the topic configuration so `order-status` is
+compacted and segments roll quickly enough for the log cleaner to compact the
+closed segments within this run.
 
 ### What to look for
 
-All twenty orders end on `delivered`, and the topic holds far fewer than the hundred
-records written. Expect each order to keep two records: the last status in a cleaned
-segment and the final one in the active segment.
+All 20 orders end on `delivered`, each order's `version` only moves forward,
+and the topic holds far fewer than the 100 records written (around 40: one
+compacted record per order in closed segments plus the final `delivered` record
+in the active segment).

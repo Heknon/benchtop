@@ -51,29 +51,51 @@ checks:
     fail: "A step was still refused: the output shows an authorization error."
     pass: "No authorization error in the output."
 ---
-The billing job worked on the shared test cluster. On the production cluster, which runs
-an authorizer, its first run prints a wall of `TopicAuthorizationException` and writes
-nothing. The consumer step fails the same way, and the on-call engineer's first guess,
-"the topic does not exist", is wrong.
+The billing job ran cleanly on the shared staging cluster. On its first deploy to
+production — where Kafka's authorizer is enabled — the producer prints a wall of
+`TopicAuthorizationException` and writes nothing. The consumer fails the same way. The
+on-call engineer's first instinct ("someone forgot to create the `invoices` topic") is
+wrong: the topic exists, but the job is asking for a name its user is not allowed to
+touch.
 
-## How Kafka decides
+## How Kafka authorizes every request
 
-With an **authorizer** on, every request is checked against **ACLs** (access control
-lists): rules of the form "principal P may do operation O on resource R". The principal
-is the authenticated user, `User:run-<id>` on this lab. Resources are topics, consumer
-groups, transactional ids and the cluster itself, named either literally or by
-**prefix**. With no matching ACL the answer is no.
+Authentication (SASL or mTLS) tells the broker *who* you are. **Authorization** decides
+*what* that identity is allowed to do. When an authorizer is active, every request is
+checked against **ACLs** (access control lists) before it touches any data:
 
-What each client needs, as an admin would grant it for this job:
+```text
+Request: User:run-<id>  --[WRITE]-->  Topic: invoices
+   |
+   v
+Authorizer checks ACLs:
+  1. Any matching DENY rule?  --> Reject
+  2. Any matching ALLOW rule? --> Allow
+  3. No matching rule?        --> Reject (default deny)
+```
+
+Each ACL rule specifies four things:
+
+- **Principal** — the authenticated user, such as `User:run-<id>`.
+- **Resource type and name** — a `TOPIC`, `GROUP`, `TRANSACTIONAL_ID`, or `CLUSTER`.
+- **Pattern type** — `LITERAL` (exact name) or `PREFIXED` (any name starting with that
+  prefix).
+- **Operation** — what the principal may do (`READ`, `WRITE`, `DESCRIBE`, `CREATE`,
+  `ALTER`, `ALL`, and so on).
+
+On a shared cluster, operators rarely grant access to `*` (every topic). Instead, each
+team or workload gets a **prefixed namespace** so it can create and use its own topics
+and groups without reading or corrupting another team's data. In a minimal least-privilege
+setup, this billing job would need:
 
 ```text
 producer: WRITE (+DESCRIBE) on topic run-<id>.invoices
-consumer: READ (+DESCRIBE) on topic run-<id>.invoices
-          READ on group run-<id>.billing
+consumer: READ  (+DESCRIBE) on topic run-<id>.invoices
+          READ              on group run-<id>.billing
 ```
 
-The lab gives every run's user ALL on topics, groups and transactional ids whose names
-start with its prefix, with one prefixed ACL per resource type:
+In this lab, every run's user is granted `ALL` on topics, groups, and transactional IDs
+that start with its prefix (`run-<id>.`), using prefixed ACLs equivalent to:
 
 ```text
 kafka-acls.sh --add --allow-principal User:run-<id> --operation All \
@@ -81,47 +103,71 @@ kafka-acls.sh --add --allow-principal User:run-<id> --operation All \
   --resource-pattern-type prefixed
 ```
 
-plus DESCRIBE and IDEMPOTENT_WRITE on the cluster.
+plus `DESCRIBE` and `IDEMPOTENT_WRITE` on the cluster resource.
 
-Creating ACLs needs ALTER on the cluster, which a run's user does not have: trying it
-here failed with `ClusterAuthorizationException`. Listing them needs only DESCRIBE:
+## Inspecting your own permissions
+
+Creating or modifying ACLs requires `ALTER` on the cluster, which normal application users
+do not have (trying `--add` here fails with `ClusterAuthorizationException`). Listing
+existing ACLs only requires `DESCRIBE`:
 
 ```sh
-kafka-acls.sh --bootstrap-server "$KAFKA_BOOTSTRAP" --command-config client.properties \
+kafka-acls.sh --bootstrap-server "$KAFKA_BOOTSTRAP" \
+  --command-config client.properties \
   --list --principal "User:$KAFKA_USERNAME"
 ```
 
-## Reading the errors
+When a job fails with an authorization error, listing its principal's ACLs immediately
+shows the exact resource prefixes it is allowed to use, so you can compare them against
+the topic and group names in the job's command line or config.
 
-Each error names the resource type that was refused:
+## Reading the three authorization errors
 
-- `TopicAuthorizationException: Not authorized to access topics: [invoices]`: no ACL
-  lets this user use a topic with that name. Kafka answers the same way whether the topic
-  exists or not, so the error leaks nothing about other teams' topics.
-- `GroupAuthorizationException: Not authorized to access group: billing`: the topic is
-  fine now; the consumer group is not covered.
-- `ClusterAuthorizationException`: the operation needs a cluster-level right, such as
-  creating ACLs or idempotent writes on old brokers.
+Each exception names the **resource type** that failed the check, not just that a check
+failed:
 
-A consumer meets them one at a time: fix the topic and the group error appears next.
+- **`TopicAuthorizationException: Not authorized to access topics: [invoices]`** — no
+  `ALLOW` rule covers this principal for that topic name. Kafka intentionally returns the
+  same error whether the topic exists or not, so an unauthorized client cannot probe the
+  cluster to discover other teams' topic names.
+- **`GroupAuthorizationException: Not authorized to access group: billing`** — the topic
+  check passed, but the consumer's `group.id` is outside any `GROUP` ACL granted to this
+  user.
+- **`ClusterAuthorizationException`** — the request needs a cluster-level permission such
+  as `ALTER` (modifying ACLs or configs) or `IDEMPOTENT_WRITE` on older brokers.
+
+> [!TIP]
+> A consumer hits authorization checks in stages: it checks the **topic** first (to fetch
+> metadata and subscribe) and the **consumer group** next (to join the group and commit
+> offsets). Fixing the topic name often reveals a `GroupAuthorizationException` on the
+> very next run.
 
 ## Common traps
 
-- Reading `TopicAuthorizationException` as "topic missing" and creating the topic. The
-  creation is refused too, for the same reason.
-- Granting `--operation All` on `--topic '*'` to make it go away. That gives the job
-  every topic in the cluster, including other teams'.
-- Forgetting the group. A consumer with READ on the topic still fails until its group
-  is covered.
+- **Treating `TopicAuthorizationException` as "topic does not exist" and trying to create
+  it.** Creation checks the same topic ACLs and fails with the same exception; check the
+  topic name against the user's ACL prefix first.
+- **Granting `--operation All` on `--topic '*'` to unblock a deploy.** That hands the
+  service full read, write, and delete access to every team's topics on the cluster.
+- **Updating the topic name but forgetting `--group`.** A consumer with `READ` on the
+  topic still cannot join a group or commit offsets until its group name also matches a
+  `GROUP` ACL.
 
 ## Try it
 
-The starter writes five invoices to `invoices` and reads them back as the group
-`billing`. Both steps are refused. List what your user may touch, and make both steps use
-names your ACLs cover. `TOPIC_INVOICES` and `GROUP_BILLING` hold the run's names.
+The starter script tries to produce five invoices to `invoices` and consume them back
+under the group `billing`. Both names sit outside your user's prefixed ACLs, so both steps
+are refused.
+
+First, add a `kafka-acls.sh --list` call for `User:$KAFKA_USERNAME` so the script prints
+what your user is allowed to touch. Then update both the producer and the consumer to use
+the names your ACLs cover — the lab exports them as `$TOPIC_INVOICES` and
+`$GROUP_BILLING`.
 
 ### What to look for
 
-The ACL listing shows `operation=ALL` for the prefixed pattern `run-<id>.` on TOPIC,
-GROUP and TRANSACTIONAL_ID, and DESCRIBE and IDEMPOTENT_WRITE on CLUSTER. Then the five invoices print, with no authorization error anywhere in
-the output, and `billing` ends with its offsets at the end of `invoices`.
+The output starts with the ACL listing showing `operation=ALL` on the prefixed pattern
+`run-<id>.` for `TOPIC`, `GROUP`, and `TRANSACTIONAL_ID` (plus `DESCRIBE` and
+`IDEMPOTENT_WRITE` on `CLUSTER`). After that, all five invoices print cleanly with zero
+authorization errors on stdout or stderr, and the `billing` group finishes with its offsets
+committed at the end of `invoices`.

@@ -1,23 +1,23 @@
 id: kafka-production
 title: Kafka in production
-description: Running Kafka clients for real, from TLS, SASL and ACLs to client statistics, throughput, quotas, unit tests without a cluster, asyncio services and failovers.
+description: Running Kafka clients for real, from TLS, SASL and ACLs to client statistics, hot partitions, broker quotas, and asyncio services.
 order: 70
 modules:
   - id: security
     title: Security from the client side
-    description: Connecting with TLS and SASL, a client that hangs on a protocol mismatch, and reading authorization errors.
+    description: Connecting with TLS and SASL and diagnosing authorization errors.
     assumes: [your first records]
     skip_if: your clients connect with SASL_SSL and you can read an authorization error
-    lessons: [connecting-securely, hanging-connections, authorization-errors]
+    lessons: [connecting-securely, authorization-errors]
   - id: performance
     title: Performance and observability
-    description: Client statistics, measuring throughput and latency, finding a hot partition, and what a throttled client sees.
+    description: Client statistics, finding a hot partition, and what a throttled client sees.
     assumes: [delivery reports, the poll loop]
-    skip_if: you measure client throughput and read client statistics
-    lessons: [client-statistics, measuring-clients, hot-partitions, throttled]
+    skip_if: you read client statistics, spot hot partitions, and recognize broker throttling
+    lessons: [client-statistics, hot-partitions, throttled]
   - id: engineering
-    title: Testing, async and failover
-    description: Unit tests on librdkafka's mock cluster, producing from asyncio, consuming after a cluster failover, and a production readiness review.
+    title: Async services
+    description: Integrating Kafka producers and consumers cleanly into Python asyncio services.
     assumes: [delivery reports]
-    skip_if: you unit-test Kafka code without a cluster and run clients in asyncio services
-    lessons: [mock-cluster, asyncio, after-a-failover, readiness-review]
+    skip_if: you run Kafka clients in asyncio services without blocking the event loop
+    lessons: [asyncio]

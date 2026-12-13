@@ -54,70 +54,102 @@ checks:
     pass: "`app-revenue-store-changelog` exists and is compacted."
 ---
 
-The finance dashboard wants revenue per tenant, live. The payments topic is keyed by
-tenant, so all of one tenant's payments are on one partition, in order. What you
-need is a running total per key: something that remembers the total so far, adds each
-payment, and survives a restart.
+The finance dashboard needs live revenue per tenant. Your `payments` topic is already
+keyed by tenant name, so all payments for a given tenant arrive on the same partition
+in order. Stateless operators like `filter` and `mapValues` only see one record at a
+time—they forget everything as soon as a record passes through. To maintain a running
+total per tenant that survives application restarts and machine failures, you need
+**stateful processing**.
 
-## From a stream to a table
+## KStream vs KTable: events vs current state
 
-A `KStream` is a sequence of events: each payment is a fact on its own. A **KTable** is
-a changelog view: one current value per key, and each new record for a key replaces
-the old one. Aggregating turns the first into the second:
+Kafka Streams models two complementary views of data:
+
+- A **`KStream`** is an immutable log of events. Every record is a new fact ("tenant
+  `globex` paid 1013 cents").
+- A **`KTable`** is a changelog of current state—like a database table where each key
+  has at most one current value, and every new record for that key overwrites the
+  previous value.
+
+Aggregating folds a stream of events into a table of current totals:
 
 ```text
-payments (KStream)                  revenue (KTable)
-acme   {amount_cents: 500}   -->    acme   500
-acme   {amount_cents: 552}   -->    acme   1052
-globex {amount_cents: 1013}  -->    globex 1013
-         groupByKey + aggregate
+payments (KStream)                revenue (KTable)
+globex  {amount_cents: 1013}  ->  globex  1013
+hooli   {amount_cents: 2026}  ->  hooli   2026
+globex  {amount_cents: 1065}  ->  globex  2078
+          groupByKey + aggregate
 ```
 
-`groupByKey()` groups by the existing key, so no data moves between partitions.
-`count()`, `reduce()` and `aggregate()` then keep one value per key:
+Because `payments` is already keyed by tenant, calling `groupByKey()` groups records
+in place without shuffling data across the network. From a `KGroupedStream` you can
+call `count()`, `reduce()`, or the general-purpose `aggregate()`:
 
 ```java
 KTable<String, Long> revenue = payments.groupByKey()
-    .aggregate(() -> 0L,                                  // the initializer
-               (tenant, payment, total) -> total + ...,   // the aggregator
-               Materialized.<String, Long, KeyValueStore<Bytes, byte[]>>as("revenue-store")
-                   .withKeySerde(Serdes.String()).withValueSerde(Serdes.Long()));
-revenue.toStream().mapValues(t -> Long.toString(t)).to(...);
+    .aggregate(
+        () -> 0L,                                 // initial total for a new key
+        (tenant, payment, total) -> total + ...,  // fold each payment into total
+        Materialized.<String, Long, KeyValueStore<Bytes, byte[]>>as("revenue-store")
+            .withKeySerde(Serdes.String())
+            .withValueSerde(Serdes.Long()));
+
+revenue.toStream()
+    .mapValues(total -> Long.toString(total))
+    .to(System.getenv("TOPIC_REVENUE"),
+        Produced.with(Serdes.String(), Serdes.String()));
 ```
 
-## Where the total lives
+Step by step:
+1. The **initializer** (`() -> 0L`) supplies the starting value the first time a key
+   is seen.
+2. The **aggregator** receives `(key, newValue, currentAggregate)` and returns the
+   updated total.
+3. **`Materialized.as("revenue-store")`** names the local state store and sets its key
+   and value serdes.
+4. **`.toStream()`** converts the table's updates back into a stream of change records
+   so you can publish them to `revenue`. Downstream consumers that keep the latest
+   value per key always have the current revenue.
 
-The totals are kept in a **state store**, a local key-value store; by default it is
-RocksDB, an embedded database on disk under `state.dir`. Every change to the store is
-also written to a **changelog topic**, `<application.id>-<store>-changelog`, which is
-compacted: Kafka keeps the latest value per key. When the app restarts on another
-machine, it rebuilds the store by reading the changelog, so the totals survive losing
-the disk.
+## Where the state actually lives
 
-A store you do not name gets a generated name like
-`KSTREAM-AGGREGATE-STATE-STORE-0000000001`, which changes when the topology changes.
-`Materialized.as("revenue-store")` gives it a stable one, and the changelog becomes
-`run-<id>.app-revenue-store-changelog` on this lab.
+Running totals are stored locally in an embedded **RocksDB** key-value store on disk
+under `state.dir`. Local disk reads and writes keep aggregation fast—microseconds,
+with no remote database round-trips.
 
-`toStream()` turns the table's updates back into a stream so you can write them to a
-topic. Each output record is the total for one tenant at that moment, so a consumer
-that keeps the latest value per key has the current revenue.
+To make that local state fault-tolerant, every write to RocksDB is also appended to a
+compacted internal **changelog topic** named `<application.id>-<store-name>-changelog`.
+Log compaction tells Kafka to retain the latest value for every key indefinitely. If
+the process dies and another instance takes over the partition, Kafka Streams replays
+the changelog topic into a fresh local RocksDB store before resuming processing.
+
+> [!IMPORTANT]
+> Always name stateful stores with `Materialized.as("...")`. An unnamed store gets an
+> auto-generated name like `KSTREAM-AGGREGATE-STATE-STORE-0000000001`. Adding a single
+> `filter` upstream later shifts that number, creating a brand-new empty store and
+> resetting all your totals to zero.
 
 ## Common traps
 
-- Counting instead of summing. `count()` gives the number of payments, which looks
-  plausible on a dashboard.
-- Leaving the store unnamed. It works today, and the next topology change starts the
-  totals from zero.
-- Writing the `Long` totals with `Serdes.Long()` to a topic whose readers expect text.
+- **Using `count()` instead of `aggregate()`.** `count()` tallies the *number* of
+  payments per tenant rather than summing `amount_cents`. Both produce plausible
+  positive numbers, so the bug is easy to miss if you do not check the magnitudes.
+- **Leaving the store unnamed.** The app works on the first deploy, then silently
+  starts from zero on the next topology edit because the generated store name changed.
+- **Writing `Long` values with `Serdes.Long()` to a text topic.** `Serdes.Long()`
+  emits 8 raw binary bytes; downstream readers expecting decimal text will see garbled
+  data unless you convert with `Long.toString(...)` and use `Serdes.String()`.
 
 ## Try it
 
-The starter counts payments. Change it to sum `amount_cents` per tenant (the helper
-`cents(payment)` reads it), in a store named `revenue-store`.
+The starter currently counts payments instead of summing them. Update it to sum
+`amount_cents` per tenant (using the provided `cents(payment)` helper) and materialize
+the state in a store named `revenue-store`.
 
 ### What to look for
 
-One or more records per tenant on `revenue`, the last one at the tenant's total: the four tenants
-range from 7340 to 22730 cents. The run's cluster view shows the changelog topic next
-to `payments` and `revenue`.
+Inspect `revenue` in the cluster view: each of the four tenants should emit one or
+more updates, ending at totals between 7340 and 22730 cents. You should also see the
+compacted changelog topic `app-revenue-store-changelog` alongside `payments` and
+`revenue`.
+

@@ -47,73 +47,105 @@ checks:
     count: ">=1"
 ---
 
-A deploy goes wrong: the new invoicer pod starts while the old one is still
-running, and both are configured as slot `a`, with the same
-`transactional.id`. The old pod is now a **zombie**: an instance that the
-system has replaced but that is still running and still trying to write. If
-both could commit, each would write invoices for the same orders.
+During a rolling deploy, a new invoicer pod starts while the old pod is still
+running—or an old pod wakes up from a long pause after the cluster already
+replaced it. Both pods were launched for the same worker slot (`invoicer-a`),
+so both use the same `transactional.id`. The old pod is now a **zombie**: a
+replaced instance that does not know it is dead and is still trying to process
+orders and commit invoices.
 
-## How the broker fences
+If Kafka allowed both instances to keep committing, they would write duplicate
+invoices for the same orders and corrupt the stream.
 
-Every transactional id has an **epoch** at its transaction coordinator.
-`init_transactions()` bumps it, and aborts any transaction the previous holder
-of the id left open. From then on, the coordinator rejects requests with the
-old epoch: the old producer is **fenced**.
+## How Kafka fences zombies with producer epochs
+
+Kafka's transaction coordinator tracks a monotonically increasing **epoch**
+number for every `transactional.id`. Whenever a producer calls
+`init_transactions()`, two things happen atomically on the broker:
+
+1. **The epoch bumps** (for example, from `0` to `1`).
+2. **Any open transaction from the old epoch is aborted.**
+
+From that moment on, every broker rejects any request carrying the stale epoch
+`0`. The old pod is **fenced**:
 
 ```text
-pod 1: init (epoch 0) -- txn -- txn -- txn --X  commit refused
-pod 2:                  init (epoch 1): aborts pod 1's open txn
+pod 1 (epoch 0): init ── txn ── txn ── open txn ──X FENCED!
+                                         ^
+pod 2 (epoch 1):               init() ───┘ aborts pod 1's txn
+                               and bumps epoch to 1
 ```
 
-The error is `PRODUCER_FENCED`: "There is a newer producer with the same
-transactionalId which fences the current one." Java's `TransactionManager`
-moves to `FATAL_ERROR` on it. librdkafka logs `Fatal error: Local: This
-instance has been fenced by a newer instance`, and the next call raises: in
-this lab's runs that was `produce()`, with `KafkaError{code=_FATAL,...,
-str="Unable to produce message: Local: Fatal error"}`, an error whose
-`fatal()` is `False`; the transactional calls raise errors with `fatal()`
-`True`. Check for both. A fatal producer cannot be used again: every later
-call fails too.
+Once a producer is fenced, it enters a **fatal** state and can never be used
+again—every subsequent call on that producer fails. In `confluent-kafka`
+(`librdkafka`), transactional methods such as `send_offsets_to_transaction()`
+and `commit_transaction()` raise a `KafkaException` whose error has
+`err.fatal() == True`, while `produce()` can raise a `KafkaException` with
+`err.code() == KafkaError._FATAL` (where `err.fatal()` is `False`). Checking
+both catches fencing no matter which call hits it first.
 
-## What the zombie must do
+## What the fenced instance must do
 
-Exit, quickly, without committing anything:
+A fenced instance cannot recover its in-flight transaction. Its only safe job
+is to stop immediately and release its partitions so the newer instance can
+take over:
 
 ```python
+from confluent_kafka import KafkaError, KafkaException
+
 except KafkaException as e:
     err = e.args[0]
     if not (err.fatal() or err.code() == KafkaError._FATAL):
         raise
     print(f"pod {pod}: fenced by a newer instance, exiting")
-    consumer.close()   # leave the group now, so the partitions move
+    consumer.close()   # leave the group immediately so partitions rebalance
     sys.exit(1)
 ```
 
-Closing the consumer matters: until the zombie leaves the group, it keeps its
-partitions, and no one else processes them. The open transaction it was in
-was aborted by the newer instance, so its output is discarded and its offsets
-were never committed; the next owner reprocesses those records.
+Calling `consumer.close()` before exiting is critical. Until the zombie leaves
+the consumer group, it holds onto its partition assignment (blocking pod 2
+until `session.timeout.ms` expires). Because pod 2 already aborted pod 1's open
+transaction, none of that batch's invoices or offsets were committed—so as soon
+as pod 2 receives those partitions, it reprocesses the aborted batch cleanly
+with no gaps and no duplicates.
+
+> [!WARNING]
+> Never catch a fencing error and "recover" by creating a new producer with a
+> fresh random `transactional.id`. The consumer's in-memory position has
+> already moved past the aborted batch, so continuing with a new producer
+> silently skips those orders forever—and leaves two active writers racing
+> each other.
 
 ## Common traps
 
-- **Retrying with a new transactional id.** The zombie carries on, now
-  unfenceable: its position is past the batch that was aborted, so those
-  records are never written, and it can keep writing alongside the new pod.
-- **Logging and continuing.** Every call fails, the process stays in the group,
-  and its partitions stall.
-- **Treating fatal and abortable errors the same.** An abortable error (for
-  example a timeout) means abort this transaction and retry; a fatal one means
-  stop.
+- **Re-creating the producer with a new `transactional.id`.** This defeats
+  fencing completely: the zombie skips the aborted batch and keeps writing
+  alongside the replacement pod.
+- **Logging the error and continuing the loop.** A fatal producer will fail on
+  every subsequent call, while the process stays alive in the consumer group
+  and stalls its partitions.
+- **Treating fatal errors and abortable errors the same way.** Transient
+  abortable errors (such as a commit timeout) can be recovered by calling
+  `abort_transaction()` and retrying; a fatal error like fencing means the
+  producer is permanently dead and the process must exit.
 
 ## Try it
 
-Two pods run your program; pod 2 starts 5 seconds after pod 1, with the same
-transactional id. The starter catches the error, makes a new producer with a
-fresh id, and carries on. Make pod 1 recognise the fatal error, print that it
-was fenced and is exiting, close its consumer and exit with a non-zero code, so that pod 2 takes over and every
-order gets exactly one committed invoice.
+Two instances of your program run with the same `transactional.id`; pod 2
+starts 5 seconds after pod 1. The starter catches `KafkaException`, creates a
+brand-new producer with a timestamped `transactional.id`, and keeps going—which
+breaks both completeness and takeover.
+
+Update the error handler so that when a fatal fencing error occurs, the fenced
+pod:
+1. Prints a message stating it was fenced and is exiting (for example,
+   `f"pod {pod}: fenced by a newer instance, exiting"`).
+2. Closes its consumer immediately so partitions rebalance to pod 2.
+3. Exits with a non-zero status code (`sys.exit(1)`).
 
 ### What to look for
 
-Pod 1's last line names the fencing error; pod 2 then processes the rest,
-starting with the batch pod 1 never committed.
+Pod 1 logs that it was fenced and exits; pod 2 takes over the remaining
+partitions (starting from the batch pod 1 never committed) and finishes with
+all 600 orders invoiced exactly once under `read_committed`.
+

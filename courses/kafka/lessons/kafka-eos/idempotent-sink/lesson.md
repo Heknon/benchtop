@@ -37,40 +37,52 @@ checks:
     pass: Payments were applied on both starts, before and after the kill.
 ---
 
-The ledger consumer commits every 100 records. One night it is killed between
-two commits and replays 80 payments: 80 accounts are credited twice. The
-next week the payment gateway's producer retries after a timeout, and an event
-that had been written already is written again. Both are normal. At-least-once
-delivery means the same event can reach you more than once, and the only place
-to absorb it is the side effect.
+A ledger consumer reads `payments`, credits each customer account, and commits
+its offsets every 100 records. One night the pod is killed at record 379, right
+before its next commit. When it restarts, Kafka hands it everything from offset
+300 again—and 79 customers are credited twice. A week later, the payment
+gateway times out waiting for a broker acknowledgement and retries a send that
+had actually succeeded. Now the same payment sits in the topic twice, at two
+different offsets.
 
-## Where duplicates come from
+Neither incident is a Kafka bug. Under **at-least-once** delivery, duplicates
+are a normal part of failure recovery. The only place you can absorb every kind
+of duplicate is at the side effect itself.
+
+## Why duplicates happen in two different ways
 
 ```text
-commit at 300        crash at 379       restart reads from 300
-     |------ applied 300..378 ------X
-     |------ applied again 300..378 ------>  duplicates
+1) Consumer replay after a crash (same offsets):
+   commit 300        crash at 379
+        |--- applied 300..378 ---X
+        |--- re-reads 300..378 -----> duplicate effects
+
+2) Producer retry after a timeout (different offsets):
+   offset 410: pay-12  ──┐ same event_id, two offsets
+   offset 562: pay-12  ──┘ (no commit trick skips this)
 ```
 
-Committing after every record narrows the window but does not close it: the
-crash can still fall between the side effect and the commit. And a duplicate
-written by the producer has its own offset, so no commit strategy skips it.
+Committing after every single record shrinks the consumer replay window, but it
+never closes it: a crash can still land in the gap between writing the ledger
+row and committing the offset. And a duplicate produced by an upstream retry
+has a brand-new offset, so no consumer commit strategy can ever filter it out.
 
 ## Make the write idempotent
 
-An operation is **idempotent** if doing it twice has the same effect as doing
-it once. For a database that usually means a unique key on the event id and an
-insert that ignores conflicts:
+An operation is **idempotent** if running it twice produces the exact same
+state as running it once. In a relational database, you enforce this with a
+unique constraint on the event's own ID and an insert that ignores conflicts:
 
 ```sql
-INSERT INTO payments (event_id, account, amount) VALUES (?, ?, ?)
+INSERT INTO payments (event_id, account, amount)
+VALUES (?, ?, ?)
 ON CONFLICT (event_id) DO NOTHING
 ```
 
-The lab's sink is not a SQL table: `kafkalab.sink(row)` always appends, and
-`kafkalab.sink_rows()` returns what is stored. So the program plays the part
-of the unique key itself: it loads the stored event ids when it starts and
-skips any event it already has.
+Because the lab's sink is an append-only store rather than a SQL table,
+`kafkalab.sink(row)` always appends and `kafkalab.sink_rows()` returns every
+row stored so far (surviving restarts). Your consumer can play the role of that
+unique index itself:
 
 ```python
 stored = {row["event_id"] for row in kafkalab.sink_rows()}
@@ -83,27 +95,46 @@ def store(event):
     return True
 ```
 
-The id must come from the event, assigned once by whoever created it. A key
-made up by the consumer, such as the offset or a timestamp, differs for the
-producer's duplicate.
+Walk through what happens across a crash:
+
+1. **On startup**, the consumer rebuilds `stored` from `kafkalab.sink_rows()`,
+   so it remembers every `event_id` written before the crash.
+2. **On each record**, `store()` checks `stored` first. If the `event_id` is
+   already there, it returns `False` and touches nothing.
+3. **On a new event**, it appends the row and adds `event_id` to `stored` so
+   any later producer duplicate in the same run is also skipped.
+
+> [!NOTE]
+> The deduplication key must be a stable business or event ID assigned once by
+> the producer when the event is created. A value invented by the consumer—such
+> as the Kafka offset or processing timestamp—will differ on a producer retry
+> and let duplicates slip through.
 
 ## Common traps
 
-- **Remembering ids only in memory.** The set is empty after the restart,
-  which is exactly when the replay arrives.
-- **Deduplicating on the offset.** A producer retry is a new record with a new
-  offset.
-- **An increment instead of a set.** `balance = balance + 10` is not
-  idempotent; record the payment by id and derive the balance from the rows.
+- **Keeping seen IDs only in memory.** Starting with `stored = set()` catches
+  duplicates within one run, but the moment the process restarts after a crash,
+  the set is empty and every replayed payment is applied a second time.
+- **Deduplicating by `(partition, offset)`.** That hides consumer replays, but
+  a producer retry writes the same payment at a new offset, so the ledger still
+  double-credits the account.
+- **Mutating a running total directly.** An update like
+  `UPDATE accounts SET balance = balance + 10` is not idempotent on its own.
+  Record each payment row keyed by `event_id` (or guard the balance update in
+  the same database transaction as an insert into a processed-events table).
 
 ## Try it
 
-The starter stores every event it reads, commits every 100 records, and is
-killed after 4 seconds. Make `store()` a no-op for an event id the sink already
-holds, so that after the restart the sink holds each of the 550 payments once.
+The starter consumer applies every record it reads, commits every 100 records,
+and is killed after 4 seconds. The `payments` topic holds 550 unique payments
+plus 50 producer duplicates (600 records total).
+
+Update `store()` so that any `event_id` already present in the sink is a no-op,
+and make sure that knowledge survives the restart.
 
 ### What to look for
 
-After the restart the program prints how many events it started with, and at
-the end how many it skipped: the replay after the crash plus the 50
-duplicates.
+When the restarted consumer finishes, the sink should hold exactly 550 unique
+payments, and the printed `skipped` count should reflect both the crash replay
+and the 50 producer duplicates.
+

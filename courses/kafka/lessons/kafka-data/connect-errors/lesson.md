@@ -19,7 +19,7 @@ runtime:
   timeout: 30
 hints:
   - Read the task's error. Which record stopped it, and what is in it?
-  - "`ConnectorConfig.java` and `SinkConnectorConfig.java` define the `errors.*` settings with their documentation. Which decides whether a failed record stops the task, and which decides where it goes?"
+  - Look at Kafka Connect's `errors.*` settings: one controls whether a failed record stops the task, and another routes failed records to a dead letter queue topic.
   - Someone has to find out why a record ended up aside. What would they need to know about it besides its bytes?
 checks:
   - id: running
@@ -51,19 +51,26 @@ checks:
     pass: Each parked record carries the error's class and its original offset in headers.
 ---
 
-The warehouse sink has run for weeks. One morning a service starts writing a few
-`shipments` records as plain text instead of JSON, and the sink's task stops on the
-first of them. Nothing reaches the warehouse until someone restarts the task, and it
-stops again on the same record, because its offset was never committed.
+The warehouse sink has copied `shipments` into `warehouse.txt` for weeks. One
+morning, an upstream producer accidentally writes three plain-text strings
+instead of JSON. On the first malformed record, the sink task crashes into
+`FAILED`. Every valid shipment behind it stalls in Kafka. Even if an operator
+restarts the task, it re-reads the exact same uncommitted offset and crashes
+again — a classic **poison pill**.
 
-That is Connect's default, `errors.tolerance=none`: any error converting or
-transforming a record fails the task. It is the safe default, since nothing is lost
-silently, and the wrong one for a sink that must keep up while a few records are bad.
+This happens because Kafka Connect defaults to `errors.tolerance=none`: any
+exception during conversion or an SMT immediately fails the task. That default
+is deliberately conservative — it guarantees nothing is silently dropped — but
+it means a single bad message halts the entire pipeline.
 
-`errors.tolerance=all` makes the task skip records that fail in conversion or in a
-transform and carry on. On its own that means skipping: the record is gone from the
-sink's point of view, and the task, its status and its logs at the default level all
-look healthy. Two more settings decide what happens to a skipped record:
+## Tolerating bad records without losing them
+
+Setting `errors.tolerance=all` tells the worker to catch converter and
+transform failures and keep processing subsequent records. On its own, however,
+`errors.tolerance=all` simply discards the bad record while reporting the task
+as `RUNNING`. To keep the pipeline moving *and* preserve every bad record for
+investigation and replay, pair it with a **dead letter queue** (DLQ) and
+diagnostic headers:
 
 ```json
 "errors.tolerance": "all",
@@ -72,38 +79,58 @@ look healthy. Two more settings decide what happens to a skipped record:
 "errors.log.enable": "true"
 ```
 
-A **dead letter queue** (DLQ) is a topic the sink writes failed records to, with
-their original key and value bytes. It exists for sink connectors only. With
-`context.headers.enable`, each DLQ record carries headers under `__connect.errors.`:
-the original topic, partition and offset, the connector and task, the stage that
-failed (`VALUE_CONVERTER` here) and the exception's class and message. That is what
-someone needs a week later to find out what went wrong and replay the records once it
-is fixed. `errors.log.enable` also logs each failure in the worker's log.
+Here is how each record flows through the sink worker with those settings:
 
 ```text
- shipments --> converter --ok--> FileStreamSink --> warehouse.txt
-                   |
-                   +--fails--> shipments-dlq  (+ __connect.errors.* headers)
+  shipments -> [Converter] --ok--> [Sink] -> warehouse.txt
+                    |
+                 (fails)
+                    |
+                    +----> shipments-dlq
+                           (+ __connect.errors.* headers)
 ```
 
-Tolerance covers the converter and transforms. An exception inside the connector's
-own `put()`, a database rejecting a row, still fails the task.
+Walk through what each setting adds:
+
+1. **`errors.tolerance=all`**: prevents converter or SMT errors from killing
+   the task.
+2. **`errors.deadletterqueue.topic.name`**: writes the failed record's original
+   key and value bytes untouched to the specified DLQ topic (available on sink
+   connectors only).
+3. **`errors.deadletterqueue.context.headers.enable=true`**: attaches
+   `__connect.errors.*` headers to every DLQ record — including the original
+   topic, partition, offset, connector/task name, failing stage (here
+   `VALUE_CONVERTER`), and exception class and message — so an engineer can
+   diagnose and replay it later.
+4. **`errors.log.enable=true`**: also logs each error in the Connect worker
+   logs for immediate visibility.
+
+> [!WARNING]
+> `errors.tolerance` and the DLQ only cover **converters and SMTs**. If the
+> sink connector's own `put()` method throws an error (for example, a database
+> constraint violation or a down target), the task still fails.
 
 ## Common traps
 
-- `errors.tolerance=all` without a DLQ. Bad records vanish, the connector is
-  RUNNING, and the only trace is a skipped-record metric nobody watches.
-- A DLQ without context headers. You have the bytes, but not where they came from
-  or why they failed.
-- A DLQ nobody reads. Alert on its growth, or it becomes a slower way to lose data.
+- **Setting `errors.tolerance=all` without a DLQ**: bad records disappear
+  silently while the connector reports `RUNNING`, leaving only a skipped-record
+  metric that is easy to miss.
+- **Enabling a DLQ without `context.headers.enable=true`**: you save the raw
+  bytes, but lose the original offset, failing stage, and exception details
+  needed to debug why they failed.
+- **Creating a DLQ that nobody monitors**: an unmonitored DLQ turns a loud
+  failure into a silent backlog. Always alert on DLQ message growth.
 
 ## Try it
 
-`shipments` holds fifteen records, three of them plain text. The starter's sink fails
-on the first bad one. Make it write the twelve good shipments to the warehouse and
-park the three bad ones on `shipments-dlq`, with headers that say what went wrong.
+`shipments` contains 15 records: 12 valid JSON shipments and 3 plain-text
+records. `starter.json` fails on the first bad record because
+`errors.tolerance` is `"none"`. Update the connector config so the 12 good
+shipments reach `warehouse.txt` and the 3 unreadable records land on
+`shipments-dlq` with diagnostic context headers attached.
 
 ### What to look for
 
-The task RUNNING, twelve lines in the warehouse file, and three records on the DLQ
-whose headers name the failing stage and the original offsets.
+`to-warehouse` and its task stay `RUNNING`, `warehouse.txt` has 12 lines, and
+`shipments-dlq` holds 3 records carrying `__connect.errors.exception.class.name`
+and `__connect.errors.offset` headers.

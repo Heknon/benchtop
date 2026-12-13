@@ -53,87 +53,137 @@ checks:
     committed: end
 ---
 
-The card issuer behind some of your orders has a bad minute: its calls time out
-for a few seconds, then work again. Other orders fail for good, because the
-card has expired. The payments consumer cannot tell the two apart from the
-error, so it treats every failure the same. What it can control is when it
-tries again, and whether the orders behind a failing one wait.
+A card issuer behind some of your orders suffers a five-second hiccup: its API
+times out briefly, then recovers. Meanwhile, a few other orders fail
+permanently because the customer's card has expired. Your `payments` consumer
+only sees a `ChargeFailed` exception—it needs to retry after a delay so
+transient outages recover, cap the attempts so expired cards eventually land in
+a dead-letter topic, and never hold up healthy customers' orders in the
+meantime.
 
-## Three ways to retry
+## Three ways to handle retries
 
-| Approach | What happens |
+| Approach | What happens at runtime |
 |---|---|
-| retry at once, in place | the attempts land in the same second; a brief outage becomes a permanent failure |
-| sleep and retry, in place | the partition stops while you sleep; every order behind it waits |
-| retry topic with a delay | the main topic keeps flowing; the record comes back later |
+| Retry immediately in a tight loop | All 4 attempts fire within milliseconds; a 5-second outage looks permanent and sends recoverable orders to the DLT |
+| `time.sleep()` between retries in place | The partition freezes while sleeping; every healthy order behind it waits, and long sleeps trip `max.poll.interval.ms` |
+| Dedicated retry topic with delay | The main topic keeps flowing at full speed; failed records wait off to the side and return after a fixed delay |
 
-Kafka has no delayed delivery: a record is readable as soon as it is written.
-Kafka Connect and Kafka Streams both offer a dead-letter topic
-(`errors.deadletterqueue.topic.name` in a sink connector,
-`errors.dead.letter.queue.topic.name` in Streams), but neither retries on a
-schedule. You build the delay yourself, with headers and a consumer that
-waits.
+Kafka has no built-in delayed delivery—once a record is appended to a topic, it
+is immediately readable. You build delayed retries yourself by combining a
+**retry topic**, **record headers**, and a consumer that **pauses** when the
+next record is not due yet:
 
-## Writing the retry
+```text
+orders (main) --[ok]---------> sink (charged immediately)
+      |
+   [fail]
+      v
+orders-retry (headers: attempts, not-before)
+      |   seek + pause until now >= not-before
+      +---[ok]---------------> sink
+      +---[fail, < max]------> orders-retry (attempts + 1)
+      +---[fail, == max]-----> orders-dlt (parked)
+```
 
-On failure, write the record to `orders-retry` with two headers, then commit
-the original:
+## Scheduling a retry with headers
+
+When a charge fails on attempt `attempts`, check whether you have hit
+`MAX_ATTEMPTS`. If not, produce the record to `orders-retry` with two headers—
+the incremented attempt count and the earliest timestamp (`not-before`) when it
+may be retried—flush, and commit the original record on the source consumer:
 
 ```python
-producer.produce(RETRY, key=msg.key(), value=msg.value(), headers=[
-    ("attempts", str(attempts + 1)), ("not-before", str(now_ms + DELAY_MS))])
+producer.produce(
+    RETRY,
+    key=msg.key(),
+    value=msg.value(),
+    headers=[
+        ("attempts", str(attempts + 1)),
+        ("not-before", str(now_ms + DELAY_MS)),
+    ],
+)
 producer.flush(10)
 main.commit(message=msg, asynchronous=False)
 ```
 
-When `attempts` reaches the cap, write it to `orders-dlt` instead, with the
-error. The cap is what turns "retry forever" into "a person looks at it".
+When `attempts` reaches `MAX_ATTEMPTS`, produce to `orders-dlt` with `error`
+and `attempts` headers instead. That cap prevents an unrecoverable record from
+looping forever.
 
-## Reading the retry topic without sleeping
+## Waiting without blocking the poll loop
 
-A second consumer, in its own group, reads `orders-retry`. Every retry record
-waits the same `DELAY_MS`, so the records in a partition come due in order: if
-the head is not due, nothing behind it is either. So when the head is early,
-rewind to it and stop fetching the partition until it is due:
+A second consumer (in its own `payments-retry` group) reads `orders-retry`.
+Because every record written to `orders-retry` carries the exact same fixed
+`DELAY_MS`, records inside a retry partition arrive in **monotonic `not-before`
+order**: if the head record is not due yet, nothing behind it is due either.
+
+When the retry consumer polls a record whose `not-before` timestamp is still in
+the future, do not `sleep()`. Instead, rewind the partition's fetch position to
+that record, pause the partition, and record when to resume it:
 
 ```python
 tp = TopicPartition(msg.topic(), msg.partition(), msg.offset())
 retry.seek(tp)
 retry.pause([tp])
-paused_until[tp] = due   # resume([tp]) once now >= due
+paused_until[tp] = due_ms  # resume([tp]) once now_ms >= due_ms
 ```
 
-`pause` stops fetching without leaving the group, so the consumer keeps its
-partition and the loop goes on polling the main consumer in between. One
-retry topic per delay keeps that property; mixing delays in one topic does
-not.
+Walk through why this works cleanly:
 
-A retried record may be charged after a crash between the charge and the
-commit, so the charge must be safe to repeat (an idempotent consumer, keyed by
+- `seek(tp)` moves the consumer's cursor back to the early record so it will be
+  delivered again once the delay elapses.
+- `pause([tp])` tells the client to stop fetching from that partition while
+  keeping the consumer in its group and heartbeating normally.
+- Meanwhile, your loop keeps polling `main` without interruption, and on each
+  iteration checks `paused_until` to call `retry.resume([tp])` as soon as
+  `now_ms >= due_ms`.
+
+> [!NOTE]
+> The monotonic-delay trick works because every record on `orders-retry` uses
+> the same fixed `DELAY_MS`. If you need exponential backoff (for example,
+> 10 s, 1 min, 10 min), create one retry topic per delay tier (`orders-retry-10s`,
+> `orders-retry-1m`, `orders-retry-10m`) rather than mixing different delays in
+> a single partition.
+
+Because a crash between charging a card and committing the offset can replay a
+retried record, the charge operation should be **idempotent** (keyed by
 `order_id`).
 
 ## Common traps
 
-- **Sleeping in the poll loop.** Every record behind the failing one waits,
-  and a long enough sleep also passes `max.poll.interval.ms`.
-- **No cap.** A record that will never succeed circles through the retry topic
-  forever.
-- **Losing the attempt count.** Without the header, each retry starts again at
-  attempt one.
-- **Retrying deserialization errors.** They fail the same way every time; send
-  them straight to the dead-letter topic.
+- **Calling `time.sleep()` inside the poll loop.** Sleeping freezes the entire
+  partition—blocking every healthy order behind the failing one—and risks
+  exceeding `max.poll.interval.ms`.
+- **Omitting an attempt cap.** A permanently failing record (like an expired
+  card) will bounce through `orders-retry` forever, burning CPU and broker
+  storage.
+- **Dropping the `attempts` header on re-produce.** When a retry fails again,
+  read its existing `attempts` header and increment it—resetting to `1` creates
+  an infinite loop.
+- **Sending deserialization errors to a retry topic.** Unparseable bytes will
+  fail identically on every retry; route them directly to `orders-dlt`.
 
 ## Try it
 
-The starter retries four times in a row, straight away, so the six
-`slow-issuer` orders end up in the dead-letter topic with the expired cards.
-Send failures to `orders-retry` with `attempts` and `not-before` headers,
-read it with a second consumer that waits `DELAY_MS` without blocking
-`orders`, and park a record in `orders-dlt` after its fourth failed attempt.
+`orders` holds 60 orders: 51 valid cards, 6 `slow-issuer` cards (whose issuer
+recovers 5 seconds after your program starts), and 3 `expired` cards. The
+starter retries 4 times in a tight loop, so all 6 `slow-issuer` orders fail
+immediately and land in `orders-dlt`.
+
+Update the starter so that:
+
+1. Failed charges go to `orders-retry` with `attempts` and `not-before`
+   headers, while `orders` continues processing healthy orders immediately.
+2. A second consumer (`payments-retry`) reads `orders-retry`, using `seek()`
+   and `pause()`/`resume()` to wait until `not-before` without sleeping or
+   blocking `main`.
+3. Records that still fail on attempt `MAX_ATTEMPTS` (4) are parked in
+   `orders-dlt` with `error` and `attempts` headers.
 
 ### What to look for
 
-Three `parked after 4 attempts` lines, all for expired cards, and 57 rows in
-the sink, six of them with `attempts` above 1. Each row's `at_ms` says how
-long after the program started that order was charged: the first-time orders
-should all come before the 5 s mark, the retried ones after it.
+All 51 healthy orders should be charged within the first 5 seconds (`at_ms <= 5000`),
+all 6 `slow-issuer` orders should recover and appear in the sink with
+`attempts > 1` (57 total orders in the sink), and only the 3 `expired` cards
+should appear in `orders-dlt` with `attempts: 4` and an `error` header.

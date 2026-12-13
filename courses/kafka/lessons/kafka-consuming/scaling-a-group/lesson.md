@@ -60,18 +60,24 @@ quiz:
       explanation: "An idle member is a full member: it joins, heartbeats and takes part in every rebalance. `--members` lists it with no partitions. It is a hot spare that takes over a partition when another member leaves."
 ---
 
-A consumer group is slow, so someone scales the deployment from four pods to
-six. The dashboards show six healthy consumers, CPU per pod drops, and lag does
-not move. Nothing is broken: the extra pods were never going to get anything to
-do.
+Traffic doubles during a flash sale, and your `payments` consumer group starts
+falling behind. The deployment currently runs four pods reading from a
+four-partition topic. Someone scales the deployment from four pods to six,
+expecting throughput to climb by 50%.
 
-## How a group divides the work
+Does adding two more consumers to the same group actually share the load across
+all six pods, or does the topic's partition count change what happens?
 
-The unit of work in a group is the **partition**. When the members change, the
-group **rebalances**: one member (the leader, for the classic protocol) runs the
-**assignor**, which hands out every partition of the subscribed topics to
-exactly one member. A partition is never split between two members of the same
-group; that is what keeps records of one key in order.
+## How a group divides work
+
+A Kafka topic is split into **partitions**, each an ordered, append-only log.
+Records with the same key land in the same partition so consumers can observe
+them in order.
+
+When consumers share a `group.id`, the cluster coordinates them as a single
+**consumer group**. Whenever a member joins or leaves, the group runs a
+**rebalance**: an **assignor** maps the topic's partitions onto the active
+members of the group.
 
 ```text
 topic: work (4 partitions)
@@ -82,35 +88,43 @@ topic: work (4 partitions)
                                ?      ?
 ```
 
-`kafka-consumer-groups.sh --describe --group <name> --members` lists every
-member with its client id, host and `#PARTITIONS`; `--verbose` adds the
-assignment itself.
+The CLI tool `kafka-consumer-groups.sh --describe --group <name> --members`
+lets you inspect every member currently in a group, showing its client ID,
+host, and `#PARTITIONS` (how many partitions it owns). Passing `--verbose`
+prints the exact partition list for each member.
 
-## What this experiment does
+## What this experiment runs
 
-The lab's `lab` service runs the trial on topics of its own, so it does not
-touch the order platform:
+The lab's `lab` service runs a self-contained trial on a dedicated topic so it
+does not disturb the rest of the order platform:
 
-1. **Baseline (30 s).** Nothing runs; the chart may still show the last run's
-   value.
+1. **Baseline (30 s).** The trial is idle; the chart reflects any previous run.
 2. **Inject (80 s).** The trial creates `trial-scaling-a-group-work` with four
-   partitions and writes 200 records per second to it. Four consumers join one
-   group. Twenty seconds later two more consumers join the same group with the
-   same settings.
-3. **Recovery (20 s).** The consumers close and the topic is deleted.
+   partitions and produces 200 records per second. Four consumers join one
+   group. Twenty seconds into the phase, two additional consumers join the same
+   group with identical settings.
+3. **Recovery (20 s).** All consumers close and the trial topic is removed.
 
-Every second the trial publishes `orders_trial{trial="scaling-a-group"}` with
-`metric` set to `members`, `idle_members` (members whose assignment is empty),
-`busy_members` (members that received a record in the last five seconds) and
-`max_partitions_per_member`. The chart follows `idle_members`.
+Every second, the trial emits `orders_trial{trial="scaling-a-group"}` with four
+metrics:
+
+- `members`: total consumers registered in the group.
+- `idle_members`: members whose current partition assignment is empty.
+- `busy_members`: members that received at least one record in the last 5
+  seconds.
+- `max_partitions_per_member`: the highest partition count held by any single
+  member.
+
+The steady-state chart tracks `idle_members`.
 
 ## Try it
 
-Pick whether you think the hypothesis holds, start the experiment, and watch
-the line through both steps of the inject phase. Then open Explore and plot
-`orders_trial{trial="scaling-a-group"}` to see all four metrics side by side.
+Predict whether the hypothesis holds, start the experiment, and watch the chart
+across both phases of the inject window (before and after the two new members
+join at the 20-second mark). Once the run completes, open Explore and plot
+`orders_trial{trial="scaling-a-group"}` to compare all four metrics together.
 
 ### What to look for
 
-Compare `members` with `busy_members` after the second step. On this lab two
-runs of the trial measured the same split each time.
+Watch what happens to `idle_members`, `members`, and `busy_members` right after
+the fifth and sixth consumers join the group.

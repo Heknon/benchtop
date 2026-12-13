@@ -47,62 +47,96 @@ checks:
     title: The program exits cleanly
 ---
 
-A payment service went down at 00:30 and you want to reprocess everything it
-missed. You need a number to hand a consumer: "start partition 1 at offset N".
-Guessing from a dashboard gets it wrong in two classic ways: assuming every
-partition starts at 0, and treating the last record's offset as the end.
+Suppose your payment processor crashed at `00:30 UTC`, and you need to rewind a
+consumer to reprocess every payment it missed. To rewind safely, you cannot
+guess from a dashboard — you need the exact offset per partition to hand to the
+consumer. Guessing goes wrong in two classic ways: assuming every partition
+starts at `0`, and treating the last record's offset as the end of the log.
 
-Each partition has three positions worth knowing:
+Every partition has three key positions you can ask the broker for:
 
 ```text
-payments p1   deleted   | kept records ............ |
-offset      0 ... 6     | 7  8  9 ... 19            | 20
-                        ^ log start (earliest)       ^ log end (latest)
+payments p1: | deleted  | kept records ....... | next
+offset:        0 ... 6    7  8  9  ...  19       20
+                          ^                      ^
+                   log start (low)        log end (high)
 ```
 
-- The **log start offset** is the first record the partition still keeps.
-  Retention, or an explicit delete, moves it forward; records below it are
-  gone. On this topic, the lab deleted the oldest records of partitions 0
-  and 1 before your program started.
-- The **log end offset** (the **high watermark**, for readers) is the offset
-  the *next* record will get. The last record is at log end minus 1, and a
-  partition holds log end minus log start records.
-- The **offset for a time** is the first offset whose record timestamp is at
-  or after that time. The broker keeps a time index per segment for this.
+- **Log start offset (`earliest` / low watermark):** The first offset still
+  stored on disk. When retention expires old segments — or when an admin
+  deletes old records — log start moves forward. Offsets below it no longer
+  exist. (Before your code runs, this lab trimmed the oldest records from two
+  partitions of `payments`.)
+- **Log end offset (`latest` / high watermark for readers):** The offset the
+  *next* record will receive when appended, **not** the offset of the last
+  existing record. If the last written record is at offset `19`, the log end is
+  `20`.
+- **Offset for a timestamp:** The first offset in that partition whose record
+  timestamp is at or after a given time (in milliseconds since the Unix epoch).
+  Each broker maintains a time index per log segment to answer this lookup
+  quickly without scanning every record.
 
-The Admin API asks all three with `list_offsets` and an `OffsetSpec`:
-`OffsetSpec.earliest()`, `OffsetSpec.latest()` and
-`OffsetSpec.for_timestamp(ms)`, the same three questions `kafka-get-offsets.sh`
-answers with `--time -2`, `--time -1` and `--time <ms>`.
+> [!TIP]
+> Because log end is the *next* slot (exclusive), the math stays clean with no
+> `+1` or `-1` adjustments: a partition holds `high - low` records, and a
+> consumer group's lag is simply `high - committed`.
+
+### Querying offsets from Python
+
+On a `Consumer`, you can query all three positions directly (which is what
+`starter.py` is set up to use):
 
 ```python
-admin = AdminClient(kafkalab.client_config())
-futures = admin.list_offsets({TopicPartition(TOPIC, 0): OffsetSpec.earliest()})
+low, high = consumer.get_watermark_offsets(TopicPartition(TOPIC, p), timeout=10)
 ```
 
-`list_offsets` returns one future per partition; `.result().offset` is the
-answer. A consumer's `get_watermark_offsets()` returns the same start and end
-as a pair, and `offsets_for_times()` the same lookup by time.
+- `get_watermark_offsets()` returns a `(low, high)` tuple: `low` is the
+  partition's log start offset, and `high` is the log end offset.
+
+To look up offsets by timestamp, pass `TopicPartition` objects whose third
+argument is the target timestamp in **milliseconds**:
+
+```python
+targets = [TopicPartition(TOPIC, p, LOOKUP_MS) for p in partitions]
+results = consumer.offsets_for_times(targets, timeout=10)
+```
+
+- `offsets_for_times()` returns a list of `TopicPartition` objects with
+  `.partition` and `.offset` filled in by the broker (or `-1` if no record in
+  that partition has a timestamp at or after `LOOKUP_MS`).
+
+You can also ask the exact same three questions through `AdminClient.list_offsets()`
+with `OffsetSpec.earliest()`, `OffsetSpec.latest()`, and
+`OffsetSpec.for_timestamp(ms)`, or from the shell with `kafka-get-offsets.sh`
+(`--time -2`, `--time -1`, and `--time <ms>`).
 
 ## Common traps
 
-- **"Latest" as the last record.** Printing `high - 1` is off by one: Kafka's
-  end offset is where the next write goes. Lag is end minus committed, with no
-  correction.
-- **Partitions start at 0.** Only until retention or a delete runs. A replay
-  "from 0" on partition 1 here would fail: offsets 0 to 6 no longer exist, and
-  the consumer falls back to `auto.offset.reset`.
-- **Milliseconds.** Kafka timestamps are milliseconds since the epoch. A time in
-  seconds is in 1970, before every record, and finds the log start.
+- **Subtracting 1 from `high`.** Reporting `high - 1` gives the offset of the
+  last record, not Kafka's log end. Any tool or lag calculation expecting the
+  broker's log end will be off by one (and on an empty partition where
+  `high == 0`, `high - 1` produces `-1`).
+- **Assuming every partition starts at 0.** That is only true until retention
+  or deletion trims old data. Seeking a consumer to offset `0` on a trimmed
+  partition fails with an out-of-range offset and triggers
+  `auto.offset.reset`.
+- **Passing seconds instead of milliseconds.** Kafka timestamps are Unix epoch
+  *milliseconds*. Passing Unix seconds (10 digits instead of 13) asks for a
+  date in January 1970, which is before every record and returns the log start.
 
 ## Try it
 
-The topic `payments` holds 60 records, one per minute from 2026-01-01 00:00
-UTC, spread over 3 partitions. `LOOKUP_MS` is 00:30 UTC. Print one JSON line
-with three objects, `earliest`, `latest` and `for_time`, each mapping a
-partition number to an offset.
+The `payments` topic holds 60 records, timestamped one minute apart starting at
+`2026-01-01 00:00 UTC`, spread evenly across 3 partitions (with two partitions
+partially trimmed). `LOOKUP_MS` is set to `00:30 UTC`.
+
+Fix the two `TODO` blocks in `starter.py` so the script prints one JSON line
+with accurate `earliest`, `latest`, and `for_time` maps for all three
+partitions.
 
 ### What to look for
 
-Three different starts (the lab trimmed two partitions), the same end on every
-partition, and lookup offsets about halfway along each one.
+Your JSON output should show three different `earliest` offsets (reflecting the
+two trimmed partitions), the same `latest` offset on every partition, and
+`for_time` offsets roughly halfway through each partition. Compare your output
+with the partition start/end offsets shown in the run's panel.

@@ -44,32 +44,42 @@ checks:
     title: The program exits cleanly
 ---
 
-JSON carries its field names in every record and no types at all. Two teams that
-share `orders` find out about each other's assumptions in production: one side
-renames `amount_cents`, or starts sending it as a string, and the other side breaks
-on the first record. Nothing stopped the change, because nothing knew what the
-contract was.
+Plain JSON solves the cross-language problem, but it creates two new ones.
+First, every record repeats all of its field names (`"order_id"`, `"tenant"`,
+`"amount_cents"`, `"placed_at"`) millions of times on the wire and on disk.
+Second, JSON enforces no contract: if the checkout team renames `amount_cents`
+or accidentally serializes it as `"1999"` instead of `1999`, the producer
+writes happily and billing only discovers the break when its consumer crashes
+in production.
 
-A **schema registry** keeps the contract outside both programs. The producer registers
-its schema once, under a **subject**, and the registry gives it a numeric **schema
-id**. Every record then carries that id instead of the schema:
+A **Schema Registry** moves the contract into a shared service outside both
+programs, and **Avro** replaces self-describing text with compact binary.
+Instead of embedding the schema or field names in every record, the producer
+registers its schema once under a **subject**, receives a numeric **schema
+id**, and stamps a 5-byte header onto the front of every Avro payload:
 
 ```text
- byte 0      bytes 1-4          bytes 5..
- +------+-------------------+---------------------------+
- | 0x00 | schema id (int32) | Avro binary of the order  |
- +------+-------------------+---------------------------+
-  magic   big-endian          no field names, no types
+  byte 0     bytes 1-4            bytes 5..
+ +------+--------------------+---------------------------+
+ | 0x00 | schema id (int32)  | Avro binary payload       |
+ +------+--------------------+---------------------------+
+  magic  big-endian integer   packed values, no field names
 ```
 
-**Avro** binary is compact because the schema says what comes in what order: a
-string, a string, an int, a long. A consumer looks up the id in the registry (once,
-then from its cache) and decodes with exactly the schema the record was written with.
-The registry also refuses a new version of a subject that would break the subject's
-readers; the next lesson but one is about that rule.
+Because Avro binary omits all field names and type tags, the bytes after byte 4
+are just values packed back-to-back in schema order: a string, a string, an
+int, a long. Without the schema, those bytes are unreadable. That is why the
+5-byte header is mandatory: a consumer reads bytes 1-4, fetches that exact
+schema from the registry once (then caches it in memory), and knows precisely
+how to slice the remaining bytes. Later, when the schema changes, the registry
+also checks whether the new version would break existing readers before
+accepting it.
 
-This lab's registry is Apicurio, through its Confluent-compatible API, which the
-confluent-kafka registry client speaks. Your run gets `SCHEMA_REGISTRY_URL`:
+## Producing Avro through the registry
+
+This lab runs Apicurio exposing the Confluent-compatible Schema Registry API,
+so the standard `confluent-kafka` client talks to it directly via
+`SCHEMA_REGISTRY_URL`:
 
 ```python
 from confluent_kafka.schema_registry import SchemaRegistryClient
@@ -81,29 +91,53 @@ avro = AvroSerializer(registry, schema_text)
 value = avro(order, SerializationContext(topic, MessageField.VALUE))
 ```
 
-The first call registers the schema (`auto.register.schemas` is on by default) and
-caches the id; later calls only encode. The subject comes from the **subject name
-strategy**. The default, `TopicNameStrategy`, names it `<topic>-value` for values and
-`<topic>-key` for keys, from the topic in the `SerializationContext`. In this lab the
-topic is `run-<id>.orders`, so the subject is `run-<id>.orders-value`, and the checks
-call it `orders-value`.
+Here is what happens under the hood on each call:
+
+1. `SchemaRegistryClient` configures the HTTP client that talks to the
+   registry.
+2. `AvroSerializer(registry, schema_text)` parses the Avro JSON schema from
+   `order.avsc` and validates every dict against it before encoding.
+3. On the first `avro(order, ctx)` call, the serializer computes the subject
+   name from `ctx`, registers the schema (because `auto.register.schemas` is on
+   by default), and caches the returned schema id locally.
+4. On every subsequent call, it skips the network round trip, encodes `order`
+   to Avro binary, and prepends `0x00` plus the 4-byte big-endian schema id.
+
+The subject name comes from the **subject name strategy**. The default,
+`TopicNameStrategy`, derives `<topic>-value` for values (`MessageField.VALUE`)
+and `<topic>-key` for keys (`MessageField.KEY`) directly from the topic in
+`SerializationContext`. In this lab, `kafkalab.topic("orders")` resolves to a
+run-scoped topic (`run-<id>.orders`), so the registered subject is
+`run-<id>.orders-value` (which the checks refer to as `orders-value`).
+
+> [!TIP]
+> Because `AvroSerializer` caches the schema id after the first record, it does
+> not hit the Schema Registry on every `produce()` call. The registry is only
+> on the hot path when a producer sees a new schema for the first time.
 
 ## Common traps
 
-- Passing a different topic name in the context than the one you produce to
-  registers the schema under a subject nobody looks at.
-- Encoding Avro yourself (with `fastavro`, say) and producing the bare bytes skips
-  the 5-byte header: a registry-aware consumer then reads the first byte of your data
-  as the magic byte and fails.
-- A dict whose types do not match the schema (`"1999"` for an `int`) raises
-  `SerializationError` from the serializer call, before anything reaches Kafka.
+- **Passing the wrong topic name into `SerializationContext`**: passing
+  `"orders"` instead of the actual topic variable `TOPIC` registers the schema
+  under a different subject than the one consumers and tools expect for the
+  topic you produced to.
+- **Encoding bare Avro yourself (for example with `fastavro`)**: writing raw
+  Avro bytes without the 5-byte registry header breaks every registry-aware
+  consumer. The consumer interprets your first data byte as the magic byte
+  `0x00` and fails immediately.
+- **Type mismatches in the Python dict**: passing `"1999"` for an `int` field
+  or omitting a required field raises `SerializationError` during
+  serialization, before anything reaches Kafka — which is the contract working
+  as intended.
 
 ## Try it
 
-`order.avsc` holds the order schema. Build an `AvroSerializer` from it and use it for
-the values; keep the keys as UTF-8 order ids.
+`order.avsc` defines the four-field `Order` schema. Build an `AvroSerializer`
+from it in `starter.py` and use it to serialize each order's value while
+keeping the keys as UTF-8 order IDs.
 
 ### What to look for
 
-Twenty records whose values are no longer readable text in the run's panel, all
-naming the same schema id, and one subject with one version in the registry.
+Twenty records on `orders` whose values are binary rather than plain JSON in
+the run's panel, all starting with magic byte `0x00` and the same schema id,
+plus one subject (`orders-value`) with version 1 in the registry.

@@ -43,61 +43,104 @@ checks:
     title: The script exits cleanly
 ---
 
-A downstream team says `tracker` is "stuck". Before reading any code you want
-two facts: how far behind the group is on each partition, and what the record
-it would read next on partition 1 looks like. The Kafka CLI answers both
-without writing a program.
+A downstream team messages you: *"The `tracker` consumer group on `shipments`
+is stuck!"* Before opening an IDE or writing a single line of Python, you need
+two concrete facts straight from the cluster: **how far behind** `tracker` is
+on every partition, and **what the record at a specific offset actually looks
+like**. Kafka's bundled CLI tools answer both in seconds.
 
-The tools in `bin/` all connect the same way: `--bootstrap-server` for where
-the cluster is and `--command-config` for a properties file with the security
-settings. On this lab `client.properties` holds your run's SASL credentials.
+### Connecting the Kafka CLI tools
 
-**Lag** is how far a group is behind: for each partition, the log end offset
-minus the group's committed offset.
+Every script in Kafka's `bin/` directory connects the same way:
+
+- `--bootstrap-server` points to the cluster's broker address.
+- `--command-config client.properties` supplies the security settings (here,
+  your run's SASL credentials).
+
+`starter.sh` bundles both flags into `$CONN`, and provides the exact topic and
+group names in `$TOPIC_SHIPMENTS` and `$GROUP_TRACKER`.
+
+### Checking consumer lag with `kafka-consumer-groups.sh`
+
+**Consumer lag** measures how many unread records sit ahead of a consumer group
+on each partition:
 
 ```text
-kafka-consumer-groups.sh $CONN --describe --group "$GROUP_TRACKER"
-
-GROUP  TOPIC  PARTITION  CURRENT-OFFSET  LOG-END-OFFSET  LAG ...
+partition: [0][1]...[4][5][6]...[19]  LOG-END-OFFSET = 20
+                        ^
+                 CURRENT-OFFSET = 5   -->  LAG = 20 - 5 = 15
 ```
 
-`CURRENT-OFFSET` is the committed offset (the next record the group will
-read), `LOG-END-OFFSET` is where the next write goes, and `LAG` the
-difference. A group with no running members still shows its committed offsets,
-under a line saying it has no active members.
+Ask the cluster for a group's offsets and lag with:
 
-To look at one record, point `kafka-console-consumer.sh` at it:
+```text
+kafka-consumer-groups.sh $CONN \
+  --describe --group "$GROUP_TRACKER"
+```
+
+The command prints one row per partition with columns including `GROUP`,
+`TOPIC`, `PARTITION`, `CURRENT-OFFSET` (the group's committed offset — the next
+record it will read), `LOG-END-OFFSET` (where the next produced record goes),
+and `LAG` (`LOG-END-OFFSET - CURRENT-OFFSET`). Even when a group has zero
+running consumers, `--describe` still prints its committed offsets and lag
+right below a notice that the group has no active members.
+
+### Inspecting one record with `kafka-console-consumer.sh`
+
+To inspect a single record at an exact partition and offset without touching
+any consumer group:
 
 ```text
 kafka-console-consumer.sh $CONN --topic "$TOPIC_SHIPMENTS" \
   --partition <p> --offset <o> --max-messages 1
 ```
 
-With `--partition` the console consumer assigns itself that partition instead
-of joining a group, so it commits nothing. It prints values only, one per line;
-`--property print.offset=true` (and `print.key`, `print.partition`) add more.
-`kafka-get-offsets.sh --topic T --time -1` prints each partition's log end,
-`--time -2` its log start.
+Walking through each flag:
+
+- `--partition <p>` assigns that single partition directly instead of joining a
+  consumer group, so it **commits nothing** and cannot disturb a running
+  service.
+- `--offset <o>` seeks straight to offset `<o>` (zero-indexed).
+- `--max-messages 1` prints one record's value and exits immediately instead of
+  waiting forever for new records.
+
+By default, `kafka-console-consumer.sh` prints only the record value. (When
+debugging interactively, you can add `--property print.offset=true` or
+`print.key=true` to see more fields, or use
+`kafka-get-offsets.sh $CONN --topic "$TOPIC_SHIPMENTS" --time -1` for log ends
+and `--time -2` for log starts.)
+
+> [!WARNING]
+> Never pass a live service's `--group` to `kafka-console-consumer.sh` just to
+> peek at messages: it joins that group, triggers a rebalance, and commits
+> offsets as it reads — silently advancing the real service's position.
 
 ## Common traps
 
-- **Forgetting the connection options.** Without `--command-config` the tool
-  cannot authenticate, retries, and times out with a vague error.
-- **Off by one.** The record "at offset 7" is the eighth record of the
-  partition. `--from-beginning` and `--max-messages 1` read offset 0, or the
-  log start.
-- **Reading through a group.** A console consumer started with `--group`
-  joins that group and commits as it reads: pointed at a real group, it moves
-  that group's position.
+- **Omitting `$CONN` (`--command-config`).** Without the properties file, the
+  CLI cannot authenticate to the cluster and hangs retrying until it times out
+  with a vague connection error.
+- **Off-by-one offset counting.** Offsets start at `0`, so offset `7` is the
+  eighth record in the partition. Passing `--from-beginning --max-messages 1`
+  reads offset `0` (or the log start), not offset `7`.
+- **Forgetting `--max-messages 1`.** Without a message limit,
+  `kafka-console-consumer.sh` stays open waiting for future records until your
+  script times out.
 
 ## Try it
 
-The lab put 60 records on `shipments`, 20 per partition, with random values per
-run, and committed offsets for `tracker`. Fill in the two commands in the
-starter. It prints one JSON line with the lag per partition, and one with the
-value.
+The lab seeded `shipments` with 60 records (20 per partition, with random
+`ship-NNNNN` values) and committed offsets for `tracker`. Complete the two
+`TODO` lines in `starter.sh`:
+
+1. Capture the output of `kafka-consumer-groups.sh` describing `$GROUP_TRACKER`
+   into `DESCRIBE` (the `awk` line below it parses the partition and lag
+   columns into JSON automatically).
+2. Capture the exact value of the record at **partition 1, offset 7** into
+   `VALUE` using `kafka-console-consumer.sh`.
 
 ### What to look for
 
-The group's table, three lag numbers that add up to 40, and a value of the form
-`ship-NNNNN`.
+Your script should print the `kafka-consumer-groups.sh` table, a JSON `lag`
+object whose three partition lags add up to `40`, and a JSON `value` object
+containing a string of the form `ship-NNNNN`.

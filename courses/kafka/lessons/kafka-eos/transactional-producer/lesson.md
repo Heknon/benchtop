@@ -45,64 +45,100 @@ checks:
     count: 0
 ---
 
-Checkout turns a cart into an order record on `orders` and one record per line
-on `order-items`. A line can fail halfway: this cart has a product that was
-discontinued an hour ago. By then the order and two of its lines are already
-on the topics. Fulfilment ships two items of an order that was never placed.
+A checkout service reads shopping carts and turns each one into an order header
+on `orders` plus one record per line item on `order-items`. Halfway through
+item 3 of 4, the pricing lookup hits a SKU that was discontinued an hour ago
+and raises an exception. By that point, the `orders` record and the first two
+`order-items` records have already been sent to Kafka. Fulfilment starts
+packing half an order that the customer never completed.
 
-## One transaction, two topics
+## One transaction, multiple topics
 
-A **transaction** groups records across topics and partitions so that they
-become visible together, or not at all:
+A Kafka **transaction** groups writes across any number of topics and
+partitions so that downstream readers see either the entire group or none of
+it:
 
 ```python
 producer = Producer(kafkalab.client_config(
-    transactional_id=kafkalab.PREFIX + "order-writer"))
+    transactional_id=kafkalab.PREFIX + "order-writer",
+))
 producer.init_transactions(30)
 
 producer.begin_transaction()
-producer.produce(ORDERS, ...)
-producer.produce(ORDER_ITEMS, ...)      # may raise halfway
-producer.commit_transaction(30)         # or abort_transaction(30)
+try:
+    producer.produce(ORDERS, ...)
+    for item in cart["items"]:
+        producer.produce(ORDER_ITEMS, ...)   # may raise halfway
+    producer.commit_transaction(30)
+except UnknownSku:
+    producer.abort_transaction(30)
 ```
 
-The records of an open transaction are written to the partitions straight
-away, like any others. What changes is what the broker writes at the end: a
-**commit marker** or an **abort marker** in every partition the transaction
-touched. A consumer with `isolation.level=read_committed` reads up to the
-**last stable offset** (the first offset still part of an open transaction),
-returns committed records and drops aborted ones. A consumer with the default
-`read_uncommitted` sees all of them, aborted ones included.
+Contrary to what many developers expect, Kafka does **not** hold your records
+in memory until commit. Records are appended to their partition logs as soon as
+they are produced. What makes them atomic is the **control marker** the
+transaction coordinator appends to every touched partition at the end:
 
-## The transactional id
+```text
+orders:      [ order c-4 ] [COMMIT] [ order c-5 ] [ABORT]
+order-items: [ c-4 #0 ][ c-4 #1 ] [COMMIT] [ c-5 #0 ] [ABORT]
+```
 
-`transactional.id` names the writer, not the transaction. The client's
-`TransactionManager` moves through `UNINITIALIZED`, `READY`, `IN_TRANSACTION`,
-`COMMITTING_TRANSACTION` or `ABORTING_TRANSACTION`, and back to `READY`.
-`init_transactions()` registers the id with the transaction coordinator and,
-per the `transactional.id` documentation, guarantees "that transactions using
-the same TransactionalId have been completed prior to starting any new
-transactions": anything a previous instance with the same id left open is
-finished first. Keep the id stable across restarts of the same writer, and
-different for writers that run at the same time. In this lab, ids must start
-with your run's prefix (`kafkalab.PREFIX`).
+- When you call `commit_transaction()`, the broker writes a **commit marker**
+  to every partition the transaction touched.
+- When you call `abort_transaction()`, the broker writes an **abort marker**
+  instead. The aborted records remain in the log, but consumers configured with
+  `isolation.level=read_committed` skip them completely.
+- While a transaction is still open, `read_committed` consumers pause at its
+  first offset (the **Last Stable Offset**, or LSO) until a commit or abort
+  marker arrives.
+
+## What `transactional.id` actually names
+
+`transactional.id` identifies a logical **writer** across restarts (for
+example, `"order-writer"`), not a single transaction. Calling
+`init_transactions()` once at startup registers that ID with the transaction
+coordinator and automatically aborts any unfinished transaction left behind by
+a previous crashed instance using the same ID.
+
+Keep two rules in mind:
+- **Reuse the same ID across restarts** of the same logical writer so recovery
+  can clean up whatever the crashed instance left open.
+- **Give concurrent writers distinct IDs** so they do not fence each other. In
+  this lab, transactional IDs must start with `kafkalab.PREFIX`.
+
+> [!WARNING]
+> Aborting a transaction does not delete bytes from Kafka. A consumer running
+> with `isolation.level=read_uncommitted` will still read and process aborted
+> orders and line items. Transactions only protect readers that opt into
+> `read_committed`.
 
 ## Common traps
 
-- **Committing after a failure.** `commit_transaction()` makes the partial
-  order visible, exactly as if there were no transaction.
-- **Reading with the default isolation level.** The aborted order and lines
-  are on the topic; a `read_uncommitted` consumer processes them.
-- **A random transactional id per start.** It works, but a restarted
-  instance can no longer finish what the old one left open.
+- **Calling `commit_transaction()` after catching an error.** Committing
+  finalizes whatever was already sent before the exception, publishing the
+  exact half-written order you wanted to prevent.
+- **Generating a random `transactional.id` on every startup.** It looks like it
+  works in happy-path tests, but if the process crashes mid-transaction, the
+  restarted instance gets a new ID and cannot abort the old open transaction.
+- **Forgetting `init_transactions()` before `begin_transaction()`.** A
+  transactional producer must register with the coordinator once at startup;
+  calling `begin_transaction()` before initialization fails immediately.
 
 ## Try it
 
-The starter writes each cart's order and lines as it goes and stops at the
-first unknown sku. Wrap each cart in a transaction, commit it when every line
-is written and abort it when one fails.
+The starter writes each cart's order header and line items with a plain
+idempotent producer and simply `continue`s when `price()` raises `UnknownSku`,
+leaving partial orders on the topics.
+
+Give the producer a stable `transactional_id` prefixed with `kafkalab.PREFIX`,
+initialize transactions once at startup, and wrap each cart in a transaction
+that commits when every line succeeds and aborts when a line fails.
 
 ### What to look for
 
-Five `aborted` lines, for c-5, c-12, c-19, c-26 and c-33, and in the run's
-panel 35 orders and 123 lines when read with read_committed.
+Your output should report five aborted carts (`c-5`, `c-12`, `c-19`, `c-26`,
+and `c-33`). Under `read_committed`, `orders` should contain exactly 35
+committed orders and `order-items` exactly 123 committed lines, with zero
+records from the five failed carts.
+

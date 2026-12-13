@@ -15,27 +15,27 @@ paths:
     summary: >
       Starts from the log model and keys, then goes deep on the two things every
       service gets wrong first: producers that lose records and consumers that skip or
-      repeat them. Adds idempotent sinks, JSON and Avro with a registry, and ends on
+      repeat them. Adds idempotent sinks, Avro with Schema Registry, and ends on
       three incidents an application team causes and fixes.
     prerequisites: [Python basics, Used a database from code]
     outcomes:
       - Key records so that each entity's events stay in order
-      - Produce with delivery reports, idempotence and a clean shutdown, without losing records
+      - Produce with delivery reports, idempotence and clean shutdowns, without losing records
       - Consume with commits after processing, survive a rebalance and keep a slow consumer in its group
       - Make a consumer's side effects safe to repeat
-      - Produce and read Avro through Schema Registry, and evolve the schema without breaking readers
+      - Produce Avro through Schema Registry and evolve a schema without breaking readers
     steps:
       - pack: kafka-basics
-        skip: [cli-debugging, durability-settings]
+        skip: [cli-debugging]
       - pack: kafka-producing
-        skip: [retries-that-reorder, compression, linger-and-batching]
+        skip: [compression, linger-and-batching]
       - pack: kafka-producing
         lessons: [linger-and-batching]
         optional: true
         note: Read once you need throughput; the defaults are fine to start.
       - pack: kafka-consuming
         modules: [groups, liveness, failures]
-        skip: [cooperative-rebalancing, static-membership, share-groups]
+        skip: [cooperative-rebalancing]
       - pack: kafka-consuming
         lessons: [reading-lag, replay-from-time]
       - pack: kafka-eos
@@ -57,7 +57,7 @@ paths:
     level: intermediate
     audience: You have shipped services on Kafka and want to find where they can still lose, duplicate, reorder or stall records.
     summary: >
-      Skips the model. Starts at the defaults that differ between clients (idempotence,
+      Skips the basics. Starts at the defaults that differ between clients (idempotence,
       partitioners, isolation), goes deep on liveness, rebalances and parallel
       processing, then transactions, fencing and the outbox. Finishes on the incidents
       rooted in client code.
@@ -70,19 +70,18 @@ paths:
       - Find and clear a hanging transaction
     steps:
       - pack: kafka-basics
-        lessons: [where-ordering-ends, adding-partitions, broker-loss, durability-settings]
-        note: A fast check of the edges of the model.
+        lessons: [broker-loss]
+        note: A fast check of leader failover and durability.
       - pack: kafka-producing
         modules: [duplicates]
-        lessons: [delivery-timeout, queue-full, producer-review]
+        lessons: [delivery-timeout, queue-full]
       - pack: kafka-consuming
         modules: [liveness, operating, failures]
-        lessons: [out-of-range]
       - pack: kafka-eos
       - pack: kafka-data
-        lessons: [evolving-a-schema, compatibility-modes, tombstones, entity-order]
+        lessons: [evolving-a-schema, tombstones]
       - pack: kafka-production
-        lessons: [hot-partitions, readiness-review]
+        lessons: [hot-partitions, throttled]
       - pack: kafka-incidents
         lessons: [frozen-dashboard, double-charges, one-tenant-behind, partner-orders-stuck]
 
@@ -94,7 +93,7 @@ paths:
     summary: >
       The minimum of the log model and consumer groups that Streams relies on, then the
       whole Streams track: topologies and tests, state and joins, windows and time, and
-      running Streams in production with exactly-once and standbys. Ends with compaction
+      running Streams in production with DLQs and exactly-once. Ends with compaction
       and the incident where two producers disagree on keys.
     prerequisites: [Reading and editing Java, Basic SQL GROUP BY and JOIN]
     outcomes:
@@ -110,8 +109,6 @@ paths:
       - pack: kafka-streams
       - pack: kafka-data
         lessons: [compacted-topics, tombstones]
-      - pack: kafka-eos
-        lessons: [when-exactly-once]
       - pack: kafka-incidents
         lessons: [partner-orders-stuck]
 
@@ -122,12 +119,12 @@ paths:
     audience: You share topics with other teams or move data between Kafka and databases, and you own the contracts and the pipelines.
     summary: >
       Serialization and Schema Registry from the bytes up, safe schema evolution,
-      compacted topics and event design, then Kafka Connect: converters, transforms and
-      error handling. Covers the dual-write problem and the outbox, and ends on two
-      incidents where data went missing without an error.
+      compacted topics and tombstones, then Kafka Connect: converters, transforms and
+      error handling. Covers the transactional outbox, and ends on two incidents where
+      data went missing without an error.
     prerequisites: [Python basics, JSON, Relational databases]
     outcomes:
-      - Produce and consume through Schema Registry and evolve a schema without breaking readers
+      - Produce through Schema Registry and evolve a schema without breaking readers
       - Model state as a compacted topic, deletes included
       - Configure a sink connector with the right converter, transforms and a dead-letter queue
       - Publish database changes with a transactional outbox

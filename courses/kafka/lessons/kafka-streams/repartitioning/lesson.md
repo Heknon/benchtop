@@ -54,59 +54,82 @@ checks:
     pass: "`app-by-tenant-repartition` exists, with as many partitions as `orders`."
 ---
 
-The previous lesson had it easy: payments were already keyed by tenant. `orders` is
-keyed by order id, which is right for everything that follows one order, and wrong for
-revenue per tenant. One tenant's orders are spread over all three partitions, and
-each partition is processed by a different task, possibly on a different machine. No
-single task sees all of a tenant's orders, so no task can hold its total.
+In the aggregations lesson, `payments` was already keyed by tenant, so all payments
+for one tenant naturally landed on the same partition. Real-world topics rarely match
+every downstream query: `orders` is keyed by `order_id` (ideal for tracking an order's
+lifecycle), which means a single tenant's orders are scattered across all three
+partitions.
 
-## Moving records to the right partition
+Because each partition is processed by a separate task—potentially on a different
+machine with its own local RocksDB store—no single task sees all of a tenant's
+orders. If you aggregate directly on `orders`, you cannot compute a tenant total.
 
-Streams solves this by writing the records back to Kafka with the new key, into a
-**repartition topic**, and reading them again. Murmur2 partitioning by the new key
-sends every record of one tenant to one partition of that topic, so one task holds
-each tenant's total:
+## Why changing a key requires a repartition topic
+
+To aggregate by tenant, Kafka Streams must first shuffle records so that every order
+belonging to the same tenant arrives at the same partition. It does this by writing
+the re-keyed records to an internal **repartition topic** and reading them back in a
+downstream sub-topology. Kafka's default murmur2 partitioner hashes the new key
+(tenant), guaranteeing that every record for a given tenant lands on one partition:
 
 ```text
-orders (key = order id)  repartition topic (key = tenant)
-p0: o-0 acme, o-3 hooli --+-> p0: hooli, hooli, ...
-p1: o-1 hooli, o-4 acme --+-> p1: acme, acme, ...
-p2: o-2 initech ...     --+-> p2: globex, initech, ...
-                                  |
-                                  v  aggregate per tenant
+orders (key = order_id)     repartition (key = tenant)
+p0: o-0 globex, o-3 hooli -+-> p0: hooli, hooli, ...
+p1: o-1 hooli, o-4 globex -+-> p1: globex, globex, ...
+p2: o-2 initech ...       -+-> p2: initech, ...
+                                    |
+                                    v  aggregate per tenant
 ```
 
-Any operation that may change the key marks the stream: `groupBy`, `selectKey`, `map`,
-`flatMap`. The next key-based operation (an aggregation or a join) then inserts the
-repartition step. `groupBy(mapper, grouped)` does both at once:
+Any operator that can change a record's key—`selectKey`, `map`, `flatMap`, or
+`groupBy`—sets an internal "repartition required" flag on the stream. Kafka Streams
+does not create the repartition topic until a downstream key-based operation (an
+aggregation or join) actually needs records grouped by that new key.
+
+`groupBy(keySelector, grouped)` selects the new key and configures the repartition
+topic in one call:
 
 ```java
-.groupBy((orderId, order) -> tenant(order), Grouped.with("by-tenant", Serdes.String(), Serdes.String()))
+orders.groupBy(
+        (orderId, order) -> tenant(order),
+        Grouped.with("by-tenant", Serdes.String(), Serdes.String()))
+    .aggregate(...);
 ```
 
-When the app starts, the `StreamsPartitionAssignor` creates each repartition topic,
-named `<application.id>-<name>-repartition`, with as many partitions as the source
-topics it is fed from. Without a name the middle part is generated
-(`KSTREAM-AGGREGATE-STATE-STORE-0000000003`) and changes when the topology does, as the
-store names did. Streams purges what it has consumed from repartition topics, so they
-do not grow without bound.
+At startup, `StreamsPartitionAssignor` creates the internal topic named
+`<application.id>-<name>-repartition` with the same partition count as the upstream
+source topic. Kafka Streams automatically purges already-consumed offsets from
+repartition topics so they do not grow unbounded on disk.
+
+> [!TIP]
+> Always pass an explicit name to `Grouped.with("by-tenant", ...)` (or `Grouped.as`).
+> Without a name, Streams generates one like
+> `KSTREAM-AGGREGATE-STATE-STORE-0000000003-repartition`, which shifts whenever you
+> insert or remove an upstream operator.
 
 ## Common traps
 
-- `groupByKey()` on a stream keyed by something else. The app runs and the totals are
-  per order: every one a single order's amount.
-- `selectKey(...).groupByKey()` with no name. It repartitions correctly, under a name
-  that changes with the next edit, taking the store and its state with it.
-- Re-keying when the data is already partitioned by the right key. Every record then
-  crosses the network twice for nothing.
+- **Calling `groupByKey()` when the stream is keyed by the wrong field.** The app
+  compiles, starts, and runs without errors—except it computes one "total" per
+  `order_id` instead of per tenant.
+- **Using `selectKey(...).groupByKey()` without naming the `Grouped` step.** It
+  repartitions correctly, but under an auto-generated name that breaks compatibility
+  on future topology edits.
+- **Re-keying needlessly when the key already matches.** Every repartition serializes
+  records, writes them over the network to Kafka brokers, and reads them back—doubling
+  network and disk I/O for that stage. Use `groupByKey()` whenever the existing key
+  is already what you want.
 
 ## Try it
 
-The starter groups by the existing key. Group by tenant (the helper `tenant(order)`
-reads it) and name the grouping `by-tenant`.
+The starter currently groups by the existing `order_id` key. Change it to group by
+tenant (using the provided `tenant(order)` helper) and name the grouping `by-tenant`
+so the repartition topic gets a stable name.
 
 ### What to look for
 
-Four keys on `tenant-revenue`, the tenants, with totals from 6260 to 13970 cents. The
-cluster view lists `app-by-tenant-repartition` with three partitions next to the
-store's changelog.
+On `tenant-revenue`, you should see four tenant keys (and no `o-...` order keys) with
+totals ranging from 6260 to 13970 cents. In the cluster view, confirm that
+`app-by-tenant-repartition` was created with 3 partitions alongside the store's
+changelog topic.
+

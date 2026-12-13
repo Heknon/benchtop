@@ -56,69 +56,99 @@ checks:
     pass: "No count for the still-open minute at 00:10."
 ---
 
-Billing exports one line per tenant per minute, and charges what the line says. The
-windowed count from the earlier lessons has two problems for that. It writes an
-update every time a count changes, so billing sees several lines for one minute.
-And orders arrive out of order: the mobile app queues orders while a phone is offline
-and sends them seconds or minutes later. An order placed at 00:00:50 that arrives
-after one from 00:01:15 belongs to the first minute, and that minute's line was
-already written.
+Billing generates one invoice line per tenant per minute and charges customers based on
+that exact line. Your windowed count from earlier lessons breaks billing in two ways:
 
-## Stream time and grace
+1. **Duplicate updates.** A `KTable` emits a new record every time a running count
+   flushes, so billing receives multiple lines for the same minute (`count=4`,
+   `count=9`, `count=12`) and double-charges.
+2. **Out-of-order arrivals.** Mobile clients queue orders while offline and flush them
+   seconds or minutes later. An order placed at `00:00:50` can arrive *after* an order
+   from `00:01:15`. With no grace period, that late order is silently dropped.
 
-Streams has no wall clock for windows. It tracks **stream time**: the highest
-timestamp seen so far on a partition. A record whose timestamp is below stream time
-is **out of order**. Whether it still counts depends on the window's **grace period**:
+To bill accurately, you need to wait a bounded **grace period** for stragglers, ignore
+records that arrive absurdly late, and emit **one final record** only after the window
+can no longer change.
+
+## Stream time and grace periods
+
+Kafka Streams does not use your server's wall clock to decide when a window ends.
+Instead, each task tracks **stream time**: the maximum event timestamp seen so far on
+its input partition. Any record whose timestamp is earlier than current stream time is
+**out of order**.
+
+Whether an out-of-order record is accepted or dropped depends on the window's **grace
+period**:
 
 ```text
-window [00:00, 00:01)                 grace 30 s
-|---------------------------|.................|
-                          00:01            00:01:30   <- stream time past here:
-                                                         the window is closed
+window [00:00, 00:01)        grace = 30s
+|-----------------------|.................|
+00:00                 00:01            00:01:30
+                                          ^
+                      stream time >= 00:01:30 -> CLOSED
 ```
 
-- A record for a window that has ended but whose end plus grace is still ahead of
-  stream time is added: the window is still open.
-- Once stream time passes window end plus grace, the window is closed. Later records
-  for it are dropped and counted in the `dropped-records` metric.
+- **Still open (`streamTime < windowEnd + grace`):** the late record is folded into
+  the window's state store, updating its count.
+- **Closed (`streamTime >= windowEnd + grace`):** the window is permanently closed;
+  any further records for it are dropped and counted in the `dropped-records` metric.
 
-`TimeWindows.ofSizeWithNoGrace(size)` closes each window at its end.
-`TimeWindows.ofSizeAndGrace(size, grace)` keeps it open for `grace` more.
+Switch from `TimeWindows.ofSizeWithNoGrace(size)` to
+`TimeWindows.ofSizeAndGrace(size, grace)` to keep each window open for `grace` past
+its end.
 
-## One final result
+## Emitting exactly once with `suppress`
 
-`suppress` holds a KTable's updates back:
+Adding a grace period lets late records update the window, but the `KTable` still
+emits intermediate counts every time the record cache flushes. To hold every update
+until the window permanently closes, chain `.suppress(...)`:
 
 ```java
-.count()
-.suppress(Suppressed.untilWindowCloses(Suppressed.BufferConfig.unbounded()))
+orders.groupByKey()
+    .windowedBy(TimeWindows.ofSizeAndGrace(
+        Duration.ofMinutes(1), Duration.ofSeconds(30)))
+    .count()
+    .suppress(Suppressed.untilWindowCloses(
+        Suppressed.BufferConfig.unbounded()));
 ```
 
-`untilWindowCloses` emits each window's result once, when stream time passes its end
-plus grace, and never again. The buffer keeps the pending results in memory (and in a
-changelog); `unbounded()` never drops them, and other buffer configs bound the memory
-and either emit early or stop the app when full.
+`Suppressed.untilWindowCloses(...)` buffers pending window results in memory (backed
+by a changelog) and emits each window **exactly once**—at the moment stream time
+crosses `windowEnd + grace`. Because the window can never accept another record after
+that point, the emitted value is guaranteed final. (`BufferConfig.unbounded()` never
+evicts early; production services with high key cardinality can also configure bounded
+buffers that emit early or shut down if memory limits are exceeded.)
 
-Stream time moves only when records arrive. A window closes only when a record with a
-later timestamp arrives on that partition; at the end of a quiet day, the last window
-waits for the first order of the next.
+> [!IMPORTANT]
+> Stream time only advances when new records arrive on a partition. If traffic stops
+> completely, the last open window will *not* close or emit until a future record with
+> a later timestamp arrives to push stream time past `windowEnd + grace`.
 
 ## Common traps
 
-- Grace without `suppress`. Late records are counted, and every change still goes out,
-  so billing sees an early count and a corrected one.
-- `suppress` with no grace. One line per minute, and the line misses every late order.
-- Expecting the last window to appear. Nothing closes it until a later record moves
-  stream time on.
+- **Adding grace without `suppress`.** Late orders are counted, but intermediate
+  updates still escape to `billed-minutes`, so billing sees an early line and a
+  corrected line for the same minute.
+- **Adding `suppress` without grace.** Billing gets one line per minute, but every
+  order that arrives even one second after the minute ends is dropped before the final
+  emission.
+- **Expecting the final window (`00:10`) to emit.** No later record ever arrives to
+  push stream time past `00:11:30`, so the `00:10` window remains open in the buffer.
 
 ## Try it
 
-`orders` has one partition, so one stream time. Accept orders up to 30 seconds late
-and emit one final count per window to `billed-minutes`.
+`orders` has a single partition, so there is one unified stream time. Configure a
+1-minute tumbling window with a 30-second grace period and suppress intermediate
+updates so each closed minute is emitted once to `billed-minutes`.
 
 ### What to look for
 
-Two lines on `billed-minutes`: 13 orders for 00:00 (12 on time, plus the one placed at
-00:00:50 that arrived after 00:01:15) and 10 for 00:01. The order placed at 00:00:20
-arrives after stream time reached 00:01:45, beyond the grace period, and is dropped.
-The order at 00:10 closes 00:01, and its own window stays open.
+Exactly two records on `billed-minutes`:
+- `00:00` (`1767225600000`) with count **13** (12 on-time orders plus `o-late` placed
+  at `00:00:50` arriving when stream time was `00:01:15`, inside the 30 s grace).
+- `00:01` (`1767225660000`) with count **10**.
+
+`o-too-late` (placed at `00:00:20`, arriving after stream time reached `00:01:45`) is
+dropped. The final order at `00:10` advances stream time to close `00:01`, while its
+own `00:10` window stays open and is not emitted.
+

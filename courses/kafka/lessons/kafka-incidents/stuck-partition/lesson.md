@@ -45,10 +45,13 @@ quiz:
       answer: record
       hint: The member is in the group and polling. What does it read, again and again?
       explanation: >-
-        The payments member that owns the partition is alive and keeps reading the same
-        record. A producer deploy registered its own schema under `orders-import-value`,
-        a subject the compatibility rule for `orders-value` never checks, and sent one
-        order with it. Every other record on the partition waits behind that one.
+        All three `payments` members are alive and assigned, and the same member's
+        other partition is processing orders with zero lag—ruling out a crashed
+        consumer, a broker outage, or a payment-provider issue. The stall is caused by
+        a single poison-pill record on one partition of `orders`, written by another
+        producer that registered an incompatible schema under `orders-import-value`
+        (bypassing the compatibility checks on `orders-value`). Every subsequent
+        order on that partition is blocked behind that one offset.
     - id: mechanism
       prompt: What is happening?
       options:
@@ -59,14 +62,22 @@ quiz:
       answer: poison
       hint: Compare the record's schema with the one payments reads with. What type does `amount_cents` have in each?
       explanation: >-
-        The record's schema declares `amount_cents` as a string; payments reads with
-        the registered `orders-value` schema, where it is an int. Avro cannot resolve a
-        string into an int, so the deserializer raises on that record. payments was
-        written to retry: it seeks back to the same offset and tries again a second
-        later, without committing. The partition's lag grows by about a sixth of the
-        traffic while the five others are fine. On call: skip the record (commit its
-        offset plus one, or park it on a dead-letter topic), then stop the producer from
-        bypassing the subject the consumers rely on.
+        The offending record's writer schema (under `orders-import-value`) declares
+        `amount_cents` as a `string`, whereas `payments` deserializes with the
+        `orders-value` reader schema where `amount_cents` is an `int`. Avro schema
+        resolution cannot coerce a `string` into an `int`, so deserialization fails on
+        every attempt. Because `payments` handles errors by seeking back to the failed
+        offset and retrying without committing, that partition's committed offset
+        freezes while lag grows by ~1/6 of incoming traffic (the other five partitions
+        keep draining normally). Immediate remediation: unblock the partition by
+        skipping the poison offset (`kafka-consumer-groups.sh --reset-offsets` to
+        offset + 1 after archiving the raw record, or routing deserialization failures
+        to a dead-letter topic) and stop the offending producer from publishing under
+        the wrong subject. Long-term prevention: wrap consumer deserialization so
+        permanent schema/format errors go straight to a dead-letter queue instead of
+        infinite retries, enforce `TopicNameStrategy` (`<topic>-value`) with
+        `BACKWARD`/`FULL` compatibility in Schema Registry, and reject unregistered or
+        cross-subject schema IDs in CI or broker-side validation.
     - id: evidence
       kind: query
       backend: victoriametrics
@@ -83,38 +94,49 @@ quiz:
       hint: Keep the `partition` label, for example `max by (partition)(...)` or no aggregation at all.
       placeholder: kafka_group_lag{...}
       explanation: >-
-        On this lab the stuck partition's lag grew by about 0.7 records a second (17
-        after 30 seconds, 57 after 90) while the others stayed between 0 and 2, and
-        payments counted 51 deserialization errors in 90 seconds, one per retry of
-        each member's poll. The partition depends on the record's key, so it changes
-        from one run to the next. Reading the record at the committed offset shows
-        the frame `00 00 00 00 3e`: schema id 62, registered under
-        `orders-import-value`, not under `orders-value`.
+        `kafka_group_lag{group="payments",topic="orders"}` (or `max by
+        (partition)(...)`) immediately separates the one stuck partition from the five
+        healthy ones. On this lab, the stuck partition's lag climbs at ~0.7 records/s
+        (17 after 30 s, 57 after 90 s) while the other five hover between 0 and 2, and
+        `payments` logs 51 deserialization errors in 90 seconds—one per retry loop.
+        (Which partition stalls depends on the bad record's key.) Reading the exact
+        record at the frozen committed offset reveals the wire header `00 00 00 00 3e`:
+        magic byte `0x00` followed by schema ID 62, registered under
+        `orders-import-value` instead of `orders-value`.
 ---
 
-**#payments, 13:50**: *"Payments are delayed for about a third of orders since
-lunchtime. The lag alert for payments is firing."*
+**#payments, 13:50**: *"Payments have been delayed for a chunk of orders since
+lunchtime—feels like a third of traffic—and the `payments` lag alert is firing."*
 
-payments is a consumer group of three members on the six partitions of `orders`. The
-lag alert sums the lag of the whole group. Three members, a third of the orders: it
-looks like one member is down or slow.
+`payments` is a three-member consumer group reading the six partitions of `orders`
+(two partitions per member). The alert only tracks total group lag, so on the surface
+it looks like one of the three instances crashed, froze, or hit a bad host. Check the
+signals before restarting pods.
 
 ## How to investigate
 
-- **Where is the lag?** `kafka_group_lag{group="payments",topic="orders"}` and
-  `kafka_group_committed_offset` have a `partition` label. Which partition stopped,
-  and at what offset?
-- **Is the member alive?** `kafka-consumer-groups.sh --describe --group payments
-  --members` in the console. `orders_events_total{service="payments"}` counts what
-  payments does, including errors.
-- **What is at that offset?** Read the one record. A registry-framed value starts
-  with a zero byte and a four-byte schema id; the registry's
-  `/schemas/ids/<id>` and `/subjects` say what it is. Type `help` in the console
-  for the read-only tools.
+- **Localize the lag by partition.** In **Explore**, break
+  `kafka_group_lag{group="payments",topic="orders"}` and
+  `kafka_group_committed_offset{group="payments",topic="orders"}` down by `partition`.
+  If a member were down or slow, both of its partitions would lag; if only a single
+  partition's committed offset stops advancing, the problem is narrower.
+- **Check member liveness and service telemetry.** Run
+  `kafka-consumer-groups.sh --describe --group payments --members` (and `--describe
+  --group payments`) in the console to confirm all three members are alive and
+  assigned. In **Explore**, check `orders_events_total{service="payments"}` and
+  `orders_provider_latency_ms` for error counters or downstream slowdowns.
+- **Inspect the next unread record if an offset is stuck.** Read that single offset
+  with `kafka-console-consumer.sh --topic orders --partition <N> --offset <M>
+  --max-messages 1`. For Schema Registry-framed payloads, byte 0 is `0x00` and bytes
+  1-4 are the big-endian schema ID, which you can inspect with
+  `curl registry:8081/schemas/ids/<id>` and `curl registry:8081/subjects`. Type `help`
+  in the console for all available read-only tools.
 
 ## Your job
 
-1. Press **Start incident**. The platform runs normally for a few minutes; watch
-   payments' lag per partition. The incident runs for 15 minutes.
-2. Find **when** it started, **where** the cause is and **what** is happening.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. The platform runs normally for a few minutes before the
+   fault triggers; watch `payments` lag and committed offsets per partition. The
+   incident runs for 15 minutes.
+2. Determine **when** it started, **where** the root cause lives, and **what**
+   mechanism halted progress.
+3. Prove your diagnosis with a MetricsQL query in **Explore**.

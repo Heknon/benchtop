@@ -58,61 +58,95 @@ checks:
     pass: "The 10 orders from unknown customers carry `tier` unknown."
 ---
 
-Payments wants each order with the customer's tier, so gold customers skip the fraud
-queue. Orders arrive on `orders`, keyed by customer id. Tiers live on `customers`,
-also keyed by customer id, one record per customer, updated when a tier changes. For
-each order you want the customer's tier at that moment. Not every order has a
-customer record yet: new customers sign up and order in the same minute.
+The payments team wants every order enriched with its customer's loyalty tier so
+`gold` customers can bypass the manual fraud queue. Orders arrive on `orders`, keyed
+by `customer_id`. Customer profiles live on `customers`, also keyed by `customer_id`,
+with a new record emitted whenever a customer's tier changes.
 
-## Streams and tables
+One real-world catch: new customers can sign up and place an order in the same minute,
+so an order may arrive before any customer record exists for that ID. Those orders
+must still flow through—never silently vanish.
 
-`builder.table(topic)` reads a topic as a **KTable**: for each key, only the latest
-value counts, and Streams keeps it in a local store. `builder.stream(topic)` reads it
-as a `KStream`, where every record is an event. Which one fits depends on what a
-record means: a customer record replaces the last one; an order is a new fact.
+## Stream-table joins: looking up current state
 
-A **stream-table join** looks up each stream record's key in the table at the moment
-the record is processed:
+The two inputs represent different kinds of data:
 
-```java
-KTable<String, String> customers = builder.table(System.getenv("TOPIC_CUSTOMERS"), ...);
-KStream<String, String> orders = builder.stream(System.getenv("TOPIC_ORDERS"), ...);
-orders.join(customers, (order, customer) -> ...)       // inner
-orders.leftJoin(customers, (order, customer) -> ...)   // left: customer may be null
+- `orders` is a **`KStream`**: every record is an independent event.
+- `customers` is a **`KTable`**: every record replaces the previous profile for that
+  `customer_id`, maintained in a local state store.
+
+A **stream-table join** treats each incoming order as a lookup against the table's
+current row for the same key:
+
+```text
+orders (KStream, key=c-3)     customers (KTable, key=c-3)
+  c-3 {order_id:o-3}    --->   lookup("c-3") -> {tier:gold}
+                                      |
+                                      v
+                        enriched: c-3 {o-3, tier:gold}
 ```
 
-- `join` emits a result only when the table has a row for the key; the other stream
-  records are dropped, without an error or a log line.
-- `leftJoin` emits a result for every stream record, with `null` for the table side
-  when there is no row.
-- Updates to the table do not emit anything by themselves. Only the stream side
-  triggers output.
+```java
+KTable<String, String> customers =
+    builder.table(System.getenv("TOPIC_CUSTOMERS"),
+        Consumed.with(Serdes.String(), Serdes.String()));
+KStream<String, String> orders =
+    builder.stream(System.getenv("TOPIC_ORDERS"),
+        Consumed.with(Serdes.String(), Serdes.String()));
 
-Both sides must be **co-partitioned**: keyed the same way, with the same number of
-partitions, so customer `c-3` and its orders are processed by the same task. Here both
-topics have three partitions and both are keyed by customer id. A `GlobalKTable`
-(every instance holds the whole table) avoids that requirement at the cost of memory.
+orders.join(customers, (order, customer) -> ...)      // inner join
+orders.leftJoin(customers, (order, customer) -> ...)  // left join: customer may be null
+```
 
-Stream-stream joins also exist, matching records from two streams within a time
-window (`JoinWindows`); the order platform's `fulfilment` app joins `created` and
-`paid` updates that way. They are for two kinds of event, not for looking up state.
+Key semantics to keep straight:
+
+- **`join` (inner join)** emits only when a matching key exists in the `KTable`. If
+  the table has no row for that key, the order is silently dropped—no error, no log.
+- **`leftJoin`** emits a record for *every* incoming stream event, passing `null` as
+  the `customer` argument when no matching row exists in the table.
+- **Only the stream side triggers output.** Updating a customer's tier in `customers`
+  updates the local store for future orders; it does not re-emit past orders.
+
+## Co-partitioning: why both topics must align
+
+Each Streams task processes one partition of `orders` alongside the *same partition
+number* of `customers`. For the lookup to happen locally without network hops, both
+topics must be **co-partitioned**:
+
+1. Same key (`customer_id`),
+2. Same partition count (both have 3 partitions here),
+3. Same partitioning strategy (murmur2 hash of the key).
+
+If you need to enrich against a small reference table without co-partitioning, Kafka
+Streams also offers `GlobalKTable`, which replicates the entire table onto every
+instance at the cost of extra memory and disk. (For joining *two event streams* within
+a time window—such as matching `created` and `paid` events—Kafka Streams provides
+windowed stream-stream joins via `JoinWindows`.)
+
+> [!WARNING]
+> An inner `join` drops unmatched orders with zero errors and zero metrics by default.
+> Whenever the reference table might lag behind or lack a key, reach for `leftJoin`
+> and handle `null` explicitly in your joiner.
 
 ## Common traps
 
-- Reading `customers` as a stream. A stream-stream join then needs a window and
-  matches only orders that happen near a tier change.
-- `join` where every record must come out. Orders from new customers disappear and
-  nothing reports it.
-- Forgetting the `null` case in a `leftJoin`'s joiner; it throws on the first unknown
-  customer and stops the stream thread.
+- **Reading `customers` as a `KStream` instead of a `KTable`.** A stream-stream join
+  requires a time window (`JoinWindows`), so an order only matches a customer who
+  updated their tier within that recent window.
+- **Using inner `join` when every order must pass through.** Orders from brand-new
+  customers (`c-10` through `c-14`) silently disappear.
+- **Forgetting to guard against `null` in `leftJoin`.** Dereferencing `customer` when
+  a key is missing throws a `NullPointerException` and kills the stream thread.
 
 ## Try it
 
-Join the orders to the customers table with the joiner `enrich(order, customer)`,
-which writes `unknown` when `customer` is null, so that every order reaches
-`enriched-orders`.
+Wire `orders` to `customers` using the starter's `enrich(order, customer)` helper
+(which sets `tier` to `"unknown"` when `customer` is `null`) so that every order
+reaches `enriched-orders`.
 
 ### What to look for
 
-30 records on `enriched-orders`: 8 from gold customers, and 10 marked `unknown` from
-the five customers (`c-10` to `c-14`) who have no record.
+All 30 orders should appear on `enriched-orders`: 8 from `gold` customers (`c-0`,
+`c-3`, `c-6`, `c-9`), every known customer (`c-0` to `c-9`) carrying their actual
+tier, and 10 orders from unknown customers (`c-10` to `c-14`) marked `tier: unknown`.
+

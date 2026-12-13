@@ -51,59 +51,95 @@ checks:
     pass: Within each partition, every key's events are in `seq` order.
 ---
 
-A shop writes three events per order to `order-events`: `created`, `paid` and
-`shipped`. Downstream, six consumers share the topic's six partitions. One day
-shipping logs "order-7 shipped before it was paid". Nothing is broken in
-Kafka: the events of order-7 went to different partitions, were read by
-different consumers at different speeds, and arrived out of order.
+An online shop writes three lifecycle events per order to `order-events`:
+`created`, `paid`, and `shipped`. Downstream, six consumer instances share the
+topic's six partitions so they can keep up with peak traffic. One afternoon,
+shipping logs an impossible error: `"order-7 shipped before it was paid"`.
 
-Kafka keeps order **within one partition**: records are read in the order they
-were appended. Across partitions there is no order at all. So the question
-"will these two events stay in order?" becomes "will they land on the same
-partition?", and the producer decides that from the record's **key**.
+Kafka did not scramble the records. Instead, `order-7`'s three events landed on
+different partitions, were fetched by different consumers running at slightly
+different speeds, and arrived out of order.
+
+### Ordering lives inside a partition
+
+Kafka guarantees strict append order **only within a single partition**.
+Records appended to partition 2 are always read from partition 2 in that exact
+sequence. Across *different* partitions, Kafka makes no ordering guarantee at
+all — consumers fetch partitions independently and interleave them as batches
+arrive.
+
+That turns the ordering question into a routing question: *"Will these two
+events land on the same partition?"* The producer answers that using the
+record's **key**.
 
 ```text
-key "order-7" --hash--> 2   so   p2: ... order-7 created
-                                     ... order-7 paid
-                                     ... order-7 shipped
+key "order-7" --hash % 6--> p2: [order-7 created]
+                                [order-7 paid   ]
+                                [order-7 shipped]
+key "order-3" --hash % 6--> p5: [order-3 created] ...
 ```
 
-The producer hashes the key bytes and takes the result modulo the number of
-partitions. The Java client's `BuiltInPartitioner` computes
-`Utils.toPositive(Utils.murmur2(serializedKey)) % numPartitions`. The Python
-client (librdkafka) uses its own default hash, CRC32 based, but with the same
-rule: same key, same partition count, same partition. A record with **no key**
-is spread out instead: librdkafka sticks to a random partition for a few
-milliseconds of traffic, then moves on, so events produced a moment apart can
-land anywhere.
+When you pass a key to `produce()`, the producer hashes the key's bytes and
+takes the remainder modulo the topic's partition count. (Java's default
+partitioner uses murmur2; Python's `librdkafka` uses a CRC32-based hash by
+default — either way, within a client, the same key and the same partition count
+always map to the same partition.) Different orders hash to different
+partitions, so your six consumers still share the workload evenly while each
+individual order stays strictly in sequence.
+
+What if you omit the key (`key=None`)? With no key, the producer spreads
+records across partitions for load balancing. Specifically, `librdkafka` uses a
+"sticky" strategy: it sends unkeyed records to one randomly chosen partition
+for a short batching window (a few milliseconds), then picks a new random
+partition. Events for the same order written seconds apart end up scattered.
+
+> [!WARNING]
+> Unkeyed records often *look* ordered in fast unit tests because three events
+> produced within a millisecond stick to the same batch and partition. In
+> production, where `created`, `paid`, and `shipped` happen seconds or minutes
+> apart, the sticky window expires and the events split across partitions.
+
+### Keying records in Python
 
 ```python
-producer.produce(kafkalab.topic("order-events"), key=e["order_id"], value=json.dumps(e))
+producer.produce(
+    TOPIC,
+    key=e["order_id"],
+    value=json.dumps(e),
+)
+producer.poll(0)
 ```
 
-The key is the thing whose events must stay in order. For order events that
-is the order id: all of one order's events hash together, and different orders
-still spread over the six partitions so the consumers share the load.
+- `key=e["order_id"]` tells the producer which entity needs ordering. Kafka
+  encodes the string as UTF-8 bytes, hashes it, and picks the partition before
+  enqueueing the record.
+- `value=json.dumps(e)` is the event payload itself.
+- `producer.poll(0)` briefly services internal delivery callbacks without
+  blocking, keeping the producer's internal buffer healthy during loops.
 
 ## Common traps
 
-- **No key.** It looks fine in a test that produces three events in one
-  millisecond (they stick to one partition) and breaks in production, where
-  events of one order arrive seconds apart.
-- **Keying by the wrong field.** Keying by `status` puts every `paid` event on
-  one partition and every `shipped` event on another: three keys, three hot
-  partitions, and an order's events still split up.
-- **Assuming the topic is ordered.** Only a partition is. A consumer that reads
-  several partitions interleaves them.
+- **Omitting the key.** Leaves routing to the sticky random partitioner, which
+  hides the bug in tight loops and breaks ordering as soon as events are spaced
+  out in time.
+- **Keying by the wrong field.** Keying by `status` (`created`, `paid`,
+  `shipped`) creates only 3 keys total: it overloads 3 partitions while leaving
+  the others idle, *and* it puts `order-7`'s three events on three different
+  partitions — the exact opposite of what you want.
+- **Assuming a single consumer restores topic-wide order.** Even if one
+  consumer reads all six partitions, it still interleaves records across
+  partitions in fetch order, not global write order.
 
 ## Try it
 
-The starter produces 60 events for 20 orders, interleaved and about 50 ms
-apart, to a six-partition topic. Make each order's events land on one
-partition, in the order they were produced.
+`starter.py` generates 60 interleaved events for 20 orders (`created`, `paid`,
+`shipped`), sleeping 50 ms between writes to a 6-partition `order-events`
+topic. Update the `produce()` call so that every event for a given order lands
+on the same partition in `seq` order, while different orders still spread across
+the topic.
 
 ### What to look for
 
-The run's panel shows the events spread over all six partitions, yet any one
-order id appears on a single partition only, with `seq` 0, 1, 2 in offset
-order.
+In the run's panel, events should be distributed across all 6 partitions, yet
+every single `order-N` should appear on **one** partition only, with `seq`
+values `0`, `1`, `2` in increasing offset order.

@@ -40,65 +40,98 @@ checks:
     pass: All 150 orders from 00:02:30 on were reprocessed, once each, and none before.
 ---
 
-A bug in the tax calculation was deployed at 00:02:30 and fixed an hour later.
-Every order since 00:02:30 has to be recalculated, and none before: those were
-right, and recalculating them sends customers a second invoice. You know the
-time. The consumer works in offsets, and offsets differ per partition.
+A tax-calculation bug rolled out at `00:02:30 UTC` and was patched an hour
+later. Every order written from `00:02:30` onward needs its tax recalculated,
+but nothing before that timestamp—reprocessing earlier orders would email
+customers duplicate invoices.
 
-## From a time to an offset
+You know the exact wall-clock time the bug started, but Kafka consumers read by
+**offset**, and every partition reached `00:02:30` at a different offset.
 
-Every record carries a **timestamp** (by default the time the producer created
-it, in ms since the epoch). The broker keeps a time index per partition, so it
-can answer "what is the first offset whose timestamp is at or after T?". The
-Admin API calls it `OffsetSpec.forTimestamp(ts)`: "the earliest offset whose
-timestamp is greater than or equal to the given timestamp in the corresponding
-partition".
+## Turning a timestamp into offsets
+
+Every Kafka record carries a **timestamp** in milliseconds since the Unix epoch
+(by default, the time the producer created the record). Alongside the log
+segments on disk, each broker maintains a per-partition **time index** so it
+can quickly answer: *"What is the earliest offset in this partition whose
+timestamp is at or after T?"*
 
 ```text
-p0:  offset  0  ...  51       52       53  ...
-     time   00:00 ... before   02:30    after
-                               ^ forTimestamp(02:30) = 52
-p1:  forTimestamp(02:30) = 55     p2: = 43   (this lab's run)
+p0:  offset   0 ... 51      52      53 ...
+     time  00:00 .. <2:30   02:30   >2:30
+                            ^ first offset >= 02:30 is 52
+
+p1:  first offset >= 02:30 is 55
+p2:  first offset >= 02:30 is 43
 ```
 
-A consumer asks the same question with `offsets_for_times()`. It takes a list of
-`TopicPartition`s whose `offset` field holds the **timestamp**, and returns the
-same partitions with `offset` replaced by the answer. A partition with no record
-at or after the time comes back with offset `-1`, which librdkafka treats as
-"the end": exactly right, there is nothing to replay there.
+Because keys distribute unevenly across partitions, the matching offset differs
+from partition to partition.
 
-The place to do it is the assignment callback, before reading starts:
+## Seeking inside `on_assign`
+
+A `Consumer` queries the broker's time index with `offsets_for_times()`. This
+API has one quirky convention worth remembering: you pass in a list of
+`TopicPartition` objects with the **timestamp in milliseconds** placed in each
+partition's `offset` field. The broker returns the same list with each `offset`
+replaced by the matching log offset.
+
+If a partition has no record at or after that timestamp, the returned offset is
+`-1` (`OFFSET_INVALID`), which librdkafka interprets as "start at the end"—the
+right behavior when there is nothing to replay on that partition.
+
+The cleanest place to resolve timestamps and position the consumer is inside
+the `on_assign` callback, right before fetching begins:
 
 ```python
 def on_assign(consumer, partitions):
     for p in partitions:
         p.offset = replay_ms
-    consumer.assign(consumer.offsets_for_times(partitions, timeout=10))
+    resolved = consumer.offsets_for_times(partitions, timeout=10)
+    consumer.assign(resolved)
 ```
 
-Calling `assign()` inside `on_assign` with offsets set starts each partition
-there instead of at the committed offset.
+Walk through what happens when the group assigns partitions to your consumer:
 
-To move a group that is not running, the CLI does the same:
-`kafka-consumer-groups.sh --reset-offsets --to-datetime`, in the next lesson.
+1. `on_assign` receives the newly assigned `TopicPartition` list.
+2. You set `p.offset = replay_ms` (milliseconds since epoch) on every
+   partition.
+3. `offsets_for_times()` asks the broker for the first offset at or after
+   `replay_ms` on each partition.
+4. `consumer.assign(resolved)` tells the client to start fetching each
+   partition at its resolved offset instead of the group's committed offset.
+
+> [!TIP]
+> Calling `assign()` with explicit offsets in `on_assign` is ideal for a
+> one-off replay job. If you instead want to permanently rewind a stopped
+> production consumer group's committed offsets, use
+> `kafka-consumer-groups.sh --reset-offsets --to-datetime` (covered in the next
+> lesson).
 
 ## Common traps
 
-- **Passing the timestamp to `seek()` as an offset.** An offset of
-  1767225750000 is past the end of any partition.
-- **One offset for all partitions.** Each partition reached 00:02:30 at a
-  different offset.
-- **Seconds instead of milliseconds.** `datetime.timestamp()` returns seconds;
-  Kafka timestamps are milliseconds. A time in seconds is in January 1970, so
-  everything gets replayed.
+- **Passing the timestamp directly to `seek()` or `assign()` as an offset.** A
+  Unix timestamp in milliseconds (like `1767225750000`) is trillions of offsets
+  past the end of the partition, causing an out-of-range reset instead of a
+  time-based seek.
+- **Reusing one partition's offset for all partitions.** Each partition has its
+  own independent offset sequence; always resolve timestamps per partition.
+- **Passing seconds instead of milliseconds.** Python's `datetime.timestamp()`
+  returns seconds. Multiplying by `1000` is mandatory—forgetting it asks Kafka
+  for a date in January 1970 and replays the entire topic from offset `0`.
 
 ## Try it
 
-`orders` holds 300 orders written one second apart from 2026-01-01 00:00:00 UTC.
-`REPLAY_FROM` in the environment holds the incident's start. Make the consumer
-start each partition at the first order written at or after that time.
+`orders` holds 300 orders written one second apart starting at
+`2026-01-01T00:00:00Z`. The environment variable `REPLAY_FROM` gives the
+incident start time (`2026-01-01T00:02:30Z`), already parsed into `replay_ms`
+in the starter.
+
+Update `on_assign` in the starter so each partition begins at the first order
+written at or after `replay_ms` instead of offset `0`.
 
 ### What to look for
 
-The output prints one starting offset per partition, all different. The sink
-holds the 150 orders from 00:02:30 on and nothing earlier.
+Every partition should start at a different offset (printed if you log the
+resolved list), and the sink should receive the 150 orders written at or after
+`00:02:30`—each once, with zero earlier orders.

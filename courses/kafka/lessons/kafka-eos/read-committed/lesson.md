@@ -44,58 +44,84 @@ checks:
     unique: payment_id
 ---
 
-A payment service writes payments in transactions. One batch of ten failed
-validation after it was sent, and the service aborted the transaction. The
-ledger consumer applied all ten anyway, 5,045 in made-up money. Nothing was
-wrong with the producer: the records of an aborted transaction stay in the
-log, and this consumer was told to read them.
+A payment service wraps every batch of payments in a Kafka transaction. One
+batch of 10 payments fails validation partway through, and the producer cleanly
+aborts the transaction. Everything on the producer side worked as designed—yet
+the downstream ledger still credits \$5,045 of phantom money to customer
+accounts.
 
-## What is in the log
+Nothing went wrong on the broker. In Kafka, aborting a transaction does not
+erase its records from disk. It is up to each consumer to decide whether to
+respect transaction boundaries.
+
+## What is actually stored in the partition log
+
+Because Kafka logs are append-only, a transactional producer's records are
+written straight to the partition as they arrive. When the transaction ends,
+the broker appends a small **control record** (a commit or abort marker) to
+every partition the transaction touched:
 
 ```text
-offset: 0 ....... 29 30  31 ..... 40 41  42 43 ...... 62 63
-        p-0 .. p-29  C  p-100..p-109  A  p-200 .. p-219  C
-                     ^ commit marker  ^ abort marker
+offset: 0 .... 29  30  31 ..... 40  41  42 ..... 61  62
+        p-0..p-29 [C]  p-100..p-109 [A] p-200..p-219 [C]
+                   ^                ^
+             commit marker    abort marker
 ```
 
-A transaction's records are written as they are produced. When it ends, the
-broker appends a **control record** (a commit or abort marker) to each
-partition it touched; control records take an offset but are never returned
-to your code. Only the consumer decides what to do with the records before a
-marker.
+Notice two crucial details about control records:
+- **They occupy real offsets** (here, offsets `30`, `41`, and `62`), so data
+  offsets are no longer contiguous across transaction boundaries.
+- **They are never delivered to your application code.** The consumer client
+  uses them internally to decide which batches to expose and which to discard.
 
-## isolation.level
+## How `isolation.level` controls what you see
 
-`isolation.level` has two values:
+Every consumer configures `isolation.level` (or `isolation_level` in Python) to
+one of two modes:
 
-- `read_uncommitted` returns every record, "even transactional messages which
-  have been aborted". It is the Java client's default (`DEFAULT_ISOLATION_LEVEL`).
-- `read_committed` returns records of committed transactions, and
-  non-transactional records, and drops aborted ones. It also stops at the
-  **last stable offset**: nothing after the first still-open transaction is
-  returned until that transaction ends.
+- **`read_uncommitted`**: returns every data record in the log in offset order,
+  including records from open transactions and transactions that were later
+  aborted.
+- **`read_committed`**: returns non-transactional records and records from
+  committed transactions, while silently dropping aborted batches. To preserve
+  offset order, it also stops at the **Last Stable Offset (LSO)**—the first
+  offset belonging to a still-open transaction—and waits until that transaction
+  either commits or aborts.
 
-librdkafka, and so the Python client, defaults to `read_committed`, the
-opposite of Java. Configs copied between the two keep the explicit
-`read_uncommitted` and with it the bug.
+> [!WARNING]
+> Client libraries disagree on the default. The official Java client defaults
+> to `read_uncommitted`, whereas `librdkafka` (and therefore Python's
+> `confluent-kafka`) defaults to `read_committed`. Teams migrating configs from
+> Java often copy `isolation.level=read_uncommitted` verbatim and accidentally
+> disable transaction filtering.
 
 ## Common traps
 
-- **Thinking abort deletes records.** They stay on disk until retention removes
-  them; only readers decide to skip them.
-- **Measuring lag with read_committed on and an open transaction.** The
-  consumer cannot pass the last stable offset, so lag grows until the
-  transaction ends or times out.
-- **Expecting dense offsets.** Markers use offsets too: a committed batch of
-  30 ends at offset 29 and the next record is at 31.
+- **Assuming `abort_transaction()` deletes records.** Aborted bytes remain in
+  the log until normal topic retention or compaction removes them; only
+  `read_committed` consumers filter them out.
+- **Expecting contiguous offsets.** Because every commit and abort marker takes
+  an offset, jumping from offset 29 to offset 42 does not mean records were
+  lost—it means markers and aborted records sat in between.
+- **Misdiagnosing lag under `read_committed`.** If a producer leaves a
+  transaction open, `read_committed` consumers stall at the LSO even while new
+  records keep landing at the end of the log, making lag climb until the
+  transaction finishes or times out.
 
 ## Try it
 
-The ledger consumer was configured from a Java service's properties. Fix it so
-that the ten aborted payments, p-100 to p-109, never reach the ledger, while
-the 50 committed ones do.
+The `payments` topic has 30 committed payments (`p-0` to `p-29`), 10 aborted
+payments (`p-100` to `p-109`), and 20 more committed payments (`p-200` to
+`p-219`). The starter consumer was ported from a Java service and still sets
+`isolation_level="read_uncommitted"`.
+
+Update the consumer configuration so that only committed payments reach the
+ledger.
 
 ### What to look for
 
-The `offset` column in the sink jumps from 29 to 42: offsets 30 to 41 are the
-commit marker, the aborted batch and its abort marker.
+The sink should end up with exactly 50 rows—none of `p-100` through `p-109`—and
+its `offset` column should jump straight from `29` to `42`, skipping the commit
+marker (`30`), the 10 aborted payments (`31`–`40`), and the abort marker
+(`41`).
+

@@ -59,63 +59,87 @@ checks:
     pass: "No count is higher than its total."
 ---
 
-An item count over order lines is a classic first aggregation: split each line into
-items, group by item, count. The starter does exactly that and compiles, and then the
-app stops a second after it starts:
+Counting how often each item appears across order lines is a classic first
+aggregation: split each space-separated line into items, group by item name, and
+count. The starter code wires up `Consumed.with(...)` on the input and
+`Produced.with(...)` on the output, compiles without a warning, and then crashes a
+second after startup:
 
 ```text
-StreamsException: Failed to initialize key serdes for store KSTREAM-AGGREGATE-STATE-STORE-0000000003
-Caused by: ConfigException: Please specify a key serde or set one through
-StreamsConfig#DEFAULT_KEY_SERDE_CLASS_CONFIG
+StreamsException: Failed to initialize key serdes for store
+  KSTREAM-AGGREGATE-STATE-STORE-0000000003
+Caused by: ConfigException: Please specify a key serde or
+  set one through StreamsConfig#DEFAULT_KEY_SERDE_CLASS_CONFIG
 ```
 
-That is the line from `docs/evidence/StreamsMissingSerde.out`, for the same code.
+Why is Kafka Streams asking for a serde when you already provided serdes at both the
+input and the output?
 
-## Where Streams serializes
+## Every boundary where data leaves JVM memory
 
-A **serde** is a serializer and deserializer for one type. Streams needs one every
-time data leaves the JVM's memory, and in a stateful app that is more often than the
-input and the output:
+A **serde** bundles a serializer and a deserializer for one Java type. In a stateless
+pipeline (`filter`, `mapValues`), data only crosses the wire at the source and sink
+topics. As soon as you add a stateful operation like `groupBy` + `count`, Kafka
+Streams has to write data out of JVM heap in the middle of the topology too—to
+internal Kafka topics and local RocksDB state stores:
 
 ```text
-order-lines                    (serdes from Consumed)
-  --> flatMapValues
-  --> groupBy --> [repartition topic]   (Grouped)
-  --> count   --> [store + changelog]   (Materialized)
-  --> item-counts                       (Produced)
+order-lines                 (Consumed: key + value serdes)
+  -> flatMapValues          (in memory, no serde needed)
+  -> groupBy -> [repart.]   (Grouped: key + value serdes)
+  -> count   -> [store+log] (Materialized: key + Long)
+  -> mapValues              (in memory: Long -> String)
+  -> item-counts            (Produced: key + value serdes)
 ```
 
-- `Consumed.with(keySerde, valueSerde)` reads the input.
-- `groupBy` picks a new key, so Streams writes every record to a **repartition topic**
-  keyed by the item and reads it back. That topic needs serdes too: `Grouped.with(...)`.
-- `count()` keeps its counts in a **state store** backed by a changelog topic. Its key
-  serde comes from the grouping, its value serde is `Long` automatically, and
-  `Materialized.with(...)` overrides them.
-- `Produced.with(...)` writes the output.
+Each boundary has its own configuration object:
 
-Any of these left out falls back to `default.key.serde` and `default.value.serde`.
-In Kafka 4.3 those have no default, so the first store or topic that needs one fails
-when the stream thread starts, not when the code compiles. Setting both defaults to
-`Serdes.StringSerde` also works, as long as every type in the topology really is a
-string.
+- **`Consumed.with(keySerde, valueSerde)`** decodes bytes from the input topic.
+- **`Grouped.with(keySerde, valueSerde)`** is required because `groupBy(...)` picks a
+  new key (the item name instead of `order_id`). To make sure every occurrence of
+  `"widget"` lands on the same task to be counted, Streams writes the re-keyed records
+  to an internal **repartition topic** and reads them back. That topic needs serdes.
+- **`Materialized.with(keySerde, valueSerde)`** configures the local **state store**
+  and its backing changelog topic. By default, `count()` inherits the key serde from
+  `Grouped` and uses `Serdes.Long()` for the count value—so if `Grouped` has no key
+  serde, the state store fails to initialize.
+- **`Produced.with(keySerde, valueSerde)`** encodes bytes written to the output topic.
+
+Whenever a boundary omits explicit serdes, Kafka Streams falls back to
+`default.key.serde` and `default.value.serde` in `StreamsConfig`. In Kafka 4.3 those
+defaults are intentionally unset so missing serdes fail loudly at startup rather than
+silently using the wrong byte format.
+
+> [!TIP]
+> Prefer explicit `Consumed`, `Grouped`, `Materialized`, and `Produced` serdes over
+> global defaults. Real topologies mix types (`String`, `Long`, JSON/Avro objects)
+> across stages, and explicit serdes make every serialization boundary visible in code.
 
 ## Common traps
 
-- Fixing only the output. `Produced.with` covers `item-counts`, not the repartition
-  topic in the middle.
-- Writing the counts with `Serdes.Long()`. That is 8 raw bytes per value, which a
-  consumer expecting text or JSON cannot read; this topic's readers expect the number
-  as text.
-- Setting a default serde for a type that is wrong somewhere else in the topology. The
-  error then comes later, as a `ClassCastException` on the first record.
+- **Fixing only `Consumed` and `Produced`.** Those cover the outer edges of the
+  topology, not the internal repartition topic created by `groupBy`. Without
+  `Grouped.with(...)`, the internal topic and downstream state store still have no key
+  serde.
+- **Writing `Long` counts directly with `Serdes.Long()`.** `Serdes.Long()` encodes an
+  8-byte big-endian binary integer, not ASCII digits. Downstream consumers (and JSON
+  tools) expecting human-readable numbers will see raw binary bytes unless you convert
+  the count to text (`Long.toString(n)`) and serialize with `Serdes.String()`.
+- **Masking the problem with a global default serde.** Setting `default.value.serde`
+  to `StringSerde` hides missing serdes until a stage carries a `Long` or custom POJO,
+  at which point the app crashes later with a `ClassCastException` on the first record.
 
 ## Try it
 
-Run the starter and read the exception. Give the grouping its serdes, and make sure
-the counts reach `item-counts` as text.
+Run the starter first and read the startup exception in the output. Then pass the
+appropriate `Grouped.with(...)` serdes to `groupBy`, and verify that counts are
+written to `item-counts` as text strings.
 
 ### What to look for
 
-`state REBALANCING -> RUNNING` and no `stream thread died`. The 24 order lines hold 24
-`widget`, 12 `gadget` and 6 `gizmo`. `item-counts` may hold more than three records:
-the count is a stream of updates, and each record is the count at that moment.
+Look for `state REBALANCING -> RUNNING` with no `stream thread died` line. Across the
+24 seeded order lines, `widget` appears 24 times, `gadget` 12 times, and `gizmo` 6
+times. You may see more than three records on `item-counts`: a `KTable` converted with
+`.toStream()` emits a changelog of updates as running counts climb toward their final
+values.
+

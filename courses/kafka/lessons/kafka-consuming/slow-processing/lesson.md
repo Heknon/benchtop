@@ -44,77 +44,99 @@ checks:
     title: The program exits cleanly
 ---
 
-An invoice renderer reads jobs from a topic and takes about a second and a half
-per PDF. It consumes ten jobs at a time to be efficient. In production the same
-invoices are rendered two, three, four times, the group's members keep
-changing, and the log fills with `Application maximum poll interval (6000ms)
-exceeded`.
+An invoice renderer pulls jobs from a `jobs` topic and spends about 1.5
+seconds generating each PDF. To be "efficient," the developer fetches ten jobs
+at a time with `consume(10)`. In production, the same invoices start getting
+rendered two, three, and four times, the group's membership churns nonstop, and
+the logs fill with `Application maximum poll interval (6000ms) exceeded`.
+
+The pod never crashed, CPU looks fine, and the network is healthy—yet Kafka
+keeps kicking it out of the group.
 
 ## Two clocks keep a member in its group
 
-A member proves it is alive in two ways:
+Kafka tracks consumer liveness with two separate timers, because a process can
+fail in two different ways:
 
-- **Heartbeats**, sent by a background thread every `heartbeat.interval.ms`. If
-  none arrive for `session.timeout.ms` (45 s by default) the coordinator
-  removes the member: the process is dead or cut off.
-- **Calls to `poll()`/`consume()`**. If your code does not call them for
-  `max.poll.interval.ms` (300000 by default), the client itself gives up its
-  membership. The doc string: "If poll() is not called before expiration of
-  this timeout, then the consumer is considered failed and the group will
-  rebalance in order to reassign the partitions to another member."
+1. **Heartbeats (`session.timeout.ms`, 45 s default)**: A background thread
+   inside the client sends heartbeats to the coordinator every
+   `heartbeat.interval.ms`. If heartbeats stop arriving for
+   `session.timeout.ms`, the coordinator assumes the process crashed or lost
+   network connectivity and removes it from the group.
+2. **Poll progress (`max.poll.interval.ms`, 5 min default)**: The client also
+   measures the wall-clock time between consecutive calls to `poll()` or
+   `consume()` on your application thread. If that gap exceeds
+   `max.poll.interval.ms`, the client assumes your processing loop is wedged
+   (deadlocked, stuck on an external call, or simply chewing through too big a
+   batch) and voluntarily leaves the group so another member can take over.
 
-The second clock catches a process that is alive but stuck. Heartbeats keep
-flowing from the background thread, so only the time between polls shows it.
+Heartbeats keep flowing from the background thread even if your main loop is
+completely frozen. Only the second clock detects a consumer that is alive but
+not making progress.
 
 ```text
-consume(10) ---- 10 jobs x 1.5 s = 15 s ----> commit()
-            |<--- 6 s --->|
-                          MAXPOLL: leave group
-                          partition goes back to the group
-                                                commit fails
+consume(10) --- 10 jobs x 1.5 s = 15 s ---> commit()
+            |<-- 6 s -->|
+                        MAXPOLL: client leaves group
+                        partitions reassigned
+                                            commit fails!
 ```
 
-When it leaves, everything it processed since the last successful commit will
-be processed again by whoever gets the partition, here the same consumer after
-it rejoins. The lab's evidence script saw exactly this: 10 s of processing with
-a 6 s limit gave `_MAX_POLL_EXCEEDED` and a commit failing with
-`UNKNOWN_MEMBER_ID`. In this lesson's starter the commit fails with
-`_ASSIGNMENT_LOST`, and the next `consume()` returns a `_MAX_POLL_EXCEEDED`
-error event.
+Once the client exceeds `max.poll.interval.ms`, it leaves the group while your
+loop is still halfway through the batch. When the loop finally reaches
+`commit()`, the broker rejects it (`_ASSIGNMENT_LOST` or `UNKNOWN_MEMBER_ID`)
+because the consumer no longer owns those partitions. On the next `consume()`,
+the client surfaces `_MAX_POLL_EXCEEDED`, rejoins the group, and starts reading
+again from the last committed offset—re-rendering every invoice from the
+uncommitted batch.
 
-## Make the gap between polls short
+## Keep the gap between polls short
 
-The interval is measured between calls, so what matters is how much work you
-do per call:
+Because the timer resets on every call to `poll()` or `consume()`, the gap is
+simply **batch size × processing time per record**. You have three levers:
 
-- Take fewer records per call: `consume(1)`, or `poll()`, or a smaller
-  `max.poll.records` in the Java client.
-- If one record can take longer than the limit, raise `max.poll.interval.ms` to
-  more than the worst case, or move the work to a thread and `pause()` the
-  partition while it runs (the parallel-processing lesson).
+- **Fetch smaller batches.** Taking one record per call (`consume(1)` or
+  `poll()`, or lowering `max.poll.records` in Java) drops the inter-poll gap
+  from 15 seconds down to 1.5 seconds—well inside a 6-second limit.
+- **Raise `max.poll.interval.ms`** if even a single record can legitimately
+  take longer than the current limit. Remember the trade-off: a genuinely stuck
+  consumer holds its partitions for that entire interval before anyone else can
+  take over.
+- **Offload slow work to worker threads** and `pause()` the partition while
+  still calling `poll()` to keep heartbeats and liveness healthy (covered in
+  the parallel-processing lesson).
 
-librdkafka refuses to start a consumer whose `max.poll.interval.ms` is below
-its `session.timeout.ms`, which is why the starter lowers both to 6 s.
-
-Raising the limit is not free: a member that really is stuck holds its
-partitions for that long before anyone notices.
+> [!NOTE]
+> librdkafka requires `max.poll.interval.ms` to be greater than or equal to
+> `session.timeout.ms`, and refuses to construct a consumer if it is lower.
+> That is why lowering `max_poll_interval_ms` to 6 seconds in the starter also
+> lowers `session_timeout_ms` to 6 seconds.
 
 ## Common traps
 
-- **Big batches with slow work.** The batch size times the per-record time is
-  your poll interval.
-- **Catching the failed commit and carrying on.** The work since the last
-  commit is redone by another member; the error was the signal.
-- **Tuning `session.timeout.ms`.** It governs heartbeats, which a slow but alive
-  process keeps sending. It does nothing for this.
+- **Big batches paired with slow per-record work.** Fetching 10 or 500 records
+  at once feels faster, but if each record makes a slow RPC or renders a PDF,
+  the batch multiplies your poll interval and triggers endless rebalance loops.
+- **Swallowing a failed commit and continuing.** A commit failure after a long
+  batch is the symptom of eviction. Ignoring it does not save the offsets—every
+  record since the last good commit will be reprocessed.
+- **Raising `session.timeout.ms` to fix `MAXPOLL` errors.** `session.timeout.ms`
+  only governs background heartbeats, which a slow but alive process is already
+  sending on time. It has no effect on `max.poll.interval.ms`.
 
 ## Try it
 
-The starter must keep `max_poll_interval_ms=6000`. Change how it consumes so
-that no poll interval is exceeded and each of the 12 jobs is rendered once.
+`jobs` holds 12 invoice-rendering jobs, each taking about 1.5 seconds. The
+platform team enforces `max_poll_interval_ms=6000` so a truly stuck pod is
+replaced within six seconds—keep that setting unchanged.
+
+Update the starter so the consumer stays within the 6-second poll interval,
+never gets evicted from `renderers`, commits cleanly, and renders each of the
+12 jobs exactly once.
 
 ### What to look for
 
-Twelve rows in the sink, no `MAXPOLL` line in the output, and a group history
-in the run's panel with a single assignment that never changes. The run takes
-about 20 seconds: twelve jobs at 1.5 s each.
+The sink should contain all 12 jobs with no duplicates, the output should have
+no `MAXPOLL`, `MAX_POLL_EXCEEDED`, or `commit failed` lines, and the run panel
+should show `renderers` keeping a single stable assignment for the entire run
+(roughly 20 seconds total).
