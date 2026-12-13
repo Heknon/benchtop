@@ -70,64 +70,94 @@ hints:
 - "Do not wrap the payment in a retry loop on a 0 reply: `INCRBY` would run twice."
 ---
 
-A payment service writes `payment:pay-017 captured` and adds 25 to the merchant's total.
-Redis replies `OK`. If the primary dies a moment later, before the write has streamed to its
-replica, Sentinel promotes the replica and the payment is gone, although the client was
-told `OK`. Replication is asynchronous (**Stale reads from a replica**).
+A payment service writes `payment:pay-017 captured` and adds 25 to `merchant:total`. Redis
+replies `OK`. Five milliseconds later, the primary crashes before those bytes reach its
+replica. Sentinel promotes the replica, and the payment disappears—even though your
+service already told the caller it succeeded.
 
-`WAIT numreplicas timeout` narrows that window. It blocks the client until `numreplicas`
-replicas have acknowledged every write this connection made so far, or until `timeout`
-milliseconds pass, and returns **how many replicas** acknowledged:
+Because Redis replication is asynchronous (**Stale reads from a replica**), an `OK` from
+the primary only means the write is in the primary's memory.
+
+## How WAIT works
+
+Every primary tracks a monotonically increasing byte offset in its replication stream, and
+each replica periodically reports its progress back with `REPLCONF ACK <offset>`.
+
+`WAIT numreplicas timeout` pauses **only the calling connection** until at least
+`numreplicas` replicas have acknowledged a replication offset covering every write this
+connection sent so far, or until `timeout` milliseconds elapse. It returns an integer: the
+number of replicas that acknowledged in time.
 
 ```text
-SET payment:pay-017 captured   -> OK
-INCRBY merchant:total 25       -> 425
-WAIT 1 500                     -> 1      a replica has both writes
-...
-WAIT 1 500                     -> 0      after 500 ms: no replica has them yet
+-- replica connected --
+SET payment:pay-017 captured -> OK
+INCRBY merchant:total 25     -> 425
+WAIT 1 500                   -> 1   (replica has both writes)
+
+-- replica isolated --
+SET payment:pay-025 captured -> OK
+INCRBY merchant:total 25     -> 625
+WAIT 1 500                   -> 0   (500 ms elapsed: 0 acks)
 ```
 
-What `WAIT` does not do matters as much:
+In redis-py, `r.wait(numreplicas, timeout)` sends `WAIT` and returns that integer count:
 
-- A reply of 0 does not undo anything. The writes are on the primary, other clients can
-  read them, and they will reach the replica once it reconnects, unless the primary dies
-  first.
-- A reply of 1 is not a durability guarantee either: the replica has the write in memory,
-  and a failover can still pick another replica that does not.
-- `timeout 0` means wait forever.
+```python
+acks = r.wait(1, 500)  # wait up to 500 ms for 1 replica
+if acks < 1:
+    # Still on the primary only; do not undo or repeat the write.
+    r.set(f"review:{pid}", "unconfirmed")
+```
 
-So a 0 reply is information: "this payment is on one machine only right now". The service
-decides what that means. Here it means flagging the payment for someone to reconcile later.
+## What WAIT does not guarantee
 
-A primary can also refuse writes outright when it has too few replicas:
-`min-replicas-to-write 1` with `min-replicas-max-lag 10` makes it answer
-`NOREPLICAS Not enough good replicas to write` when no replica has acknowledged within
-10 s. That protects every client at once, at the price of refusing writes; **Split brain**
-uses it.
+Understanding the limits of `WAIT` prevents serious production bugs:
 
-### The task
+- **A `0` reply does not roll back the write.** Both `SET` and `INCRBY` already succeeded
+  on the primary, other clients can read them, and they will replicate once the link
+  heals (unless the primary dies first). A `0` reply is a signal: "right now, this write
+  lives on one machine only." Your application decides how to respond—here, by flagging
+  the payment for reconciliation.
+- **It waits for memory, not disk `fsync`.** `WAIT` confirms that a replica received and
+  applied the replication offset in memory, not that it flushed to disk.
+- **It is not a consensus commit.** Even after `WAIT` returns `1`, a failover could still
+  promote a *different* replica that lacked the write, or both machines could lose power
+  simultaneously.
+- **`timeout = 0` blocks forever.** If no replica is reachable, `WAIT 1 0` hangs the
+  connection indefinitely.
 
-`main.py` records 60 payments, 100 ms apart. Between about 2 and 4 seconds in, the lab
-cuts the replica off from the primary; then the link comes back. After each payment:
-
-- `WAIT` for 1 replica, at most 500 ms;
-- if no replica acknowledged, write `review:<pid>` (any value) and count the payment as
-  unconfirmed; do not delete or repeat it;
-- at the end, print one JSON line with `confirmed` and `unconfirmed`.
+> [!NOTE]
+> `WAIT` is per-client and advisory: it tells *one* connection whether its writes reached
+> a replica. To make the primary refuse writes server-wide when too few replicas are
+> attached, Redis provides `min-replicas-to-write` and `min-replicas-max-lag`, which you
+> will use in **Split brain**.
 
 ## Common traps
 
-- **Treating 0 as a failed write and running the payment again.** The first one is still
-  there: the total counts it twice.
-- **Deleting the payment on 0.** The card was charged; now nothing records it.
-- **`WAIT 1 0`.** With the replica gone, the program blocks until the run is killed.
+- **Retrying the payment when `WAIT` returns `0`.** The original `SET` and `INCRBY` were
+  never undone. Running them again charges `merchant:total` twice.
+- **Deleting the payment on `0`.** The card was already captured; deleting the key throws
+  away the only record you have.
+- **Passing `0` as the timeout (`r.wait(1, 0)`).** When the replica is cut off, the
+  connection blocks until the process is killed.
 
 ## Try it
 
-Add the `WAIT` and the check on its reply, and run it.
+`main.py` records 60 payments (`payment:pay-000` through `payment:pay-059`), 100 ms apart,
+and adds `25` to `merchant:total` for each one. Roughly 2 seconds into the run, the lab
+isolates the replica from the primary, then heals the link around 4 seconds in.
+
+Update `main.py` so that after each payment:
+
+1. Call `r.wait(1, 500)` to wait at most 500 ms for 1 replica to acknowledge.
+2. If at least 1 replica acknowledged, increment `confirmed`.
+3. If `0` replicas acknowledged, write `review:<pid>` (any value) and increment
+   `unconfirmed`—without deleting or repeating the payment.
+4. Keep the final JSON line reporting `confirmed` and `unconfirmed`.
 
 ### What to look for
 
-In **Commands**, filter on `WAIT`: most take a few milliseconds and return 1. A short run
-of them in the middle takes 500 ms each and returns 0: the time the replica was cut off and
-reconnecting. Those payments, and only those, have a `review:` key.
+In the **Commands** tab, filter on `WAIT`: most calls finish in a few milliseconds and
+return `1`. During the partition in the middle of the run, a stretch of `WAIT` calls takes
+~500 ms each and returns `0`. Those exact payments—and only those—have a `review:*` key in
+the **Keys** tab, while `merchant:total` equals `1500` (`60 * 25`).

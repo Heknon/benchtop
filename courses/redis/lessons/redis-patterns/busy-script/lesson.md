@@ -75,72 +75,73 @@ hints:
 - "The step can be a script itself: it runs HSCAN with the cursor you pass in ARGV, HSETs the fields it got, and returns the next cursor."
 ---
 
-Redis executes commands one at a time, and a script is one command. That is what makes a
-script atomic, and it is also its cost: while a script runs, every other client's command
-waits. A script that loops over 200,000 fields doesn't just take a while; it stops the
-server for that while.
+Redis processes commands on a single main thread, and an entire Lua script executes as one indivisible command. That single-threaded execution is what gives Lua scripts atomic read-decide-write guarantees—and it is also their sharpest footgun. While a script loops over 200,000 hash fields, Redis cannot run a single `GET`, `SET`, or health check for any other client.
 
 ```text
 web:  GET GET │ waiting ...... │ BUSY BUSY BUSY │ GET GET
-job:          EVAL (0.4 s) ─────────────────────▶ done
+job:          EVAL (400 ms) ────────────────────▶ done
               0 ms           100 ms (busy-reply-threshold)
 ```
 
-Redis doesn't interrupt a running script. After **`busy-reply-threshold`** (5 s by default;
-`lua-time-limit` is the old name), it starts answering other clients with an error instead
-of making them wait:
+Redis does not preempt a running script. Instead, once a script runs longer than **`busy-reply-threshold`** (5 seconds by default; configured to 100 ms in this lab), Redis starts rejecting other clients with an error so they do not hang indefinitely:
 
 ```text
 BUSY Redis is busy running a script. You can only call
 SCRIPT KILL or SHUTDOWN NOSAVE.
 ```
 
-The script keeps running. `SCRIPT KILL` (or `FUNCTION KILL`) stops it, but only if it
-hasn't written anything yet, because Redis can't undo half of a script. Once it has written,
-the only way to stop it is `SHUTDOWN NOSAVE`, which throws away every change since the last
-save. On this lab, another client got BUSY 1 s into a 3 s script with the threshold at 1 s
-(`docs/evidence/atomicity.out`).
+Worse, once a runaway script has performed even a single write, `SCRIPT KILL` (or `FUNCTION KILL`) refuses to terminate it because Redis cannot roll back a half-finished script. At that point, your only choices are waiting for it to finish or running `SHUTDOWN NOSAVE`, which discards every in-memory change since the last snapshot.
 
-### Short steps
+### Trading whole-job atomicity for responsiveness with `HSCAN`
 
-A bulk job gives up a little atomicity to keep the server responsive: it does a bounded
-amount of work per command. For a hash, **`HSCAN`** walks the fields in batches. Each call
-takes a cursor and returns the next one; the walk is over when the cursor comes back as `0`.
-Each batch can be updated by a short script, so the batch itself is still atomic:
+To keep Redis responsive during a bulk update, break the work into **bounded batches** that each finish in a couple of milliseconds. Between batches, the event loop serves normal traffic so web requests never stall or see `BUSY`:
 
-```lua
--- res[1]: next cursor; res[2]: this batch's fields, values
-local res = redis.call('HSCAN', KEYS[1], ARGV[1],
-                       'COUNT', ARGV[2])
+```text
+web:  GET │ GET │ GET │ GET │ GET │ GET  (never blocked!)
+job:    [HSCAN 1000] [HSCAN 1000] [HSCAN 1000] ... cursor=0
+        ~2 ms each   ~2 ms each   ~2 ms each
 ```
 
-Between two steps, other clients run. The job as a whole is no longer atomic: a reader can
-see some prices raised and others not. If that matters, write the new prices to a new key
-and switch readers over (or `RENAME` it into place) when the job is done. HSCAN guarantees
-that every field present for the whole walk is returned, though a field can be returned more
-than once if the hash is resized during the walk; an update that is safe to apply twice, or
-a record of what's done, covers that.
+For a large hash, **`HSCAN`** iterates incrementally using a cursor: start at `"0"`, ask for `COUNT 1000` fields per call, and stop when `HSCAN` returns cursor `"0"` again. Putting one `HSCAN` + batch `HSET` inside a short Lua script keeps each batch fast (one round trip per ~1,000 fields instead of 200,000 round trips) while keeping every individual `EVALSHA` well under 50 ms:
 
-### The task
+```lua
+local res = redis.call('HSCAN', KEYS[1], ARGV[1], 'COUNT', ARGV[2])
+local kv = res[2]
+for i = 1, #kv, 2 do
+  -- update kv[i] from kv[i + 1]
+end
+return res[1]  -- next cursor ("0" when done)
+```
 
-`prices:gig-7` holds 200,000 prices of 4000. `raise_prices` raises each by 10%. While it
-runs, a client named `web` reads a page every 5 ms; the lab's `busy-reply-threshold` is
-100 ms. Change `raise_prices` so that every price ends at 4400, raised once, and the web
-client never gets BUSY.
+In Python, loop until the script returns `"0"`:
+
+```python
+cursor = "0"
+while True:
+    cursor = step_script(keys=["prices:gig-7"], args=[cursor, 1000])
+    if cursor == "0":
+        break
+```
+
+> [!NOTE]
+> Splitting a bulk job gives up whole-job atomicity: while the scan is halfway through, readers can see some prices updated and others not. When you need an atomic cutover across 200,000 entries, build the updated hash under a temporary key in batches and swap it into place with `RENAME` at the end. Also note that `HSCAN` can occasionally return a field twice if the hash resizes mid-scan—a non-idempotent update like `× 1.1` should track visited fields or write to a new key in production.
 
 ## Common traps
 
-- **Raising the threshold.** It turns BUSY errors into requests that hang for the same time.
-- **One field per round trip.** 200,000 HSETs from Python are short, but take far longer
-  than batches; a batch per step keeps both the server and the job fast.
-- **Re-applying a batch.** A retried or repeated step raises those prices twice.
+- **Raising `busy-reply-threshold`.** A higher threshold only hides the `BUSY` errors while web requests still freeze for the entire duration of the script.
+- **Updating one field per round trip from Python.** Sending 200,000 individual `HSET` calls keeps each command short, but 200,000 network round trips make the job orders of magnitude slower than batching ~1,000 fields per step.
+- **Re-applying a batch.** If a cursor step is accidentally re-run, those prices get raised by 10% twice (`4000 → 4400 → 4840`).
 
 ## Try it
 
-Run the starter and find the BUSY replies in the Commands tab. Then split the work.
+In `main.py`, `prices:gig-7` is seeded with 200,000 fields all set to `"4000"`, and `busy-reply-threshold` is set to `100` ms. While `raise_prices()` runs, a background `web` client calls `GET event:7:title` every 5 ms. Right now, `RAISE_ALL` runs `HGETALL` and updates all 200,000 fields in a single Lua script, blocking Redis for hundreds of milliseconds and triggering `BUSY` errors on `web`.
+
+Run the starter first to see `web` hit `BUSY` replies and high latency. Then replace `RAISE_ALL` / `raise_prices()` (leaving the `web` traffic harness untouched) with a batched `HSCAN` loop so that:
+
+1. Every one of the 200,000 prices in `prices:gig-7` is raised once from `4000` to `4400`.
+2. No single script execution takes 50 ms or more, and the `web` client gets zero `BUSY` replies.
+3. The update runs in batches (under 2,000 total round trips), not one command per field.
 
 ### What to look for
 
-With the starter, the web client's GETs stop for 100 ms, then fail with BUSY until the
-script ends. With short steps, the Commands tab shows your EVALSHAs interleaved with the web
-client's GETs, and none of them fail.
+In the starter run, `web`'s `GET`s stall for 100 ms and then fail with `BUSY` until `RAISE_ALL` finishes. After splitting into `HSCAN ... COUNT 1000` batches, the Commands tab shows your short `EVALSHA` calls cleanly interleaved with `web`'s `GET event:7:title` calls, slowest page read drops to a few milliseconds, `busy` is `0`, and all 200,000 fields equal `4400`.

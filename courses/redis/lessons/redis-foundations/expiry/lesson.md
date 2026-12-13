@@ -54,57 +54,88 @@ hints:
 - "TTL answers a number of seconds for a key that expires, and two special values for the other cases."
 ---
 
-A login creates a session key. If nothing ever deletes it, Redis keeps it for as long as
-the server runs: a year later it still holds every session anyone ever opened, and a
-stolen token from last spring still works. Deleting sessions from your own code means a
-cleanup job, which has to find them first and runs late when it runs at all.
+Every time a user signs in, your app writes a session key like `session:tok000`. If
+nothing ever deletes those keys, Redis keeps them in RAM for as long as the server
+stays up: a year later, memory is packed with dead sessions and a stolen token from
+last spring still works. Writing your own cleanup cron job means scanning the keyspace
+periodically, and it always runs late when it runs at all.
 
-Redis can do it for you. Every key can carry an **expiry**: a moment after which Redis
-treats the key as gone. A read of an expired key answers as if it never existed, and the
-server reclaims the memory, both when a client touches the key and in a background
-sweep (`activeExpireCycle` in `expire.c`).
+Redis handles lifetimes natively. Any key can carry an **expiry** (TTL — time to live):
+a deadline after which Redis treats the key as gone.
 
-### Setting an expiry
+### How Redis expires keys under the hood
+
+Redis does not spawn a timer thread per key. Instead, it stores each expiring key's
+deadline in an internal expires table and reclaims expired keys in two ways:
+
+1. **Lazy expiry:** whenever a client reads or writes a key, Redis checks its deadline
+   first. If the deadline has passed, Redis deletes the key on the spot and replies as
+   if it never existed.
+2. **Active expiry:** a background cycle periodically samples keys with expiries and
+   deletes any that have expired, so keys nobody ever reads again still free their RAM.
+
+### Setting a key and its expiry in one command
+
+You can attach a lifetime directly inside `SET` with `ex=` (seconds) or `px=`
+(milliseconds):
 
 ```python
-r.set("session:9f2c", "ana", ex=1800)       # SET session:9f2c ana EX 1800
-r.set("otp:ana", "481266", px=90_000)        # PX: milliseconds
-r.expire("cart:ana", 3600)                   # add an expiry to a key that exists
+r.set("session:9f2c", "ana", ex=1800)    # SET session:9f2c ana EX 1800 (30 min)
+r.set("otp:ana", "481266", px=90_000)    # SET otp:ana 481266 PX 90000 (90 sec)
 ```
 
-`EX` and `PX` are options of SET, so the value and its lifetime arrive in one command.
-`EXPIRE` adds or changes the expiry of a key that already exists. Writing the key and
-then calling EXPIRE works, until the process dies between the two calls: then the key
-has no expiry and stays for ever.
+Redis also has `EXPIRE` (`r.expire("cart:ana", 3600)`) to add or extend a lifetime on a
+key that already exists — useful for hashes, lists, or sliding sessions. Avoid writing a
+string with `SET` and then calling `EXPIRE` in a second command:
 
-### Reading it back
+```text
+  app -> SET session:tok000 ana       (key created, no TTL)
+  app crashes / network drops here!
+  app -X EXPIRE session:tok000 1800   (never arrives)
+```
 
-`TTL key` returns the seconds left (`PTTL` the milliseconds). It has two special
-answers, and code that checks expiry has to tell them apart:
+If the process dies or the connection drops in that gap, the session key stays in Redis
+forever. Putting `ex=` on `SET` makes the write and its lifetime a single atomic step.
 
-| TTL returns | Meaning |
+### Reading TTL back
+
+`r.ttl(key)` returns the remaining lifetime in seconds (`r.pttl(key)` returns
+milliseconds). It uses two negative sentinel values that you must tell apart:
+
+| `r.ttl(key)` returns | Meaning |
 |---|---|
-| a positive number | the key expires in that many seconds |
-| −1 | the key exists and has no expiry |
-| −2 | the key does not exist (never written, deleted or already expired) |
+| `>= 0` | Seconds left before the key expires |
+| `-1` | The key exists and has **no expiry** (lives forever) |
+| `-2` | The key **does not exist** (missing, deleted, or already expired) |
+
+> [!TIP]
+> Check `ttl == -2` for missing keys and `ttl == -1` for persistent keys. Checking
+> `if r.ttl(key) < 0:` lumps "never expires" and "doesn't exist" into the same branch.
 
 ## Common traps
 
-- **Two commands instead of one.** SET followed by EXPIRE leaves a window where the key
-  has no expiry; the check counts EXPIRE commands on session keys.
-- **Milliseconds where seconds were meant.** `ex=1800000` keeps a session for 20 days.
-- **Reading −1 as "expired".** −1 means "never expires"; a missing key is −2.
+- **Two commands instead of one.** Calling `r.set(...)` followed by `r.expire(...)`
+  leaves a crash window where the key has no TTL. Pass `ex=` directly to `r.set`.
+- **Milliseconds passed to `ex=`.** `ex=` takes seconds, not milliseconds — writing
+  `ex=1800000` keeps a 30-minute session alive for 20 days.
+- **Confusing `-1` with "expired".** An expired key is gone, so `TTL` returns `-2`.
+  `-1` means the key is still there and will never expire.
 
 ## Try it
 
-Change the starter so that:
+`main.py` writes 20 session keys (`session:tok000` through `session:tok019`) with no
+expiry, writes a permanent `settings:site` key, and prints a JSON report with `None`
+placeholders. Update `main.py` so that:
 
-1. every `session:*` key expires 30 minutes after it is written, set in the SET itself,
-2. `settings:site` keeps no expiry,
-3. the program prints one JSON line with what TTL returns for `session:tok000`
-   (`session`), `settings:site` (`forever`) and `session:nobody` (`missing`).
+1. Every `session:*` key expires after `SESSION_TTL` seconds (30 minutes), set inside
+   the `SET` command itself.
+2. `settings:site` stays permanent (no expiry).
+3. The printed JSON reports the integer `r.ttl(...)` values for `session:tok000`
+   (`session`), `settings:site` (`forever`), and `session:nobody` (`missing`).
 
 ### What to look for
 
-The Keys tab lists 20 sessions, each with a TTL just under 1800 seconds, and
-`settings:site` with none. The Commands tab shows one SET per session and no EXPIRE.
+In the **Keys** tab, all 20 `session:*` keys should show a TTL just under `1800`
+seconds, while `settings:site` has none. In the **Commands** tab, each session should
+be written with a single `SET ... EX 1800` and zero `EXPIRE` commands.
+

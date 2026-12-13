@@ -77,69 +77,104 @@ hints:
 - "Count a failed request and move on to the next one. A client built with `retry=Retry(NoBackoff(), 0)` fails at once instead of retrying a dead node for seconds."
 ---
 
-A cluster spreads the keyspace over several primaries so that one machine is not the
-whole service. When one primary dies, what should happen is that a third of the requests
-fail for a few seconds, until its replica takes over, and the rest carry on. What happens
-by default is different.
+You sharded your service across three Redis Cluster primaries so one machine would not be
+a single point of failure. Then `node-2` (slots `5461–10922`) crashes. You expect one
+third of your traffic to fail briefly until `node-2`'s replica takes over, while `node-1`
+and `node-3` keep serving the other two thirds. By default, **100% of your service goes
+dark instead**.
 
-Each node pings the others over the cluster bus. A node that does not answer for
-`cluster-node-timeout` (15 s by default, 2 s in this lab) is flagged as failing, and once a
-majority of primaries agree, as `FAIL`. Its replica then asks the other primaries for votes
-and promotes itself; the slots are served again.
+## How a cluster detects and handles a dead primary
 
-In between, the dead node's slots have no owner, and `cluster-require-full-coverage`
-decides what the *healthy* nodes do:
+Cluster nodes continuously ping one another over the cluster bus. When `node-2` goes
+silent for `cluster-node-timeout` (15 s by default, 2 s in this lab), peers flag it as
+probably failing (`PFAIL`), and once a majority of primaries agree, as `FAIL`. Its replica
+(`node-5`) then requests votes from the other primaries and promotes itself.
 
-| `cluster-require-full-coverage` | While some slots are unserved |
+In the gap while `node-2`'s slots have no owner, `cluster-require-full-coverage` controls
+how the **healthy** shards behave:
+
+| `cluster-require-full-coverage` | While any slot has no primary |
 |---|---|
-| `yes` (the default) | every node answers `CLUSTERDOWN The cluster is down`, for every key |
-| `no` | nodes keep serving the slots they own; only the missing slots fail |
-
-`yes` keeps the cluster from serving a partial dataset: a multi-key workflow cannot half
-work. `no` keeps two thirds of the service up. For a session store or a cache, partial
-service is what you want; for data whose parts only make sense together, maybe not.
-
-The client matters too. redis-py's `RedisCluster` retries a failed command with backoff
-and refreshes its slot map between attempts. That rides out short blips, but against a dead
-node a single `SET` can block for seconds, and every request behind it waits.
+| `yes` (default) | every node rejects **all** queries with `CLUSTERDOWN The cluster is down` |
+| `no` | healthy nodes keep serving their own slots; only the dead shard's slots fail |
 
 ```text
-t=2.1  node-2 killed
-t=4.5  node-2 FAIL; full coverage yes: node-1 and node-3 answer CLUSTERDOWN
-t=6.4  node-5 promoted; all slots served again
+t=2.1s  node-2 killed (slots 5461..10922 unserved)
+t=4.5s  node-2 marked FAIL
+        full-coverage yes -> node-1 & node-3: CLUSTERDOWN
+        full-coverage no  -> node-1 & node-3 keep serving
+t=6.4s  node-5 promoted; all 16,384 slots served again
 ```
 
-In this run node-5 is configured not to promote itself (`cluster-replica-no-failover`),
-and the lab promotes it with `CLUSTER FAILOVER FORCE` about four seconds after the kill, so
-the outage is long enough to see.
+`yes` protects applications that cannot tolerate partial datasets. For session stores,
+caches, or independent user records, `no` is usually what you want: keeping two thirds of
+your users online beats a total outage.
 
-### The task
+> [!NOTE]
+> In this lab, `node-5` starts with `cluster-replica-no-failover yes` so it does not
+> promote itself immediately; the lab runs `CLUSTER FAILOVER FORCE` ~4 seconds after the
+> kill so you can observe the partial outage clearly.
 
-`main.py` stores 500 users, `user:0` to `user:499`, one every 20 ms. Two to three seconds
-in, `node-2` (slots 5461-10922) dies; about six seconds later `node-5` takes over. Make the
-service survive it:
+## Failing fast so healthy shards do not stall
 
-- keep serving the users whose slots are on `node-1` and `node-3` the whole time;
-- count a request that fails and carry on with the next one, without making the
-  requests behind it wait;
-- once `node-5` has taken over, store `node-2`'s users there again;
-- print one JSON line with `ok` and `failed`.
+Server configuration is only half the fix. By default, `redis-py`'s `RedisCluster` retries
+a failed command with backoff while attempting to reconnect. Against a dead node, a single
+`SET` can block for seconds—stalling every healthy `node-1` and `node-3` request waiting
+behind it.
+
+Configure a fail-fast client with short timeouts and zero retries, disable full coverage
+on **every** node, and catch per-request errors so the loop moves straight on to the next
+user:
+
+```python
+from redis.backoff import NoBackoff
+from redis.cluster import RedisCluster
+from redis.exceptions import RedisClusterException, RedisError
+from redis.retry import Retry
+
+rc = RedisCluster.from_url(
+    os.environ["REDIS_CLUSTER_URL"],
+    decode_responses=True,
+    socket_timeout=0.5,
+    socket_connect_timeout=0.5,
+    retry=Retry(NoBackoff(), 0),
+)
+rc.config_set("cluster-require-full-coverage", "no", target_nodes=RedisCluster.ALL_NODES)
+```
+
+Even with `Retry(NoBackoff(), 0)`, `RedisCluster` still refreshes its slot map after a
+connection failure—so as soon as `node-5` is promoted, subsequent requests for slots
+`5461–10922` automatically route to `node-5` and succeed again.
 
 ## Common traps
 
-- **No error handling.** The first failed `SET` ends the program, and with it the two
-  shards that were fine.
-- **Leaving full coverage on.** The shards that were fine refuse requests too, for as long
-  as the dead shard has no replacement.
+- **Leaving `cluster-require-full-coverage` at `yes` (or setting it on one node only).**
+  Every healthy node checks its own setting; pass `target_nodes=RedisCluster.ALL_NODES` so
+  both `node-1` and `node-3` stay open.
+- **Keeping default client retries.** Retrying a dead shard with backoff holds up the
+  entire loop and pushes the run past the 13-second budget.
+- **Catching only `RedisError`.** In `redis-py`, `RedisClusterException` does **not**
+  inherit from `RedisError`; catch `(RedisError, RedisClusterException)`.
 
 ## Try it
 
-Run the starter and read how it ends. Then change the client and the setting, and run it
-again.
+`main.py` stores 500 users (`user:0` through `user:499`), one every 20 ms (~10–11 seconds
+total). Between 2 and 3 seconds in, `node-2` dies; around 6 to 7 seconds in, `node-5`
+takes over its slots.
+
+1. Run the starter first to see how an unhandled failure on `node-2` kills the entire
+   program.
+2. Build `rc` with short timeouts (`0.5` s) and `retry=Retry(NoBackoff(), 0)`, and call
+   `rc.config_set("cluster-require-full-coverage", "no",
+   target_nodes=RedisCluster.ALL_NODES)`.
+3. Wrap `rc.set(f"user:{i}", "active")` in `try / except (RedisError,
+   RedisClusterException):` to increment `failed` and continue immediately to the next
+   user.
+4. Keep the final JSON line reporting `ok` and `failed`.
 
 ### What to look for
 
-In **Commands**, `SET`s on `node-1` and `node-3` from start to end with no errors, a gap
-on `node-2` after the kill, then `SET`s on `node-5`. `failed` is the users of `node-2`'s
-slots that came along during the gap: a few dozen to about a hundred, depending on how
-quickly your program moves on.
+In the **Commands** tab, `SET` commands on `node-1` and `node-3` run from start to finish
+with zero `CLUSTERDOWN` errors. You will see a gap on `node-2` after the kill, followed by
+`SET` commands resuming on `node-5` once it is promoted. `failed` matches the users from
+`node-2`'s slots that arrived during that gap, and the whole run finishes in under 13 s.

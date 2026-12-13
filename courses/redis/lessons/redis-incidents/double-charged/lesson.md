@@ -24,9 +24,9 @@ incident:
     set:
       checkout: {redis_stall: true}
 hints:
-- Two captures for one order means `checkout` appended twice, or something appended for it. Read the newest entries of `payments` and compare their order ids.
-- Look at what each service's Redis client does when a reply is late, not only at the errors it raises.
-- A client that gives up waiting does not know whether the server ran the command. What does it do next, and is that safe for an `XADD`?
+- Compare `XLEN payments` with `XLEN orders`, then inspect recent entries with `XREVRANGE payments + - COUNT 20`. Do duplicate order IDs appear in `payments`, in `orders`, or both?
+- On the dashboard and in Explore, watch how each service's Redis client reacts when a reply is late—not just the errors it surfaces.
+- A client that times out waiting for a reply does not know whether Redis ran the command. What does it do next, and is that safe for an `XADD`?
 quiz:
   questions:
   - id: start
@@ -43,12 +43,16 @@ quiz:
     - {id: replica, label: "The replica replays `XADD payments` to the primary after a short loss of its link"}
     answer: retry
     explanation: >-
-      Now and then the primary is slow to answer one of checkout's `XADD payments`
-      (about 700 ms, every 4 to 9 seconds). checkout's client has a 0.5 s socket
-      timeout and redis-py's retry policy (3 retries on timeouts and connection
-      errors), so it gives up on the reply and sends the command again. The first
-      `XADD` had already run, so the stream gets two captures with the same order id.
-      Nothing in `orders` doubles: only the command that was retried.
+      Every 4 to 9 seconds, a ~700 ms stall delays the reply to one of `checkout`'s
+      `XADD payments` calls. Because `checkout`'s client uses a 0.5 s socket timeout
+      with redis-py's automatic retry policy (3 retries on timeouts and connection
+      errors), it abandons the read and sends `XADD payments` again. The first `XADD`
+      had already executed on Redis, so the stream records two captures with the same
+      order ID while `orders` stays clean. In production you confirm this by
+      matching duplicate order IDs in `XREVRANGE payments + - COUNT 20` and the gap
+      between `XLEN payments` and `XLEN orders` against `gigtix_redis_retries_total`
+      for `checkout`. Fix it by making captures idempotent before retrying and
+      aligning socket timeouts with expected latency.
   - id: mechanism
     prompt: Why did a late reply turn into a second capture instead of an error?
     options:
@@ -58,14 +62,15 @@ quiz:
     - {id: failover, label: "The stall caused a failover, and both primaries kept a copy of the write"}
     answer: late
     explanation: >-
-      A timeout tells the client nothing about the server: the command may not have
-      arrived, may be running, or may have finished with its reply in flight. A retry
-      is safe only for idempotent commands. `XADD` with an automatic id appends a new
-      entry every time, so the retry doubles it. Fixes: make the write idempotent (claim
-      `capture:<order>` with `SET NX` first, or do the check and the `XADD` in one Lua
-      script), don't retry non-idempotent writes, or give the client a timeout longer
-      than the stalls you expect. On call: list the duplicate order ids in `payments`
-      and refund them.
+      A client timeout is ambiguous: the command may never have reached Redis, may
+      still be running, or may have already committed with only its reply delayed.
+      Automatic retries are safe only for idempotent operations (`GET`, `SET`,
+      `SADD`); `XADD payments * ...` generates a fresh stream ID every time, so
+      retrying it duplicates the capture. Permanent fixes: guard the capture with an
+      idempotency key (claim `capture:<order>` with `SET NX`, or check and `XADD`
+      atomically in a single Lua script), disable automatic retries on non-idempotent
+      writes, and size socket timeouts above expected transient stalls. On call, scan
+      `payments` for duplicate order IDs and refund the extra captures.
   - id: evidence
     kind: query
     backend: victoriametrics
@@ -79,7 +84,10 @@ quiz:
       top: {service: checkout}
     hint: "The counter has `service` and `error` labels. Sum its increase over 5 minutes by service."
     placeholder: sum by (service) (...)
-    explanation: Only `checkout` retries, a few times a minute, each time on a timed-out `XADD payments`. Each retry is a capture that may already have been written.
+    explanation: >-
+      Only `checkout` is retrying commands—a few times per minute, each on a
+      timed-out `XADD payments`. Because `XADD *` is not idempotent, every retry
+      risks appending a duplicate capture for a charge that already landed.
 sources:
 - "target/redis-py/redis/retry.py#Retry"
 - "scenarios/gigtix/app.py#checkout"
@@ -93,25 +101,32 @@ order, a few every minute this morning. The provider says they only capture what
 we send them. Mobile shipped a new Pay button yesterday, and someone saw Redis
 replies 'blip' on a dashboard. Can someone look?"*
 
-Each order should produce one entry in the `payments` stream (a capture) and one
-in `orders`. The provider charges once per capture.
+In normal operation, each paid checkout appends one capture entry to the
+`payments` stream (`XADD payments * ...`) and one booking entry to the `orders`
+stream. Billing charges the customer once per entry in `payments`, so `XLEN
+payments` and `XLEN orders` should grow at the same pace, with every order ID
+appearing once.
 
 ## How to investigate
 
-- **What does the ledger hold?** In the console, `XREVRANGE payments + - COUNT 20`
-  shows the newest captures with their order ids. `XLEN payments` and
-  `XLEN orders` count both streams.
-- **What do the services see?** The *gigtix* dashboard in **Grafana** shows
-  traffic, checkouts by result and how each service's Redis client is doing.
-  **Explore** lets you query `gigtix_*` (the services' own counters) and
-  `redis_*` (Redis's INFO, per node) yourself.
-- **What does Redis see?** `SLOWLOG GET 10` and `CLIENT LIST` show slow commands
-  and the connected clients, each named after its service (`gigtix-checkout`, ...).
+- **Compare the payment and order streams**: In the console, check `XLEN
+  payments` against `XLEN orders` and inspect recent captures with `XREVRANGE
+  payments + - COUNT 20`. Checking whether duplicate order IDs appear only in
+  `payments` or in both streams narrows down whether the duplicate starts at the
+  client UI or inside checkout's writes.
+- **Inspect service-side Redis client behavior**: Open the *gigtix* dashboard
+  in **Grafana** to review checkout outcomes and how each service's Redis client
+  behaves during blips. In **Explore**, query `gigtix_*` counters alongside
+  `redis_*` server metrics—look beyond final errors to see how clients handle
+  slow replies.
+- **Check Redis's own view**: In the console, `SLOWLOG GET 10` shows whether
+  Redis itself spent long executing commands, and `CLIENT LIST` lists the
+  connected services (`gigtix-checkout`, `gigtix-web`, ...).
 
 ## Your job
 
-1. Press **Start incident**. gigtix runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** the double charges started, **what** writes the second capture
-   and **why** it happens.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. gigtix runs normally for a few minutes before
+   something changes; the incident runs for 15 minutes.
+2. Determine **when** double charges began, **what** writes the second capture,
+   and **why** a blip turns into a duplicate charge instead of an error.
+3. Prove your finding with a MetricsQL query in **Explore**.

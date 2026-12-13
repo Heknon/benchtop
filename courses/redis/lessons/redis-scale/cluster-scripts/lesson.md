@@ -72,69 +72,104 @@ hints:
 - "In the script, replace the key name written in Lua with `KEYS[2]`, and pass `orders:{sku-7}` as the second key."
 ---
 
-A batch job and a Lua script that have run for years on one Redis meet a cluster:
+A nightly analytics batch and an inventory-reservation Lua script have run cleanly for
+years on a single Redis server. The day you move to Redis Cluster, both fail with
+different errors:
 
 ```text
-batch:   CrossSlotTransactionError: All keys involved in a cluster
-         transaction must map to the same slot
-reserve: Script attempted to access a non local key in a cluster
-         node script: c4411f24..., on @user_script:1.
+batch:   CrossSlotTransactionError: All keys involved in a
+         cluster transaction must map to the same slot
+reserve: Script attempted to access a non local key in a
+         cluster node script
 ```
 
-Both come from the same rule as **Keeping keys together**: a node can only do something
-atomically with keys that are all in one slot, because another slot may be on another
-machine. A cluster offers less than one server, and code written for one server assumed
-more.
+Both failures come from the same rule you saw in **Keeping keys together**: a cluster node
+can only execute atomic operations over keys in **one slot**, because any other slot can
+live on another machine.
 
-**Pipelines.** A pipeline sends many commands and reads the replies afterwards: one round
-trip instead of many. That is all it is. `transaction=True` wraps it in `MULTI`/`EXEC`,
-which needs every key in one slot. A plain pipeline (`transaction=False`) works with any
-keys: `redis.cluster.ClusterPipeline` groups the commands by the node that owns each key,
-sends each node its group in one round trip, and puts the replies back in order. The
-groups run independently: if a node fails, its commands fail and the others' do not.
+## Cluster pipelines: batching without transactions
+
+A pipeline is a network optimization: instead of waiting for one reply before sending the
+next command, you queue commands and flush them together.
+
+Passing `transaction=True` wraps the batch in `MULTI`/`EXEC`, which forces every key in
+the batch into a single slot—impossible for 100 unrelated `views:page-*` counters. A
+non-transactional pipeline (`transaction=False`) works across any number of slots:
+`ClusterPipeline` computes each key's slot, splits the commands into one batch per owning
+primary, sends each primary its share in a single round trip, and reassembles the replies
+in order:
 
 ```text
-pipe.incrby("views:page-0", 1)   -> node-1
-pipe.incrby("views:page-1", 1)   -> node-3      3 nodes, 3 round trips,
-pipe.incrby("views:page-2", 1)   -> node-2      not 3,000
+pipe = rc.pipeline(transaction=False)
+  incrby("views:page-0", 1)  ---> node-1  (1 round trip)
+  incrby("views:page-1", 1)  ---> node-3  (1 round trip)
+  incrby("views:page-2", 1)  ---> node-2  (1 round trip)
 ```
 
-**Scripts.** `EVAL script numkeys key1 key2 ... arg1 ...` runs a Lua script atomically on
-one node. The cluster routes it by the keys you declare (`numkeys` of them), and checks
-they share a slot. A script that builds a key name inside Lua (`'orders:' .. sku`) hides it
-from that check: on one server it works, in a cluster it works only if the key happens to
-live on the same node. Otherwise the script fails at that line, and what it did before that
-line stays done: Redis does not roll scripts back.
+Instead of 3,000 network round trips, 3,000 increments complete in just a few round trips
+total. The trade-off is that each shard executes its batch independently—there is no
+cross-shard atomicity if one node fails mid-batch.
+
+## Lua scripts: declare every key in KEYS
+
+`EVAL` / `EVALSHA` runs a Lua script atomically on a single primary. Before sending the
+script, the cluster client inspects the `keys` list you pass (`numkeys` in the Redis
+protocol), verifies that every declared key hashes to the **same slot**, and routes the
+script to the primary that owns that slot.
+
+If your Lua code hardcodes or concatenates a key name inside the script body (such as
+`'orders:sku-7'`), the cluster never sees it before routing. On a single Redis server that
+works; in a cluster, it crashes mid-execution the moment that undeclared key lives on a
+different node:
+
+```python
+SCRIPT = """
+local left = tonumber(redis.call('GET', KEYS[1]) or '0')
+if left <= 0 then return 0 end
+redis.call('DECR', KEYS[1])
+redis.call('RPUSH', KEYS[2], ARGV[1])
+return 1
+"""
+reserve = rc.register_script(SCRIPT)
+reserve(keys=["stock:{sku-7}", "orders:{sku-7}"], args=["order-0"])
+```
+
+> [!WARNING]
+> **Redis never rolls back Lua scripts.** If a script executes `DECR KEYS[1]` and then
+> fails on the next line because `'orders:sku-7'` is on another node, the `DECR` stays
+> committed—stock disappears while no order is recorded.
 
 | Rule | Why |
 |---|---|
-| pass every key in `KEYS` | the cluster can only route and check what it can see |
-| make the keys share a hash tag | so they are in one slot |
-| pass everything else in `ARGV` | values are not routed |
-
-### The task
-
-The cluster already holds `stock:{sku-7}` = 40. Make both parts of `main.py` work:
-
-1. The batch applies 3,000 page-view increments to 100 `views:<page>` counters, in as few
-   round trips as possible.
-2. The reservation script runs 50 times: while there is stock, it takes one and appends the
-   order id to the list `orders:{sku-7}`, atomically.
+| Pass every key in `KEYS` | Redis and `redis-py` can only route and slot-check keys you declare |
+| Give those keys a shared hash tag | Ensures every key in `KEYS` hashes to the same slot |
+| Pass values and IDs in `ARGV` | Non-key arguments are not hashed or routed |
 
 ## Common traps
 
-- **`transaction=True` for a batch.** A cluster cannot run one transaction over keys in
-  different slots, and the batch did not need one.
-- **Keys built inside the script.** They escape the slot check, so the script may work in
-  testing (same node by chance) and fail in production.
+- **Using `transaction=True` for a multi-slot batch.** `MULTI`/`EXEC` cannot span slots in
+  Redis Cluster, and independent counters do not need a cross-key transaction.
+- **Building key names inside Lua.** Undeclared keys bypass routing checks, so a script
+  may pass by sheer luck in development (if both slots happen to live on the same shard)
+  and corrupt data in production.
 
 ## Try it
 
-Run the starter, read its two errors, and look at `stock:{sku-7}` in the **Keys** tab:
-it already went down, although no order was recorded. Then fix both parts.
+The cluster is pre-seeded with `stock:{sku-7}` = `40`. `main.py` has two broken parts:
+
+1. Run the starter first, read both errors it prints, and inspect `stock:{sku-7}` in the
+   **Keys** tab—notice that stock already dropped even though zero orders were recorded.
+2. Fix the nightly batch to use a non-transactional cluster pipeline
+   (`rc.pipeline(transaction=False)`) so all 3,000 increments finish in at most 30 round
+   trips.
+3. Fix the `RESERVE` Lua script so it reads `KEYS[2]` instead of the hardcoded
+   `'orders:sku-7'`, and pass `["stock:{sku-7}", "orders:{sku-7}"]` in `keys=...`.
+4. Run it again and confirm all 100 `views:*` keys are populated, `stock:{sku-7}` reaches
+   `0`, and `orders:{sku-7}` contains all 40 orders.
 
 ### What to look for
 
-In **Commands**, the `INCRBY`s on all three primaries, a handful of round trips each. The
-script appears as `EVALSHA <sha> 2 stock:{sku-7} orders:{sku-7}` on `node-3`, 50 times (the
-first may be a `NOSCRIPT` followed by a load). 40 return 1, 10 return 0.
+In the **Commands** tab, `INCRBY` commands run across all three primaries in just a
+handful of round trips. The reservation script runs 50 times on `node-3` as
+`EVALSHA <sha> 2 stock:{sku-7} orders:{sku-7} ...` (the very first call may return
+`NOSCRIPT` while `redis-py` loads the script): 40 return `1`, and the last 10 return `0`.

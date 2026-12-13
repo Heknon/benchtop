@@ -51,71 +51,68 @@ hints:
 - "A hash with one field per site is still one key to this simulation: the whole hash is copied, and the last copy wins."
 ---
 
-Two box offices sell tickets for gig 7, one in each site, and both count sales with
-`INCR sold:gig:7` on their local Redis. Each site's counter climbs to 300. After
-replication the total in both sites is 300, not 600: half the sales are gone, and no
-command failed.
+Two regional box offices are selling tickets for gig 7 at the same time. Each office runs `INCR sold:gig:7` against its local active-active Redis 300 times. Locally, both counters climb cleanly to 300. Not a single command returns an error. Yet a second later, after replication catches up, both sites report `300` instead of `600`. Half the sales silently vanished.
 
-The cause is how the sites replicate. This lab's active-active **simulation** (see **Locks
-when both sites accept writes**) copies a written key's whole value to the other site after
-the WAN delay. When both sites changed the same key within that window, the copy from the
-site that wrote last replaces the other's value. For a counter, that value already
-includes only that site's increments:
+## Why last-writer-wins clobbers counters
+
+The bug is the difference between replicating a **state value** and replicating an **operation**.
+
+When an active-active replicator copies a key's current value across the WAN, every key behaves as a **last-writer-wins (LWW) register**. Site A increments its local copy to 300; site B increments its local copy to 300. When those full-value copies cross the 300 ms link, each side's value replaces the other's — discarding every increment made on the remote site:
 
 ```text
-site A: 300 x INCR        site B: 300 x INCR
-  sold:gig:7 = 300          sold:gig:7 = 300
-        \                         /
-         +-- values cross, 300 ms +
-site A: 300 (B's copy)    site B: 300 (A's copy)
+site A: 300 x INCR           site B: 300 x INCR
+  sold:gig:7 = 300             sold:gig:7 = 300
+        \                            /
+         +-- full values cross WAN --+ (300 ms)
+site A: 300 (B overwrote A)  site B: 300 (A overwrote B)
 ```
 
-A counter replicated as a value is a **register**: the last value wins. A counter that
-replicates its **increments** instead (each site sends "+1", the other adds it) converges
-on the sum. That is what conflict-free replicated data types (CRDTs) do for counters.
-Redis Enterprise's Active-Active databases document `INCRBY` on a counter as merged this
-way across sites. This lab's sync agent has a `counters: merge` mode that imitates it; this
-lesson runs with `counters: lww`, which copies counter values like any other value.
+A counter replicated as **deltas** instead ("site A added +1", "site B added +1") converges on the true sum of 600. That is how conflict-free replicated data types (**CRDTs**) handle counters.
 
-You will meet `lww` behaviour even on a CRDT database: a count kept as a string that the
-application reads, adds to and writes back, a JSON document with a counter inside, or a
-replication tool that copies keys. The design that survives it uses no merge at all:
-**one key per site**. Each site increments only its own key, so no two sites ever write
-the same key and last-writer-wins has nothing to decide. The total is the sum of the
-keys, read from either site once replication has caught up. This is the classic grow-only
-counter (G-counter), built by hand.
+> [!NOTE]
+> Open-source Redis has no built-in active-active replication. Redis Enterprise's Active-Active databases document CRDT counters that merge `INCRBY` deltas automatically across regions. This lab does not run Redis Enterprise; its sync-agent simulation supports both a delta-merging mode (`counters: merge`) and a value-copying mode (`counters: lww`). This lesson runs in `counters: lww` so you can see the failure and build a counter that does not depend on engine-specific CRDT merging.
+
+Even if your database supports CRDT counters, you still hit LWW clobbering in production whenever a count lives inside a read-modify-write `SET`, a JSON blob, or a key-copying replication pipeline.
+
+## Building a conflict-free counter by hand
+
+The classic CRDT counter — a **G-counter** (grow-only counter), or a **PN-counter** when decrements are also needed — does not require any special merge logic from the storage engine. Instead, **each site owns its own key**:
+
+- `site-a` only increments `sold:gig:7:site-a`
+- `site-b` only increments `sold:gig:7:site-b`
+
+Because no two sites ever write the same key, last-writer-wins never has a conflict to resolve. Both keys replicate across the WAN untouched, and any site can compute the global total by summing all per-site keys in one round trip:
+
+```python
+def total(r: redis.Redis) -> int:
+    values = r.mget("sold:gig:7:site-a", "sold:gig:7:site-b")
+    return sum(int(v or 0) for v in values)
+```
+
+If you also need refunds (decrements), the same single-writer rule holds: each site runs `INCRBY` / `DECRBY` only on its own key (or separates positive and negative keys per site), and the global total is still the sum across sites.
 
 | Environment variable | What it is |
 |---|---|
-| `SITE_A_URL` | site A's Redis; its writes reach site B after 300 ms |
-| `SITE_B_URL` | site B's Redis; its writes reach site A after 300 ms |
-
-### The task
-
-`main.py` runs two box offices at once, one per site, each selling 300 tickets. Change the
-counter design so that, after replication, both sites hold a total of 600. Each office
-still counts on its own site. Print one JSON line with `total_a` and `total_b`: the total
-as each site sees it, read after the last increments have crossed the WAN.
-
-## Common traps
-
-- **One key, incremented in both sites.** Each site's value is right locally and wrong
-  after replication.
-- **One hash with a field per site.** It looks like a key per site, but it is one key: this
-  simulation copies the whole hash, so the last copy wins. Redis Enterprise merges hash
-  fields individually; a design that depends on that is tied to that product.
-- **Reading the total too early.** Right after the last `INCR`, the other site's key has
-  not arrived yet; the total is short by whatever is still crossing the WAN.
+| `SITE_A_URL` | Site A's Redis; writes replicate to site B after 300 ms |
+| `SITE_B_URL` | Site B's Redis; writes replicate to site A after 300 ms |
 
 ## Try it
 
-Give each site its own key, sum them for the total, and run.
+`main.py` runs two concurrent box offices (`site-a` and `site-b`), each selling 300 tickets (`SALES = 300`) and then waiting 1 second for replication to settle before printing `total_a` and `total_b`.
+
+Update `main.py` so that:
+
+1. Each box office increments its own per-site key locally (still prefixed with `sold:`, on its own site).
+2. `total(r)` reads all per-site keys from `r` (for example with `MGET`) and returns their sum.
+3. Keep the final JSON line reporting `sales`, `total_a`, and `total_b`.
 
 ### What to look for
 
-Both totals should be 600, and `MGET` on either site should show 300 in each site's key.
-In **Keys**, both sites hold both keys: each site's key arrived at the other by
-replication, and only its home site ever changed it. With the starter's single key, each
-site ends with the value of whichever site's copy arrived last. The same per-site idea
-works for counts that go down (refunds): each site increments and decrements only its own
-key.
+Both `total_a` and `total_b` should equal `600`, with 300 `INCR` commands recorded on `site-a` and 300 on `site-b`. In **Keys**, both Redis instances should hold both per-site keys (`300` each) — each key was mutated by only one site and replicated cleanly to the other.
+
+## Common traps
+
+- **Incrementing one shared key in both sites.** Locally each site looks accurate while it is writing, then half the increments vanish silently as soon as the remote site's copy arrives.
+- **Putting per-site fields inside a single Redis hash.** `HINCRBY sold:gig:7 site-a 1` looks partitioned, but to a key-level LWW replicator the entire hash is one key: copying the whole hash still overwrites the other site's field. (Redis Enterprise merges hash fields individually, but relying on that ties your data model to a specific engine.)
+- **Reading the total before replication catches up.** Immediately after the threads finish, the remote site's latest increments are still crossing the 300 ms WAN; reading without waiting shows a temporarily lower sum.
+

@@ -60,38 +60,86 @@ hints:
 - "Print one JSON line at the end, for example `{\"slot\": 15880, \"per_node\": {...}}`."
 ---
 
-A Redis Cluster splits the keyspace into **16,384 hash slots**. Each primary owns a range
-of slots, and a key's slot is `CRC16(key) mod 16384`. Every node knows the whole slot map,
-but stores only its own slots' keys: ask the wrong node and it answers
-`MOVED <slot> <host:port>`.
+Replicas add read capacity and copies of your data, but they never split memory or write
+throughput: every replica holds the entire dataset and every write still hits one primary's
+single command thread. When your dataset outgrows one machine's RAM or your write rate
+saturates one CPU core, you shard with **Redis Cluster**.
+
+## How 16,384 hash slots work
+
+Redis Cluster divides the entire keyspace into **16,384 hash slots** (`0` through `16383`).
+Every key maps deterministically to one slot using a fast checksum:
 
 ```text
-CLUSTER KEYSLOT user:42      -> 15880
-GET user:42 (on node-1)      -> MOVED 15880 10.0.0.5:21004    (node-3 owns 10923-16383)
+slot = CRC16(key) mod 16384
 ```
 
-A cluster-aware client keeps a copy of the slot map, computes each key's slot and sends
-the command straight to its owner. In redis-py that is `redis.cluster.RedisCluster`. It
-fetches the map from any node you give it (`CLUSTER SHARDS`), refreshes it on `MOVED`,
-and opens one connection pool per node.
+Each primary shard owns a subset of those slots. In this six-node cluster, three primaries
+split the 16,384 slots evenly (and `node-4` through `node-6` replicate them):
+
+```text
+  "user:42" --CRC16 mod 16384--> slot 15880
+                                      |
+  +----------------+------------------+----------------+
+  | node-1         | node-2           | node-3         |
+  | 0 .. 5460      | 5461 .. 10922    | 10923 .. 16383 |
+  +----------------+------------------+----------------+
+                                        ^ owner!
+```
+
+Every node knows the complete slot map, but it only stores keys for its own slots. Redis
+Cluster does **not** proxy requests between nodes: if a plain client sends `SET user:42` to
+`node-1`, `node-1` computes slot `15880`, sees `node-3` owns it, and replies
+`MOVED 15880 <host:port>`.
+
+## Routing with RedisCluster
+
+A cluster-aware client avoids those redirects. On startup, `redis.cluster.RedisCluster`
+connects to any single seed node, fetches the full slot map with `CLUSTER SHARDS` (or
+`CLUSTER SLOTS`), opens a connection pool per node, and computes `CRC16(key) mod 16384`
+locally before sending each command straight to the owning primary:
+
+```python
+from redis.cluster import RedisCluster
+
+rc = RedisCluster.from_url(os.environ["REDIS_CLUSTER_URL"], decode_responses=True)
+
+slot = rc.keyslot("user:42")  # computed locally: 15880
+per_node = {
+    f"{n.host}:{n.port}": rc.dbsize(target_nodes=n)
+    for n in rc.get_primaries()
+}
+```
+
+Non-transactional pipelines (`rc.pipeline()`) work in a cluster too: `redis-py` groups your
+queued commands by owning primary and flushes one batch per node.
 
 | Environment variable | What it is |
 |---|---|
-| `REDIS_CLUSTER_URL` | one node of this run's cluster (any node works as a start) |
-| `REDIS_CLUSTER_NODES` | all six, `host:port,...` |
+| `REDIS_CLUSTER_URL` | address of one seed node in the cluster (any node works) |
+| `REDIS_CLUSTER_NODES` | all six nodes, `host:port,...` |
 
-This run's cluster has three primaries (`node-1` to `node-3`, about 5,461 slots each) and a
-replica for each (`node-4` to `node-6`).
+## Common traps
 
-### The task
+- **Using plain `redis.Redis` against a cluster node.** It talks to that one node only and
+  crashes with `MovedError` on the two-thirds of keys owned by other shards.
+- **Calling `rc.dbsize()` without specifying a single node.** Passing
+  `target_nodes=RedisCluster.PRIMARIES` sums all three primaries together; pass each node
+  from `rc.get_primaries()` individually to see how many keys each shard holds.
 
-Write 1,000 users (`user:0` to `user:999`, any value) with a cluster client, then print one
-JSON line with the slot of `user:42` under the key `slot`. Add how many keys each primary
-holds if you like: `rc.dbsize(target_nodes=node)` for each node in `rc.get_primaries()` (with
-`target_nodes=RedisCluster.PRIMARIES` redis-py adds the three up).
+## Try it
 
-### What to notice in the results
+`main.py` tries to write 1,000 keys (`user:0` through `user:999`) through a plain
+`redis.Redis` client connected to one cluster node.
 
-The **Commands** tab has a Node column: your `SET`s are spread over three nodes, about a
-third each, and the client's first command is `CLUSTER SHARDS` (or `CLUSTER SLOTS`), the
-map it routes with.
+1. Run the starter first to see it fail immediately with `MovedError`.
+2. Switch to `redis.cluster.RedisCluster.from_url(os.environ["REDIS_CLUSTER_URL"],
+   decode_responses=True)` and write all 1,000 `user:*` keys (a pipeline makes this fast).
+3. Print one JSON line containing `"slot": rc.keyslot("user:42")` (and optionally
+   `"per_node"` with each primary's `dbsize`).
+
+### What to look for
+
+In the **Commands** tab, the very first command is `CLUSTER SHARDS` (or `CLUSTER SLOTS`) to
+fetch the slot map. After that, the **Node** column shows your `SET` commands spread across
+`node-1`, `node-2`, and `node-3`—roughly a third each—with zero `MOVED` replies.

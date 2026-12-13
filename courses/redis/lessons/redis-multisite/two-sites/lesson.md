@@ -74,65 +74,62 @@ hints:
 - "For the lag, poll the site B client, not the site A one: `while local.get('lag:probe') != marker: time.sleep(0.005)`."
 ---
 
-Your service has customers in a second region. Its Redis is in the first one, so every page
-view crosses the WAN twice: a 40 ms hop each way here, more between continents. Most of
-those calls are reads.
+Your ticketing app just expanded to a second region. Application servers now run in site B, close to the new customers, while the Redis primary still lives in site A. Between the two regions sits a WAN link with a 40 ms one-way delay — 80 ms for every round trip.
 
-Open-source Redis's cross-site option is a **replica in the other region**. The primary
-stays in site A; site B runs a replica that follows it over the WAN (`REPLICAOF host port`).
-The replica answers reads locally and refuses writes, so a service in site B reads from its
-own site and sends writes to site A:
+When every Redis command crosses that link, a read-heavy workload falls apart. Two hundred sequential `GET` calls at 80 ms each add up to 16 seconds of pure network wait, even though Redis itself executes each command in microseconds.
+
+Open-source Redis addresses cross-region reads with a **local replica**. Site A keeps the primary; site B runs a replica following site A over the WAN (`REPLICAOF host port`). Because a replica holds a full copy of the dataset in memory, services in site B can serve reads locally at sub-millisecond latency while sending writes across the WAN to the primary:
 
 ```text
-         site B                          site A
-  +-------------------+           +-------------------+
-  | service           |-- SET --->| primary           |
-  |   | GET           |  40 ms    |                   |
-  |   v               |           |                   |
-  | replica           |<-- replication stream --------|
-  +-------------------+  150 ms   +-------------------+
+         site B (your app)            site A (primary)
+  +-------------------------+    +-------------------------+
+  | service -- INCR ------->|    | primary                 |
+  |   |       (40 ms x 2)   |    |   |                     |
+  |   | GET (~0 ms)         |    |   | async replication   |
+  |   v                     |    |   | (150 ms one-way)    |
+  | replica <---------------+----+---+                     |
+  +-------------------------+    +-------------------------+
 ```
 
-Replication is **asynchronous**. The primary acknowledges a write as soon as it has applied
-it, then streams it to the replica. Site B therefore trails site A by at least the WAN's
-one-way delay, plus whatever backlog the link has. A customer who buys a ticket (a write to
-A) and reloads the page at once (a read from B) can see the page from before the purchase.
-The lag is the number to know before deciding which reads may go to the local replica.
+Splitting reads and writes is not free: Redis replication is **asynchronous**. Site A applies a write and acknowledges it to the caller immediately, then streams the command to site B in the background. Site B always trails site A by at least the replication link's one-way delay, plus any queuing backlog under heavy write load.
+
+That lag creates a classic **read-your-own-writes** anomaly. A customer buys a ticket (an `INCR` sent to site A), gets a confirmation, and immediately refreshes the event page (a `GET` served by site B). If the replication stream has not caught up yet, the customer sees the old state from before their purchase. Measuring replication lag tells you how wide that stale-read window is — and which reads are safe to send to a local replica versus which ones must pay the WAN round trip to the primary.
 
 | Environment variable | What it is |
 |---|---|
-| `SITE_A_URL` | site A's Redis, the primary; 40 ms away from your program each way |
-| `SITE_B_URL` | site B's Redis, a replica of site A, in the same site as your program |
+| `SITE_A_URL` | Site A's Redis (primary), 40 ms each way from your program |
+| `SITE_B_URL` | Site B's Redis (replica of site A), local to your program |
 
-### The task
+## Measuring real replication lag
 
-`main.py` runs in site B. It serves 200 gig page views (`GET gig:N`), records 20 ticket
-sales (`INCR sold:gig:N`), and then measures replication lag. Today everything goes to site
-A, and the run takes about 20 seconds.
+You can wire up two `redis-py` clients from those environment variables — one for writes to `primary` (`SITE_A_URL`) and one for local reads from `local` (`SITE_B_URL`):
 
-- Serve the page views from site B.
-- Keep the sales on site A.
-- Measure `lag_ms`: from the moment site A acknowledges a write until site B returns it.
+```python
+primary = redis.Redis.from_url(os.environ["SITE_A_URL"], decode_responses=True)
+local = redis.Redis.from_url(os.environ["SITE_B_URL"], decode_responses=True)
+```
 
-Print one JSON line with `lag_ms`.
-
-## Common traps
-
-- **Writing to the local replica.** It answers `READONLY You can't write against a read only
-  replica`; redis-py raises `ReadOnlyError`.
-- **Measuring lag on the primary.** The primary has its own write at once; what you measure
-  is a round trip, not lag.
-- **Trusting `INFO replication` for lag.** `master_last_io_seconds_ago` counts whole seconds
-  since the replica last heard from the primary; it reads 0 on a link that is 150 ms behind.
+To measure end-to-end lag as a client in site B experiences it, write a unique marker to `lag:probe` on `primary`, start a timer the moment `SET` returns, and poll `local` until that marker appears. Notice what you are timing: the gap between *when the caller knows a write succeeded* and *when the local replica reflects it*.
 
 ## Try it
 
-Add a client for `SITE_B_URL`, point the page reads and the lag probe at it, and run.
+`main.py` runs in site B. It serves 200 gig page views (`GET gig:N`), records 20 ticket sales (`INCR sold:gig:N`), and probes replication lag (`lag:probe`). Right now every command goes to `primary`, so the script spends roughly 20 seconds waiting on the WAN.
+
+Update `main.py` so that:
+
+1. A second client connects to `SITE_B_URL` and handles all 200 `GET gig:N` page views.
+2. All 20 `INCR sold:gig:N` ticket sales stay on `primary` (`SITE_A_URL`).
+3. The lag probe writes `marker` to `primary`, then polls the site B client until `lag:probe` matches `marker`, reporting `lag_ms` in the final JSON line.
 
 ### What to look for
 
-In **Commands**, the `GET gig:*` rows should all be on `site-b` and the `INCR` rows on
-`site-a`. The run should take a couple of seconds instead of twenty. `lag_ms` should be on
-the order of the WAN delay: about 110 ms on this lab, because the replication stream takes
-150 ms to reach site B and the acknowledgement already spent 40 of them travelling back to
-your program. On a real WAN, add the link's backlog under load.
+In **Commands**, every `GET gig:*` should land on `site-b` and every `INCR sold:*` on `site-a`. Total runtime should drop from ~20 seconds to around 2 seconds (the 20 writes still cross the WAN at ~80 ms each, while the 200 reads finish almost instantly).
+
+Expect `lag_ms` to land around 110 ms. That number is not an accident: the replication stream takes 150 ms to reach site B, while site A's `OK` reply already spent 40 ms travelling back to your program before `t0` was recorded (`150 - 40 = 110 ms`). Under real production traffic, any replication backlog adds directly on top of that baseline.
+
+## Common traps
+
+- **Sending writes to the local replica.** By default (`replica-read-only yes`), a replica rejects every mutating command with `READONLY You can't write against a read only replica`, which `redis-py` raises as `redis.ReadOnlyError`. Keep writes pinned to the primary client.
+- **Polling the primary for the lag probe.** Site A applies its own write before replying `OK`, so polling `primary.get("lag:probe")` succeeds immediately and measures a round trip rather than replication lag.
+- **Trusting `INFO replication` for sub-second lag.** `master_last_io_seconds_ago` has 1-second granularity and only tracks the last heartbeat or byte received — it reports `0` even when a cross-region replica is 150 ms behind.
+

@@ -51,64 +51,77 @@ hints:
 - "Each delivery, claims included, adds one to an entry's delivery count; `r.xpending_range(stream, group, '-', '+', n, consumername=me)` shows it as `times_delivered`."
 ---
 
-The mailer worker `worker-1` read a batch of 20 orders and was killed before sending any
-of them. A new worker starts, reads with `>`, and sends everything that arrives from then
-on. The 20 orders stay pending, owned by a consumer that will never come back, and those
-customers never get their confirmation. The evidence run shows it: after `worker-1` died
-holding 5 entries, `worker-2` reading `>` got only the never-delivered ones.
+Suppose `worker-1` pulls a batch of 20 orders from the `mailer` consumer group and is killed before sending any of them. A replacement pod, `worker-2`, starts up and reads with `">"`. It happily processes every *new* order that arrives—while `worker-1`'s 20 orders sit stranded in the Pending Entries List (PEL) forever, owned by a consumer that will never return.
 
-A second problem hides in the same place: an order whose email address is invalid fails
-on every attempt. Retried for ever, it stays pending for ever.
+A second failure mode hides right beside it: an order with a malformed email address raises `BadAddress` on every attempt. Because `handle()` does not call `XACK` on failure, that entry stays in the PEL. If a recovery loop blindly reclaims and retries it forever, it becomes a **poison entry** that burns CPU and clogs the PEL indefinitely.
 
-### Claiming idle entries
+### Reclaiming stranded entries with `XAUTOCLAIM`
 
-Each pending entry has an owner, an **idle time** (since it was last delivered) and a
-**delivery count**. An entry idle much longer than processing normally takes belongs to a
-consumer that is dead or stuck. **XAUTOCLAIM** transfers such entries to you:
+Every entry in the PEL tracks three pieces of metadata: its current **owner**, its **idle time** in milliseconds (time elapsed since its last delivery or claim), and its **delivery count** (`times_delivered`).
+
+When an entry has been idle far longer than normal processing takes, its owner is almost certainly dead or wedged. **`XAUTOCLAIM`** scans the PEL from a cursor, finds entries idle for at least `min_idle_time` milliseconds (regardless of who owns them), transfers ownership to the calling consumer, resets their idle timer to `0`, and increments their delivery count by `1`:
 
 ```text
-XAUTOCLAIM orders mailer worker-2 500 0-0 COUNT 50
--> next cursor, [entries now owned by worker-2], [ids deleted meanwhile]
+PEL (group: mailer)
+  1765500000123-0  worker-1  idle: 1200ms  deliveries: 1
+                     |
+  XAUTOCLAIM (min_idle=500ms) -> transfers to worker-2
+                     v
+  1765500000123-0  worker-2  idle:    0ms  deliveries: 2
 ```
 
-It scans the pending list from the cursor, takes up to 50 entries idle at least 500 ms,
-makes `worker-2` their owner, resets their idle time and adds one to their delivery
-count. Loop until the cursor comes back as `0-0`. `XCLAIM` does the same for ids you name
-(found with XPENDING).
+In `redis-py`, `xautoclaim` returns a 3-tuple: `(next_cursor, claimed_entries, deleted_ids)`. Keep calling it with `start_id=next_cursor` until `next_cursor == "0-0"`, which signals a complete pass over the PEL:
 
-Pick the idle threshold well above your slowest normal processing time: too low, and two
-live workers steal each other's entries and process them twice.
-
-### Poison entries
-
-The delivery count is how you notice an entry that never succeeds. After N deliveries
-(3 here), stop retrying: copy it to a **dead-letter** stream for a person or a separate
-job to look at, then XACK it so it leaves the pending list.
-
-```text
-XPENDING orders mailer - + 10 worker-2
-1) 1765500000123-33  worker-2  idle 512  delivered 3
+```python
+cursor = "0-0"
+while True:
+    cursor, claimed, _deleted = r.xautoclaim(
+        "orders", "mailer", "worker-2",
+        min_idle_time=500, start_id=cursor, count=50,
+    )
+    for entry_id, fields in claimed:
+        ...
+    if cursor == "0-0":
+        break
 ```
+
+(`XCLAIM` does the same ownership transfer if you already have specific entry IDs from `XPENDING`, whereas `XAUTOCLAIM` combines the scan and the claim in one round trip.)
+
+Choose `min_idle_time` generously above your slowest legitimate processing time. If an email call can take 2 seconds and you set `min_idle_time=500`, a live worker's in-flight entry gets stolen and sent twice.
+
+### Detecting and dead-lettering poison entries
+
+Because every initial delivery *and* every `XAUTOCLAIM` increments an entry's delivery count, you can spot poison entries by inspecting `XPENDING` (`xpending_range`):
+
+```python
+rows = r.xpending_range("orders", "mailer", "-", "+", 1000, consumername="worker-2")
+# Each row is a dict: {"message_id": "...", "consumer": "worker-2",
+#                      "time_since_delivered": 12, "times_delivered": 3}
+```
+
+Once an entry's `times_delivered` reaches your retry limit (`MAX_DELIVERIES`), stop retrying it:
+
+1. Copy the entry's fields (plus useful context like `original_id` and `deliveries`) into a **dead-letter stream** (`orders:dead`) so an engineer or separate repair job can inspect it later.
+2. Call `r.xack(STREAM, GROUP, entry_id)` so it leaves the PEL and stops blocking recovery.
 
 ## Common traps
 
-- **Reading only `>`.** Entries delivered to a dead consumer are never delivered again.
-- **Claiming with a min idle time of 0.** Entries a live worker is still processing get
-  processed twice.
-- **Retrying poison for ever.** It is claimed, fails, and is claimed again, every round.
+- **Reading only `">"` in workers.** New workers never see entries owned by a dead consumer; without periodic `XAUTOCLAIM`, stranded orders stay pending forever.
+- **Setting `min_idle_time` to `0` (or too low).** Healthy workers still in the middle of processing an entry have their work stolen and duplicated.
+- **Forgetting to `XACK` after writing to the dead-letter stream.** Copying a poison entry to `orders:dead` without acknowledging it leaves it in the PEL to be claimed and dead-lettered again on every cycle.
 
 ## Try it
 
-Before the run, `orders` holds 50 orders and group `mailer` has 20 of them pending at
-`worker-1`, which is gone. One order can never be sent (`mailer.send` raises
-`BadAddress`). Change `main.py`, which runs as `worker-2`, so that it:
+Before your code runs, `orders` holds 50 orders, and `worker-1` has already read the first 20 and vanished without acknowledging them. One of the 50 orders triggers `BadAddress` every time `mailer.send` runs.
 
-- claims entries pending longer than `CLAIM_IDLE_MS` and processes them,
-- moves an entry that has been delivered `MAX_DELIVERIES` times to the stream
-  `orders:dead` and acknowledges it,
-- keeps going until nothing is pending.
+Right now, `main.py` runs as `worker-2`, reads only `">"`, and breaks as soon as `new` is empty—leaving 21 entries pending. Update `main.py` so that it:
+
+1. Claims any entries pending longer than `CLAIM_IDLE_MS` with `r.xautoclaim` (looping until the returned cursor is `"0-0"`).
+2. Checks delivery counts with `r.xpending_range` and, once an entry has been delivered at least `MAX_DELIVERIES` times, appends it to `DEAD` (`"orders:dead"`) and acknowledges it with `r.xack`.
+3. Handles all other claimed entries normally with `handle(entry_id, fields)`.
+4. Keeps looping until both `new` is empty *and* `pending_count() == 0`.
 
 ### What to look for
 
-The starter sends 29 emails and leaves 21 entries pending. Yours sends 49, moves one
-order to `orders:dead`, and the Commands tab shows XAUTOCLAIM taking `worker-1`'s entries.
+Run the starter first to see `29 emails sent, 21 entries still pending`. After your fix, the output reports `49 emails sent, 0 entries still pending`, `orders:dead` holds the 1 undeliverable order, and the Commands tab shows `XAUTOCLAIM` reclaiming `worker-1`'s stranded batch.
+

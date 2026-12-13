@@ -24,9 +24,9 @@ incident:
     set:
       web: {ttl_sync: true, ttl_s: 120}
 hints:
-- Line up the slow pages with eventdb's queries and web's cache misses. Do they come at random, or on a beat?
-- Read the TTL of several cached page parts, for different events, a few seconds apart.
-- When a cached part expires, how many requests rebuild it from eventdb at the same moment, and how many parts expire together?
+- Line up the slow pages with `eventdb` queries and `web` cache misses on the dashboard. Do the spikes arrive at random, or on a regular beat?
+- In the console, run `TTL` on several cached page parts across different events (`page:e1`, `page:e17:venue`) a few seconds apart. Notice anything about their remaining lifetimes?
+- Compare the burst of `web` cache misses with the burst of `eventdb` queries. When a popular cached part expires, how many concurrent requests rebuild it at once?
 quiz:
   questions:
   - id: start
@@ -43,12 +43,16 @@ quiz:
     - {id: trending, label: "The trending job reads every event every few minutes and fills eventdb's queue"}
     answer: sync
     explanation: >-
-      web now caches each page part "until the next refresh": the TTL runs to the next
-      2-minute boundary, so all 200 parts (40 events, 5 parts each) expire together.
-      `TTL` on any two parts reads the same number. At the boundary every page view
-      misses, and each miss queries eventdb; eventdb takes four queries at a time and
-      slows as its queue grows, so pages hang for a few seconds until the parts are
-      back in the cache.
+      `web` switched to caching each page part "until the next refresh", aligning
+      every TTL to the next 2-minute wall-clock boundary. All 200 parts (40 events,
+      5 parts each) now expire at the exact same second. At each boundary, every
+      incoming page view misses and queries `eventdb`; because `eventdb` only runs
+      four queries concurrently, its queue backs up and pages stall for several
+      seconds until the cache refills. In production you confirm this by running
+      `TTL` on unrelated keys (they count down in lockstep) and checking `INFO
+      stats` (`evicted_keys` stays flat while `keyspace_misses` spikes on a fixed
+      period). Adding database replicas only masks the symptom; the fix is adding
+      random TTL jitter so keys expire gradually instead of together.
   - id: mechanism
     prompt: Why does a burst of misses become a pile of identical eventdb queries?
     options:
@@ -58,12 +62,16 @@ quiz:
     - {id: retry, label: "Redis times out under the load and web's client retries each miss against eventdb"}
     answer: nolock
     explanation: >-
-      Cache-aside rebuilds on a miss. With many requests for the same key in the same
-      second and no coordination, every one of them rebuilds it: a stampede. The
-      remedies work together: jitter the TTL so keys expire apart; let one request
-      rebuild (a short `SET rebuild:<key> NX PX` lock) while the others wait briefly
-      or serve the stale value; or refresh hot keys early, before they expire. Before
-      this change, gigtix did both: TTL plus random jitter, and one rebuild at a time.
+      Uncoordinated cache-aside rebuilds on every miss: when dozens of concurrent
+      requests miss on the same expired key, every one of them runs the same
+      `eventdb` query—a classic cache stampede (thundering herd). You see this in
+      metrics when `gigtix_eventdb_queries_total` spikes at the same rate as
+      `gigtix_web_cache_misses_total` even though only a handful of hot events
+      expired. The permanent fix layers defenses: jitter TTLs so keys expire apart,
+      coordinate rebuilds so only one request queries the database (e.g. a short
+      `SET rebuild:<key> NX PX` lock while other requests wait briefly or serve
+      stale data), or refresh hot keys early before expiry. Before this change,
+      gigtix used both TTL jitter and single-flight rebuild locking.
   - id: evidence
     kind: query
     backend: victoriametrics
@@ -79,7 +87,11 @@ quiz:
       value: {gt: 12, lt: 300}
     hint: "Take the 30-second rate of eventdb queries, then its maximum over 10 minutes; a subquery (`[10m:15s]`) evaluates the rate at many moments."
     placeholder: max_over_time(sum(rate(...[30s]))[10m:15s])
-    explanation: Before the change eventdb answered one or two queries a second. Now it is idle between boundaries and gets 15 to 20 a second for about half a minute at each 2-minute boundary. An average over minutes hides that.
+    explanation: >-
+      Before the change, `eventdb` answered a steady 1 to 2 queries per second. Now
+      it sits idle between boundaries and absorbs 15 to 20 queries per second for
+      roughly 30 seconds at each 2-minute mark. A multi-minute average hides those
+      spikes; `max_over_time` over a 30-second rate subquery captures the true peak.
 sources:
 - "docs/evidence/client_patterns.py"
 - "scenarios/gigtix/app.py#page_ttl"
@@ -93,24 +105,32 @@ then they're fine again. The database team says eventdb is being hammered and
 wants to add replicas. A caching change and a new venue feed both went out this
 week."*
 
-An event page is built from five parts (the event, its seat map, line-up, venue
-and reviews). `web` keeps each part in Redis under `page:<event>[:part]`, and
-on a miss reads it from eventdb, a database that answers in 40 to 80 ms, four
-queries at a time.
+In normal operation, each event page is assembled from five cached fragments
+(event details, seat map, line-up, venue, and reviews) stored in Redis under
+`page:<event>[:part]`. On a cache hit, `web` serves the fragment straight from
+Redis; on a miss, `web` queries `eventdb` (which answers in 40 to 80 ms, four
+concurrent queries at a time) and writes the result back to Redis with a TTL.
 
 ## How to investigate
 
-- **When are pages slow, and what else happens then?** The *gigtix* dashboard in
-  **Grafana** has page time, cache hits and misses and eventdb's queries.
-  **Explore** lets you query `gigtix_page_duration_seconds`,
-  `gigtix_web_cache_misses_total` and `gigtix_eventdb_queries_total` yourself.
-- **What is in the cache?** In the console, `SCAN 0 MATCH page:e1* COUNT 1000`
-  lists one event's parts; `TTL` shows how long a key has left.
+- **Correlate latency, misses, and database load**: Open the *gigtix* dashboard
+  in **Grafana** and line up page latency (`gigtix_page_duration_seconds`),
+  cache hits and misses (`gigtix_web_cache_misses_total`), and database load
+  (`gigtix_eventdb_queries_total`). Check whether the spikes happen at random
+  or on a fixed rhythm, and whether misses precede or follow the database load.
+- **Keep query windows tight in Explore**: Multi-minute averages smooth short
+  bursts into the quiet intervals around them. Use short windows (such as `30s`)
+  on `gigtix_eventdb_queries_total` and `gigtix_web_cache_misses_total` so brief
+  spikes stay sharp.
+- **Inspect cached keys and TTLs in the console**: `SCAN 0 MATCH page:e1* COUNT
+  1000` lists one event's fragments, and `TTL <key>` shows how many seconds a
+  key has left—compare TTLs across different events and fragments. `INFO stats`
+  and `INFO keyspace` also help distinguish normal expiry from memory eviction.
 
 ## Your job
 
-1. Press **Start incident**. gigtix runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** the pages started to hang, **what** makes eventdb busy and
-   **why** a burst of misses becomes so many queries.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. gigtix runs normally for a few minutes before
+   something changes; the incident runs for 15 minutes.
+2. Determine **when** pages started hanging, **what** hammers `eventdb` every
+   couple of minutes, and **why** a burst of misses turns into so many queries.
+3. Prove your finding with a MetricsQL query in **Explore**.

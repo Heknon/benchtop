@@ -87,11 +87,12 @@ quiz:
     explanation: "Only the resource can refuse a stale holder, so the write must carry something the resource checks: a fencing token that grows with every grant (`UPDATE ... WHERE fence <= :fence`). Redlock survives a Redis node failing, not a paused holder. A watchdog thread is paused along with the worker: a stop-the-world pause (GC, a frozen VM) stops every thread in the process. The token-checked release protects the next holder's lock, not the data."
 ---
 
-This pack used five tools for keeping data correct when many clients act at once:
-`MULTI/EXEC`, `WATCH` with retries, Lua scripts and functions, locks with owner tokens and
-fencing, and cache-aside with its TTLs. Each one guarantees something specific, and each
-leaves a gap that another fills.
+Across this track you worked with five distinct coordination and caching tools in Redis:
 
-The questions put them in situations you will meet. For each, think about what the tool
-promises at the moment things go wrong: a command that fails, a client that pauses, a write
-that arrives late. Pick the option that holds on this lab's Redis 8.2 and redis-py 8.2.
+- **Cache-aside** (with TTLs, jitter, single-flight rebuilds, and versioned invalidation)
+- **`MULTI`/`EXEC`** transactions for isolated multi-key batches
+- **`WATCH`** optimistic check-and-set with client-side retries
+- **Lua scripts and Redis Functions** for atomic read-decide-write logic on the server
+- **Distributed locks** (`SET NX PX`, owner tokens, atomic release, and storage-layer fencing)
+
+Each tool makes a narrow, specific promise—and fails in a predictable way if you stretch it past that promise. For each scenario below, trace what happens at the exact moment something goes wrong: a runtime error inside a batch, heavy contention on one key, a worker pausing past a TTL, or a slow reader finishing after a delete.

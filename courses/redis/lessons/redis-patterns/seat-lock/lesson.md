@@ -62,44 +62,37 @@ hints:
 - "redis-py's `r.lock(name, timeout=...)` does the same (`acquire(token=...)`, `release()`); the checks don't mind which you use, as long as the keys are `hold:<seat>`."
 ---
 
-A buyer picks seat A12 and has five minutes to pay. While they pay, nobody else may take
-the seat. Ten buyers clicking at the same moment must produce one hold, and a buyer who
-closes the browser must not keep the seat for ever.
+When concert tickets go on sale, ten buyers click seat `A12` at the same instant. Whoever gets the seat needs a five-minute hold while entering payment details; nobody else may book `A12` during that window. And if that buyer closes their browser tab and walks away, the seat cannot stay locked until the show starts.
 
-That is a **lock**: a key whose existence means "taken". Redis gives you the three things
-a lock needs in a single command:
+A **distributed lock** in Redis solves this by using a key's existence to represent ownership. Every piece of a safe acquisition fits into a single atomic command:
 
 ```text
 SET hold:gig-7:A12 buyer-3-9f2c NX PX 300000
-                   ^ owner token ^  ^ expires after 300 s
-                                 only if nobody holds it
+                   ^ owner token ^  ^ expires in 300 s
+                                 only if key does not exist
 ```
 
-- **`NX`** makes check-and-take atomic. `GET` followed by `SET` lets several buyers see
-  "free" before any of them writes.
-- **`PX`** (or `EX`) gives the hold a lifetime. A holder that crashes, loses its network or
-  is simply closed releases nothing; the TTL releases the seat for it.
-- **The owner token** is a value unique to this attempt (a buyer id plus a random part). It
-  is what makes a safe release possible.
+- **`NX` (Not Exists)** makes check-and-acquire one atomic operation. A two-step `GET` then `SET` lets all ten buyers see "free" before any of them writes, causing double-bookings.
+- **`PX` (or `EX`)** gives the hold a finite lifetime. If a buyer's browser closes or a worker crashes before releasing, Redis automatically expires the key and frees the seat.
+- **A unique owner token** (such as a buyer ID plus a random suffix) identifies *this specific hold attempt* so a holder can verify ownership before releasing.
 
-### Releasing safely
+### Why releasing with `DEL` breaks under latency
 
-The TTL is also a trap. A holder that takes longer than the TTL loses the hold without
-knowing it, and the seat may already be held by someone else when it finishes:
+Giving a lock a TTL introduces a subtle hazard: a slow worker can lose its lock without knowing it. Suppose Buyer X takes a 300 ms hold on `B7`, stalls for 600 ms, and then calls `DEL hold:gig-7:B7` to clean up:
 
 ```text
-X: SET hold:B7 x-1 NX PX 300   OK
-   ... X is slow (600 ms) ...
-   t=300 ms: the hold expires
-Y: SET hold:B7 y-1 NX PX 5000  OK
-X: DEL hold:B7                  removes Y's hold
+Buyer X (slow)                  Redis / Buyer Y
+SET hold:B7 x-1 NX PX 300 ────▶ OK (X holds B7)
+  ... X stalls for 600 ms ...
+                                t=300 ms: hold:B7 expires!
+                                Y: SET hold:B7 y-1 NX PX 5000
+                                OK (Y now holds B7)
+DEL hold:B7 ──────────────────▶ deletes Y's hold!
 ```
 
-So a release must delete the key only if it still holds *your* token. Reading the token,
-comparing in Python and then deleting isn't enough: between your `GET` and your `DEL`, your
-hold can expire and another buyer's appear. The comparison and the delete have to run as
-one step on the server, which is what a short Lua script does (Redis runs a script without
-interleaving other clients' commands):
+Even checking `GET` in Python before calling `DEL` is not safe. If Buyer X calls `GET` at 100 ms (seeing its own token), and a network stall or GC pause delays the reply—or delays the `DEL`—by 800 ms, Buyer X's hold expires and Buyer Y takes the seat *between* X's `GET` and X's `DEL`.
+
+The check and the delete must execute as **one atomic step on Redis**. A two-line Lua script guarantees no other client's command can interleave between `GET` and `DEL`:
 
 ```lua
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -108,39 +101,37 @@ end
 return 0
 ```
 
-redis-py's `Lock` class (`r.lock(...)`) is built the same way: `SET NX PX` with a random
-token to acquire, and a script like this one to release. On this lab, releasing a redis-py
-lock after its TTL raised `LockNotOwnedError` and left the new holder's lock alone, while a
-plain `DEL` removed it (`docs/evidence/atomicity.out`).
+In `redis-py`, register the script once and call it with the lock key and the caller's token:
 
-### The task
+```python
+release = r.register_script(LUA_RELEASE)
+released = release(keys=[f"hold:{seat}"], args=[token]) == 1
+```
 
-`main.py` plays four scenes against your `hold_seat` and `release_seat`:
-
-1. ten buyers want A12 at the same instant (each one that gets the hold books the seat),
-2. X holds B7 for 300 ms, takes 600 ms, and releases after Y has taken B7,
-3. X releases B8 well within its 400 ms, but the lab delays Redis's reply to one command
-   about B8 by 800 ms, during which X's hold expires and Y takes the seat,
-4. Z holds C3 and never comes back.
-
-Write the two functions so that one buyer books A12, Y still holds B7 and B8 at the end,
-and every hold, Z's included, expires by itself. Use the key `hold:<seat>`.
+> [!TIP]
+> `redis-py`'s built-in `r.lock(name, timeout=...)` implements this exact pattern under the hood: `SET NX PX` with a unique token to acquire, and an atomic compare-and-delete Lua script to release (raising `LockNotOwnedError` if the lock already expired). Either `register_script` or `r.lock` works here as long as the key is `hold:<seat>`.
 
 ## Common traps
 
-- **No TTL.** An abandoned hold keeps the seat for ever, and a slow holder's hold never
-  makes way for the next buyer.
-- **`DEL` to release.** Correct only if the hold hasn't expired, which the holder can't
-  know.
-- **`GET`, compare, `DEL`.** Correct until the hold expires between the read and the
-  delete. Scene 3 makes that happen.
+- **Acquiring with `SET NX` and no TTL.** An abandoned hold locks the seat forever, and a stalled holder never yields to the next buyer.
+- **Releasing with plain `DEL`.** A late release from an expired holder silently destroys the next buyer's active hold.
+- **Doing `GET`, comparing in Python, then calling `DEL`.** This passes in fast local runs and fails the moment a reply or process pause stretches past the lock's TTL—which Scene 3 reproduces on purpose.
 
 ## Try it
 
-Run the starter. Then add the TTL, then the token check, and watch scenes 2 and 3.
+In `main.py`, `hold_seat` currently calls `r.set(f"hold:{seat}", token, nx=True)` with no TTL, and `release_seat` calls `r.delete(f"hold:{seat}")` unconditionally. The harness below them runs four scenes:
+
+1. **Contention (`A12`):** Ten buyers click `A12` simultaneously behind a barrier; whoever acquires the hold books the seat.
+2. **Slow holder (`B7`):** Buyer X holds `B7` for 300 ms, takes 600 ms, and releases *after* Buyer Y has acquired `B7`.
+3. **Delayed reply (`B8`):** Buyer X holds `B8` for 400 ms and releases at 100 ms, while the lab holds back one Redis reply about `B8` for 800 ms—long enough for X's hold to expire and Y to acquire `B8`.
+4. **Abandoned hold (`C3`):** Buyer Z holds `C3` and never calls `release_seat`.
+
+Run the starter first to see scenes 2, 3, and 4 fail. Then update `hold_seat` and `release_seat` (leaving the traffic harness untouched) so that:
+
+1. `hold_seat` sets `hold:<seat>` atomically with `nx=True` and `px=ttl_ms`.
+2. `release_seat` deletes `hold:<seat>` only if its stored value still equals `token`, in a single atomic Lua script.
+3. One buyer books `A12`, Buyer Y still holds both `B7` and `B8` at the end, and every remaining `hold:*` key (including `C3`) has a TTL.
 
 ### What to look for
 
-In the Commands tab, Y's `SET hold:gig-7:B7 ... NX` returns OK only if X's hold has expired.
-X's late release then returns 0 (nothing deleted), and in scene 3 the delayed reply is
-marked as held. The Keys tab shows three holds at the end, each with a TTL.
+In the Commands tab, watch Scene 2 (`B7`): Buyer Y's `SET ... NX` succeeds only after X's 300 ms TTL elapses, and X's late release script returns `0` without deleting Y's key. In Scene 3 (`B8`), look for the held command marker: because the check and delete run together on Redis rather than across two round trips, Buyer Y's hold survives. In the Keys tab, `hold:gig-7:B7`, `hold:gig-7:B8`, and `hold:gig-7:C3` all have active TTLs.

@@ -25,9 +25,9 @@ incident:
     set:
       redis: {partition: true, for_s: 45}
 hints:
-- Which node was primary before the failover, which one is now, and what happened to the first one?
-- Plot each node's role and its connected replicas over the incident. Was there a moment when the old primary had not stepped down yet?
-- Where did checkout's writes go during that moment, and what does a node do with its data when it rejoins as a replica?
+- Plot each node's `role` (`redis_instance_info`) and `redis_connected_replicas` across the incident. Which node was primary before the failover, which is now, and did both ever report primary at the same time?
+- Line up `gigtix_orders_lost` with the failover timeline. Where did `checkout`'s writes go before the old primary rejoined, and what happens to a node's data when it becomes a replica?
+- Check `CONFIG GET min-replicas-*` in the console. What configuration makes an isolated primary stop accepting writes when it loses contact with its replicas?
 quiz:
   questions:
   - id: start
@@ -44,14 +44,18 @@ quiz:
     - {id: trim, label: "The failover reset the stream's maximum length, and the new primary trimmed the oldest orders away"}
     answer: oldprimary
     explanation: >-
-      The primary lost its links to the replica and the Sentinels (its network to the
-      apps stayed up) for 45 seconds. The Sentinels saw it down after 3 seconds and
-      promoted the replica. checkout's existing connections still reached the old
-      primary, which still believed it was primary and acknowledged every `XADD
-      orders`. When the network healed, the Sentinels made it a replica of the new
-      primary; it dropped its dataset and copied the new primary's, losing every
-      write it took alone. Lag at the moment of promotion adds a little to the loss,
-      but nothing crashed: most lost bookings were written after the promotion.
+      A 45-second network partition cut the old primary off from its replica and the
+      Sentinels while leaving its path to the application servers open. After 3
+      seconds, the Sentinels promoted the replica; meanwhile, `checkout`'s existing
+      connections still reached the old primary, which still believed it was primary
+      and acknowledged every `XADD orders`. When the partition healed, Sentinel
+      reconfigured the old primary as a replica of the new primary, triggering a full
+      resync that wiped its dataset and discarded every booking written during the
+      split. In production you confirm this with `redis_instance_info{role="primary"}`
+      overlapping on two nodes, `redis_connected_replicas` dropping to 0 on the old
+      primary, and `gigtix_orders_lost` jumping once the old primary rejoins. Async
+      replication lag adds a small window at promotion, but the bulk of the loss
+      happened *after* failover.
   - id: mechanism
     prompt: What setting would have made the isolated primary refuse those writes, so that checkout saw errors instead of losing bookings?
     options:
@@ -61,13 +65,17 @@ quiz:
     - {id: readonly, label: "`replica-read-only no`, so the old primary keeps its own writes when it becomes a replica"}
     answer: minrep
     explanation: >-
-      With `min-replicas-to-write 1` and `min-replicas-max-lag 10`, a primary that has
-      had no acknowledgement from a replica for 10 seconds refuses writes with an error,
-      so an isolated primary stops accepting work within seconds and the client fails
-      over too. It bounds the loss to about that lag; it does not make replication
-      synchronous (`WAIT` after a write does, per write). Persistence doesn't help: the
-      rejoining node replaces its data with the primary's, from disk or not. A quorum
-      decides when to fail over, not what the old primary does meanwhile.
+      With `min-replicas-to-write 1` and `min-replicas-max-lag 10`, a primary that
+      receives no replica acknowledgement for 10 seconds rejects writes with a
+      `NOREPLICAS` error, capping the split-brain window and forcing clients to
+      reconnect through Sentinel. You can verify whether this guard is active with
+      `CONFIG GET min-replicas-*`. Persistence (`appendonly yes`) does not save
+      split-brain writes because a demoted primary overwrites its local state with
+      the new primary's dataset on resync, and raising Sentinel quorum only delays
+      failover without stopping the isolated primary. Note that `min-replicas-*`
+      bounds loss (trading write availability if all replicas fail) rather than
+      making replication synchronous (`WAIT` does that per write); for zero-loss
+      order ledgers, use a consensus-backed database.
   - id: evidence
     kind: query
     backend: victoriametrics
@@ -80,7 +88,11 @@ quiz:
       value: {gte: 2, lt: 3}
     hint: "`redis_instance_info` has `node` and `role` labels, one series per node, value 1. Count (or sum) the series with `role=\"primary\"` at each moment, then take the maximum over 15 minutes."
     placeholder: max_over_time(sum(...)[15m:15s])
-    explanation: For about half a minute two nodes reported the primary role at once, each accepting writes from different clients. Every write the old one took in that time was lost when it rejoined.
+    explanation: >-
+      For roughly half a minute, two nodes reported `role="primary"` at the same
+      time—classic split-brain—each accepting writes from different clients. Every
+      booking written to the isolated old primary during that overlap was wiped
+      when it rejoined as a replica.
 sources:
 - "target/redis/src/sentinel.c#sentinelFailoverSelectSlave"
 - "scenarios/gigtix/app.py#partition"
@@ -95,25 +107,33 @@ customers have confirmation pages for bookings that aren't in the system. Two
 app deploys went out today, checkout's and holds'. Did one of them break
 writes?"*
 
-gigtix's Redis is a primary and a replica, watched by three Sentinels (quorum 2,
-a node is declared down after 3 seconds). Every service asks the Sentinels where
-the primary is and connects to it. Orders are appended to the `orders` stream.
+In normal operation, `gigtix` runs one Redis primary and one replica monitored
+by three Sentinels (quorum 2, marking a node down after 3 seconds). Services
+discover the current primary via Sentinel and append confirmed bookings to the
+`orders` stream. A background audit compares orders acknowledged to customers
+against what `orders` actually holds and reports any missing entries in
+`gigtix_orders_lost`.
 
 ## How to investigate
 
-- **What did each node do, and when?** The *gigtix* dashboard in **Grafana**
-  shows each node's role, its connected replicas, keys and memory.
-  `redis_instance_info` (with `role`), `redis_connected_replicas` and
-  `gigtix_redis_failovers_total` are in **Explore**. `gigtix_orders_lost` counts
-  orders gigtix wrote that `orders` no longer holds.
-- **What do the nodes say now?** In the console, `ROLE` and `INFO replication`
-  ask the primary (`@replica ROLE` the replica). `@sentinel SENTINEL MASTER lab`
-  shows the Sentinels' view, and `CONFIG GET min-replicas-*` the write safeguards.
+- **Reconstruct the failover timeline**: On the *gigtix* dashboard in
+  **Grafana** and in **Explore**, plot `redis_instance_info` (by `node` and
+  `role`), `redis_connected_replicas`, and `gigtix_redis_failovers_total`. Pay
+  close attention to the transition window: did the old primary step down
+  before the new one was promoted, or did both claim primary at once?
+- **Correlate lost bookings with topology changes**: Plot `gigtix_orders_lost`
+  alongside node roles and key counts to see whether orders disappeared before
+  the failover, at the instant of promotion, or when the topology healed.
+- **Inspect current roles and write safeguards**: In the console, `ROLE` and
+  `INFO replication` show the primary's view (`@replica ROLE` queries the
+  replica). `@sentinel SENTINEL MASTER lab` and `@sentinel SENTINEL REPLICAS
+  lab` show what Sentinel sees, and `CONFIG GET min-replicas-*` reveals whether
+  a disconnected primary is configured to refuse writes.
 
 ## Your job
 
-1. Press **Start incident**. gigtix runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** the trouble started, **where** the missing bookings went and
-   **what** would have prevented the loss.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. gigtix runs normally for a few minutes before
+   something changes; the incident runs for 15 minutes.
+2. Determine **when** the trouble began, **where** the missing bookings went,
+   and **what** configuration would have prevented the loss.
+3. Prove your finding with a MetricsQL query in **Explore**.

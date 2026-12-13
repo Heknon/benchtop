@@ -74,87 +74,111 @@ hints:
 - "`hscan_iter(key, count=1000)` yields every field in pages of about a thousand; `unlink(key)` deletes without waiting for the memory to be freed."
 ---
 
-Every night at 02:00 a cleanup job archives gigtix's monthly ticket exports and removes
-the biggest. Every night at 02:00 the site's latency graph shows a spike: every page,
-every service, for a few tens of milliseconds, sometimes twice. The network team finds
-nothing, because there is nothing to find on the network.
+Every night at 02:00, a cleanup job archives gigtix's monthly ticket exports and deletes
+the largest one. Every night at 02:00, p99 latency spikes across the entire site — every
+endpoint stalls for tens of milliseconds, sometimes twice in a row. Network dashboards are
+clean, because the stall is happening inside Redis itself.
 
-Redis executes commands one at a time on one thread. A command that touches every element
-of a key holds that thread until it is done, and every other client's command waits in
-line behind it. Most keys are small enough that this never matters. A **big key**, a hash,
-set, list or sorted set with hundreds of thousands of elements, turns ordinary commands
-into stalls:
+## Why one big key freezes every client
 
-| On a 200,000-field hash (this lab) | Server time | Why |
+Redis executes commands sequentially on a single main thread. That design eliminates lock
+contention and makes O(1) operations (`GET`, `HSET`, `INCR`) finish in microseconds. The
+trade-off is that any O(N) command touching hundreds of thousands of elements hogs that
+thread from start to finish while every other client queues behind it:
+
+```text
+Single Redis command thread:
+
+With HGETALL / DEL:
+[GET][GET][===== HGETALL (40 ms) =====][=== DEL (27 ms) ===]
+          ^ every other client stalls behind this ^
+
+With HSCAN + UNLINK:
+[GET][HSCAN][GET][HSCAN][GET][UNLINK <1ms][GET][GET]
+                                   │
+                                   ▼ (background thread)
+                             [free 200,000 fields]
+```
+
+A **big key** — a hash, set, list, or sorted set with hundreds of thousands of elements —
+turns routine operations into global pauses. On a 200,000-field hash:
+
+| Command | Typical main-thread time | What happens |
 |---|---|---|
-| `HGETALL` | about 40 ms | builds one reply with every field and value |
-| `DEL` | about 27 ms | frees 200,000 allocations before replying |
-| `HSCAN ... COUNT 1000` | well under 1 ms per call | a slice of the table and a cursor |
-| `UNLINK` | under 1 ms | removes the key; a background thread frees it |
-| `MEMORY USAGE` | under 1 ms | estimates from 5 sampled fields |
+| `HGETALL` | ~40 ms | allocates and serializes every field and value in one reply |
+| `DEL` | ~27 ms | frees all 200,000 allocations synchronously before replying |
+| `HSCAN ... COUNT 1000` | < 1 ms per call | returns one page and a cursor; other clients interleave between calls |
+| `UNLINK` | < 1 ms | unlinks the key immediately; a background thread frees the memory |
+| `MEMORY USAGE` | < 1 ms | estimates size from 5 sampled elements by default |
 
-On a million-field hash the evidence run measured `DEL` at 182 ms and `UNLINK` at
-0.94 ms.
+At a million fields, `DEL` can stall the server for nearly 200 ms while `UNLINK` still
+returns in under a millisecond.
 
-### Finding slow commands: SLOWLOG
+## Spotting stalls with `SLOWLOG`
 
-Redis records every command whose execution took longer than `slowlog-log-slower-than`
-microseconds (10,000, so 10 ms, by default) in an in-memory log:
+Redis records any command whose server-side execution exceeds `slowlog-log-slower-than`
+microseconds (10,000 µs, or 10 ms, by default):
 
 ```text
 SLOWLOG GET 10
-1) 1) (integer) 14          id
-   2) (integer) 1765501201  when (unix time)
-   3) (integer) 42041       how long, in microseconds
-   4) 1) "HGETALL"          the command and its first arguments
+1) 1) (integer) 14          entry id
+   2) (integer) 1765501201  unix timestamp
+   3) (integer) 42041       execution time in microseconds (~42 ms)
+   4) 1) "HGETALL"          command and arguments
       2) "export:2026-11"
 ```
 
-The duration is server time only: network and queueing are not in it, which is exactly
-what makes it useful. A spike every client sees, plus a SLOWLOG entry at the same moment,
-names the command and the key. `INFO commandstats` gives per-command totals over time.
+Because `SLOWLOG` measures server execution time only (excluding network and client
+queueing), a `SLOWLOG` entry that lines up with a site-wide latency spike points straight
+at the offending command and key.
 
-### Working with a big key without blocking
+## Safe patterns for large keys
 
-- **Find it by size, not by content.** `SCAN` with a `MATCH` pattern walks the keyspace a
-  batch at a time; `MEMORY USAGE` sizes each key from a sample. `redis-cli --bigkeys` and
-  `--memkeys` do the same thing from the command line.
-- **Read it in pages.** `HSCAN`, `SSCAN` and `ZSCAN` return a slice and a cursor; a
-  `COUNT` of a few hundred to a thousand keeps each call short. (A `COUNT` of a million is
-  an `HGETALL` with extra steps.)
-- **Delete it in the background.** `UNLINK` removes the key from the keyspace at once and,
-  for values with more than 64 elements, hands the freeing to a background thread
-  (`freeObjAsync` in `lazyfree.c`). `DEL` does the freeing before replying, unless the
-  server runs with `lazyfree-lazy-user-del yes`, which is `no` by default.
+- **Discover keys without `KEYS`.** `KEYS export:*` scans the entire keyspace in one
+  blocking pass. Use `SCAN` (`r.scan_iter(match="export:*", count=100)`) to walk keys in
+  small batches, and `r.memory_usage(key)` or `r.hlen(key)` to find the largest key
+  without fetching its contents.
+- **Paginate reads with `HSCAN`.** `r.hscan_iter(key, count=1000)` yields `(field, value)`
+  pairs a page at a time so other clients' commands interleave cleanly between pages.
+  Keep `COUNT` modest (a few hundred to ~1,000); setting `COUNT` to a million turns
+  `HSCAN` back into a blocking `HGETALL`.
+- **Delete asynchronously with `UNLINK`.** `r.unlink(key)` removes the key name from the
+  keyspace immediately and, when the object has more than 64 elements, hands deallocation
+  to Redis's lazy-free background thread (`freeObjAsync`). `DEL` always frees
+  synchronously unless `lazyfree-lazy-user-del yes` is enabled (it defaults to `no`).
 
-The best fix is upstream: don't let one key grow without bound. Split by month, by event,
-by hash bucket, so that no single key needs this treatment.
-
-### The task
-
-The run's Redis holds six `export:*` hashes; one of them has 200,000 fields. `main.py`
-finds the biggest, adds up its values for the archive, and deletes it, in a way that stalls
-the server three times. Rewrite it so that:
-
-- nothing it sends shows up in SLOWLOG;
-- it reports the big export's name, its number of fields and the total of its values as
-  one JSON line, as the starter does;
-- the big export is gone and the other five are untouched.
+> [!TIP]
+> The best long-term fix is upstream: bound key sizes in your data model (shard by day,
+> event, or hash bucket) so no single key grows to hundreds of thousands of elements.
 
 ## Common traps
 
-- **`HGETALL` to count fields.** `HLEN` is O(1); `MEMORY USAGE` gives size. Neither needs
-  the contents.
-- **`DEL` because it looks the same as `UNLINK`.** Same result in the keyspace, very
-  different time on the server's only command thread.
-- **Paging with an enormous `COUNT`.** The point of paging is short commands.
+- **Calling `HGETALL` just to count fields.** `HLEN` is O(1) and `MEMORY USAGE` samples
+  five fields — neither blocks the server or transfers megabytes over the wire.
+- **Assuming `DEL` and `UNLINK` perform the same.** They leave the keyspace in the exact
+  same state, but `DEL` blocks the command thread while freeing every element.
+- **Passing a huge `COUNT` to `HSCAN`.** `COUNT` is a per-call work hint; making it too
+  large defeats pagination and puts the command right back into `SLOWLOG`.
 
 ## Try it
 
-Run the starter and read the SLOWLOG goal's message and the Commands tab. Then change one
-step at a time: finding, reading, deleting.
+This lab's Redis holds six `export:*` hashes; one of them (`export:2026-11`) has 200,000
+fields. `main.py` finds the largest export, sums all its values, and deletes it — currently
+using `KEYS`, two `HGETALL` calls, and `DEL`.
+
+1. Run the starter and inspect the `SLOWLOG` check output and the Commands tab to see the
+   blocking commands.
+2. Replace `r.keys(...)` and the sizing `r.hgetall(...)` with `r.scan_iter(...)` and
+   `r.memory_usage(...)` (or `r.hlen(...)`).
+3. Stream the big export's fields and values using `r.hscan_iter(big, count=1000)` to
+   compute `fields` and `total`.
+4. Replace `r.delete(big)` with `r.unlink(big)` so deallocation happens off the main
+   thread, leaving the other five `export:*` keys untouched.
 
 ### What to look for
 
-The starter leaves three SLOWLOG entries of tens of milliseconds each. A good run leaves
-none, sends a few hundred HSCAN calls instead of one HGETALL, and ends with one UNLINK.
+The starter triggers multiple `SLOWLOG` entries of tens of milliseconds each. Your updated
+program leaves zero `SLOWLOG` entries, issues `SCAN`, `MEMORY USAGE`, paginated `HSCAN`
+calls, and one `UNLINK`, and prints the JSON report with `big_key: "export:2026-11"`,
+`fields: 200000`, and `total: 19999900000`.
+

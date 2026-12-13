@@ -51,26 +51,53 @@ hints:
 - "`r.register_script(...)` returns a callable that runs the script by its SHA and loads it if Redis doesn't have it yet."
 ---
 
-Every network call has three outcomes, not two: it worked, it failed, or **you don't
-know**. A socket timeout is the third. The command may never have reached Redis, or Redis
-may have run it and the reply was slow. redis-py treats a timeout as worth retrying, so a
-write that already happened can happen again.
+A customer clicks "Pay" once on gigtix and sees two charges on their card. Checking the
+logs, the web worker hit a brief 800 ms network stall against Redis, timed out after
+500 ms, and retried — even though Redis had already executed the first `INCRBY`.
 
-| Client | Default retry in redis-py 8.2 |
+Every network call has **three** possible outcomes, not two: it succeeded, it failed, or
+**you do not know**. A socket timeout is the third outcome. The command may never have
+reached Redis, or Redis may have executed it and only the reply was delayed:
+
+```text
+Client (500ms timeout)           Redis
+   │                               │
+   ├── INCRBY wallet:spent 10 ────►│ runs (spent = 10)
+   │   (reply delayed 800 ms)      │
+   │◄─ 500ms TimeoutError!         │
+   │                               │
+   ├── retry INCRBY (+10) ────────►│ runs AGAIN (spent = 20!)
+   │◄────────────── 20 ────────────┤
+```
+
+## How `redis-py` handles timeouts and retries
+
+Always set explicit `socket_timeout` (per-command ceiling) and `socket_connect_timeout`
+(TCP handshake ceiling) so a stalled server cannot hang worker threads indefinitely.
+Once a timeout fires, `redis-py`'s default retry behavior depends on how you constructed
+the client:
+
+| Constructor | Default retry in `redis-py` 8.2 |
 |---|---|
-| `redis.Redis(host=..., ...)` | `Retry(ExponentialWithJitterBackoff(base=1, cap=10), 3)`: up to 3 more attempts, also on `TimeoutError` |
-| `redis.Redis.from_url(...)` | no retry (`Retry(NoBackoff(), 0)`): a timeout raises at once |
-| `redis.asyncio.Redis(...)` | as `Redis()` |
+| `redis.Redis(host=..., ...)` | `Retry(ExponentialWithJitterBackoff(base=1, cap=10), 3)` — retries up to 3 times, including on `TimeoutError` |
+| `redis.Redis.from_url(...)` | `Retry(NoBackoff(), 0)` — no retries; raises immediately |
+| `redis.asyncio.Redis(...)` | same as `Redis(...)` |
 
-For reads, retrying is what you want. For `INCRBY`, `LPUSH`, `XADD` or anything that is not
-idempotent, it doubles the write when the reply, not the command, was lost. Turning
-retries off doesn't fix it either: then your program sees `TimeoutError` for a payment
-that went through, and has to decide on its own.
+Retrying a read (`GET`) or an idempotent overwrite (`SET k v`) is safe. Retrying a
+non-idempotent write (`INCRBY`, `LPUSH`, `XADD`) doubles the mutation whenever the reply
+was lost after execution.
 
-### Two safe designs
+Simply turning retries off does **not** solve the problem either: your code still gets a
+`TimeoutError` for a payment that may already have been applied, and returning `False`
+misreports a succeeded charge as failed.
 
-1. **Make the write idempotent**, so a repeat is harmless: give each operation an id and
-   apply it once, atomically.
+## Making a write safe to retry
+
+There are two reliable patterns:
+
+1. **Make the write idempotent with an atomic guard (recommended).** Assign each
+   operation a unique `payment_id` and execute a deduplication check plus the mutation in
+   one atomic Lua script (`r.register_script(...)`):
 
    ```python
    APPLY = r.register_script("""
@@ -82,30 +109,45 @@ that went through, and has to decide on its own.
    APPLY(keys=[f"pay:{payment_id}", "wallet:spent"], args=[amount])
    ```
 
-   Retries (redis-py's or yours) are now safe, and so is the client that reconnects after
-   a failover and sends the command again.
+   Because `SET ... NX` succeeds only once for a given `payment_id`, any retry — whether
+   from `redis-py`, your own loop, or a client reconnecting after failover — is a harmless
+   no-op if the first attempt already landed.
 
-2. **Turn retries off for that call and reconcile**: on a timeout, read back what Redis
-   holds (was `pay:<id>` recorded?) before deciding. More code, same idea: the operation
-   needs an id you can look up.
+2. **Disable retries on the call and reconcile.** On `TimeoutError`, query whether
+   `pay:<payment_id>` exists before deciding whether to re-apply. It requires the same
+   unique id, just with more application code.
 
-Timeouts themselves are a decision too: `socket_timeout` bounds how long one command may
-take, `socket_connect_timeout` how long a connection attempt may take. Without them a
-stuck server stalls your process for as long as the OS keeps the socket open.
+> [!NOTE]
+> `r.register_script(...)` caches the script's SHA-1 and invokes `EVALSHA` (falling back
+> to `EVAL` if Redis hasn't seen it yet), so you pay almost zero network overhead per call.
 
-### The task
+## Common traps
 
-`main.py` charges 20 payments of 10 to `wallet:spent`, with a 500 ms socket timeout.
-During the run the lab holds one reply for 800 ms. Today the result is wrong: one payment
-is charged twice. Change the program so that:
+- **Raising `socket_timeout` to hide the stall.** Long timeouts tie up worker threads
+  during real outages and still break the moment a pause exceeds the new limit.
+- **Disabling retries without reconciliation.** Returning `False` on `TimeoutError` tells
+  the caller a payment failed even when Redis actually applied it.
+- **Checking `EXISTS` then calling `INCRBY` in two commands.** A timeout between the two
+  commands — or two concurrent workers — still opens a race window. Keep the guard and
+  mutation atomic inside one script.
 
-- every payment is applied exactly once (`wallet:spent` ends at 200),
-- the program still reports `{"charged": 20}`: a payment that timed out must not be
-  reported as failed if it went through,
-- the 500 ms timeout stays.
+## Try it
 
-### What to notice in the results
+`main.py` connects with `socket_timeout=0.5` and charges 20 payments of 10 (`pay-0`
+through `pay-19`) to `wallet:spent`. During the run, the lab holds one reply for 800 ms,
+triggering a timeout and retry that charges one payment twice (`wallet:spent` ends at
+`210`).
 
-The **Commands** tab marks the held reply (`held 800 ms`). With the starter, the same
-`INCRBY` appears twice in a row on the same connection. With your fix, the repeat is
-there too, and does nothing.
+1. Run the starter and inspect the Commands tab: find the `INCRBY` marked `held 800 ms`
+   and the duplicate `INCRBY` immediately after it.
+2. Register an atomic Lua script that guards `INCRBY` with `SET pay:<payment_id> 1 NX EX
+   86400` so repeating the same `payment_id` never charges twice.
+3. Update `charge()` to call the script and retry safely on `TimeoutError` /
+   `ConnectionError`, keeping `TIMEOUT = 0.5` intact.
+
+### What to look for
+
+In the Commands tab, the delayed command still shows `held 800 ms` followed by a retry,
+but the second execution is a no-op. `wallet:spent` ends at `200`, `socket_timeout=0.5`
+remains in the output, and the JSON report prints `{"charged": 20}`.
+

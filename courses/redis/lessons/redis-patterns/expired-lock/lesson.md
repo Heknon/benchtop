@@ -54,81 +54,72 @@ hints:
 - "The comparison and the HSET must happen together on the server: a short Lua script over `seat:<seat>` that returns 0 when the fence is too old."
 ---
 
-The seat hold from the previous lesson expires after its TTL, which is what frees the seat
-when a buyer walks away. The holder can't tell the difference between walking away and
-being slow. A payment that takes 6 s, a garbage-collection pause, a VM migration or a
-network stall all look the same to Redis: the TTL runs out and the next buyer gets the
-hold.
+A lock with a TTL frees a seat when a buyer walks away—but Redis cannot tell the difference between a process that crashed and a process that is simply slow. A sluggish payment gateway, a garbage-collection pause, a VM live migration, or a network hiccup can stall Buyer A past the lock's 500 ms TTL. Redis expires the lock, Buyer B acquires it, and both buyers end up believing they own seat `A3`:
 
 ```text
-     0 s      0.5 s      0.8 s    0.9 s      1.5 s
-A:  hold A3 ── payment stalls ...........  book A3 (paid)
-               hold expires
-B:                       hold A3 ── book A3 (paid)
-                                           seat sold twice
+t=0.0 s   0.5 s        0.8 s     0.9 s         1.5 s
+A: hold ── payment stalls ...................  book (paid)
+          hold expires!
+B:                     hold ───▶ book (paid)
+                                               double-booked!
 ```
 
-A doesn't know it lost the hold. It checked before paying, and it would check again after,
-but a pause can happen between any check and the write that follows it. No lock with a
-TTL, in Redis or anywhere else, can stop the old holder from acting on old beliefs. What
-can stop it is **the resource refusing the write**.
+Even if Buyer A checked `GET hold:gig-7:A3` right before calling `book()`, a pause can happen *between* that check and the write. No client-side check and no lock TTL—no matter how long—can stop a stalled holder from waking up and writing stale state. The only component that can guarantee mutual exclusion is **the storage layer itself refusing the stale write**.
 
 ### Fencing tokens
 
-Each time a hold is granted, the holder also gets a number that only grows: a **fencing
-token**. Here it comes from `INCR fence:<seat>` (1 for A, 2 for B). Every write to the
-booking store carries it, and the store remembers the highest token it has accepted. A
-write with a lower token comes from a holder that has since been replaced, and is refused:
+The fix is to attach a monotonically increasing **fencing token** to every lock grant. In `main.py`, `acquire()` already does this: right after `SET hold:<seat> ... NX PX 500`, it calls `INCR fence:<seat>`, giving Buyer A token `1` and Buyer B token `2`.
+
+Every write to the booking store (`seat:<seat>`) carries its holder's fencing token. The store records the highest `fence` it has accepted and atomically rejects any write with a strictly lower token:
 
 ```text
-A: book(A3, pending, fence=1)   accepted   (highest: 1)
-B: book(A3, pending, fence=2)   accepted   (highest: 2)
-B: book(A3, paid,    fence=2)   accepted
-A: book(A3, paid,    fence=1)   refused: 1 < 2
+A: book(A3, pending, fence=1) -> accepted (highest: 1)
+B: book(A3, pending, fence=2) -> accepted (highest: 2)
+B: book(A3, paid,    fence=2) -> accepted (2 >= 2)
+A: book(A3, paid,    fence=1) -> refused  (1 < 2)
 ```
 
-This works whatever the timing, and it works when the store is not Redis at all: a
-database can check `WHERE fence <= :fence` in its UPDATE. The lock is still useful (it keeps
-two buyers from paying for the same seat most of the time); the fence makes the rare
-overlap harmless.
+Notice that an *equal* token is allowed—the same holder writes `pending` before payment and `paid` after payment using the same fence. Only a *lower* token proves a newer holder has already taken over.
 
-### Redlock doesn't change this
+Because reading the stored `fence` and updating the hash must be indivisible, put both steps in a short Lua script:
 
-**Redlock** takes a lock on a majority of several independent Redis primaries, so the lock
-survives one of them failing. It protects against losing a Redis node, not against a slow
-holder: a holder paused past the TTL loses a Redlock exactly as it loses a single-node
-lock, and nothing tells it. This is the core of the long-running debate about Redlock: for
-correctness, you need fencing anyway, and then a single Redis is usually enough. redis-py's
-`Lock` is a single-instance lock; its `extend()` and `reacquire()` push the TTL out while
-you work, which helps only if the code gets to run them before the TTL ends.
+```lua
+local seen = tonumber(redis.call('HGET', KEYS[1], 'fence') or '0')
+if tonumber(ARGV[3]) < seen then
+  return 0
+end
+redis.call('HSET', KEYS[1], 'buyer', ARGV[1], 'status', ARGV[2], 'fence', ARGV[3])
+return 1
+```
 
-### The task
+In `redis-py`, register the script once and return `True` when it returns `1`, `False` when it refuses with `0`:
 
-`main.py` runs two buyers for each of five seats. A holds the seat (500 ms TTL), records a
-`pending` booking, then its payment stalls for 1.5 s. B arrives 0.8 s in, finds the seat
-free, holds it, and books and pays quickly. Then A finishes. Each successful `paid` booking
-adds an order to `orders`.
+```python
+book_script = r.register_script(LUA_BOOK)
+accepted = book_script(keys=[f"seat:{seat}"], args=[buyer, status, fence]) == 1
+```
 
-`acquire` and the 500 ms TTL stay as they are. Change `book` so that the store
-(`seat:<seat>`, a hash with `buyer`, `status`, `fence`) refuses a write with an older fence
-than the highest it has accepted, and returns False when it does. Then each seat is sold
-once, to B.
+This same design works when your booking store is Postgres or another database (`UPDATE seats SET ... WHERE id = :id AND fence <= :fence`). The Redis lock handles efficiency (preventing two buyers from racing to the payment gateway in the normal case), while the fencing token guarantees correctness when timing goes wrong.
+
+> [!NOTE]
+> **Why Redlock does not solve this.** Redlock acquires a lock across a majority of independent Redis primaries so the lock survives a node failure. It does *not* protect against a client pausing past the TTL: a paused holder loses a Redlock the same way it loses a single-node lock. If you need true correctness against double-writes, you need fencing tokens at the storage layer regardless of whether the lock lives on one Redis node or five. (`redis-py`'s `Lock.extend()` only helps if the paused process actually gets CPU time to call it before expiry.)
 
 ## Common traps
 
-- **A longer TTL.** It turns "A pauses 1.5 s" into "A pauses 15 s". Payments, GC and
-  networks have no upper bound.
-- **Checking the hold before writing.** A can pause between the check and the write. The
-  check has to be made by whatever applies the write, in the same step.
-- **Refusing equal tokens.** A holder writes more than once (pending, then paid) with the
-  same token; only lower tokens are stale.
+- **Raising `LOCK_TTL_MS` instead of fencing.** Turning a 500 ms TTL into 5,000 ms only delays the bug; payment gateways, GC pauses, and network stalls have no hard upper bound.
+- **Checking `hold:<seat>` in Python before calling `HSET`.** A pause can still land between the check and the write. The fence check must run atomically with the write on the store.
+- **Rejecting equal fencing tokens (`<=` instead of `<`).** Buyer B writes `pending` with `fence=2` and then `paid` with `fence=2`; rejecting equal tokens blocks the legitimate holder from completing checkout.
 
 ## Try it
 
-Run the starter: each seat gets two orders. Then add the fence check in `book`.
+In `main.py`, `acquire()` and `release()` already implement a 500 ms lock and return `(token, fence)`. For each of five seats (`gig-7:A1` through `gig-7:A5`), Buyer A acquires the seat at `t=0`, writes `pending`, and stalls at the payment provider for 1.5 s. Buyer B arrives at `t=0.8 s`, acquires the expired seat, and completes payment in 0.1 s. Right now, `book()` blindly runs `r.hset(...)` and returns `True`, so both buyers append an order to the `orders` stream and Buyer A's late write overwrites Buyer B's record.
+
+Run the starter first to see all five seats double-booked. Then update `book(seat, buyer, status, fence)` (leaving `acquire`, `LOCK_TTL_MS = 500`, and the traffic harness untouched) so that:
+
+1. `seat:<seat>` atomically compares the incoming `fence` against the stored `fence` field (defaulting to `0` if absent).
+2. Writes with `fence < seen` are rejected and `book()` returns `False`.
+3. Writes with `fence >= seen` update `buyer`, `status`, and `fence` on `seat:<seat>` and return `True`.
 
 ### What to look for
 
-In the Commands tab, each seat's `INCR fence:<seat>` returns 1 for A and 2 for B. With
-fencing, A's final write is refused (the script returns 0) and the Keys tab shows each
-`seat:*` record with `buyer-b`, `paid` and fence 2.
+In the Commands tab, `INCR fence:gig-7:A3` returns `1` for Buyer A and `2` for Buyer B. With fencing in place, Buyer A's delayed `paid` write returns `0` from your Lua script, `orders` contains exactly 5 entries (one per seat, all for `buyer-b`), `stale_refused` is `5`, and each `seat:*` hash in the Keys tab shows `buyer=buyer-b`, `status=paid`, and `fence=2`.

@@ -60,75 +60,103 @@ hints:
 - "2,000 sessions don't need 2,000 copies of the same five browser strings: keep them once (a small `ua` hash) and store a short id in the session."
 ---
 
-Ops asks a question that sounds easy: gigtix expects a million people logged in on the
-night a big tour goes on sale. How much memory do the sessions need?
+Ops asks a question that sounds simple: gigtix expects a million people logged in on the
+night a major tour goes on sale. How much RAM do the sessions need?
 
-The tempting answer is to add up the characters of a session's fields and values: about
-180 bytes. Plan a server from that and it is full at a third of the traffic. Redis stores
-far more than your bytes: the key itself, a dictionary entry pointing at the value, an
-object header, the hash's own structure, an entry in the expiry table for keys with a
-TTL, and allocator rounding on every piece.
+The tempting calculation is to add up the characters in one session's fields and values:
+roughly 180 bytes, so about 180 MB for a million users. Provision a 256 MB instance from
+that math and it hits the ceiling at a third of the traffic.
 
-### Ask Redis
+Redis stores far more than your raw payload. Every key carries a key string, a dictionary
+entry pointing to the value, a `redisObject` header, the data structure's own metadata, an
+entry in the separate expiry dictionary whenever you attach a TTL, and jemalloc allocator
+rounding on every single allocation.
+
+## How Redis measures a key
+
+You do not need to guess the overhead — ask Redis directly:
 
 ```python
-r.memory_usage("session:0")        # MEMORY USAGE: bytes for this key
-r.object("encoding", "session:0")  # OBJECT ENCODING: how it is stored
-r.info("memory")["used_memory"]    # the whole server, before and after
+r.memory_usage("session:0")        # bytes accounted for this key + value
+r.object("encoding", "session:0")  # internal encoding (listpack vs hashtable)
+r.info("memory")["used_memory"]    # total bytes allocated by the server
 ```
 
-`MEMORY USAGE` counts the key, its value and their overhead. On big collections it
-estimates from a sample of elements (`SAMPLES`, 5 by default); on a small hash it is
-exact. Measure a sample of keys rather than one: sessions differ in size. The difference
-in `used_memory` before and after writing N keys, divided by N, is the other honest
-method; it also counts the per-key entries in the keyspace and expiry tables.
+`MEMORY USAGE` returns the bytes Redis attributes to one key and its value. On large
+collections it estimates by sampling elements (`SAMPLES 5` by default); on a small hash it
+walks every field and gives an exact figure. Because sessions vary in length (user agents
+differ by browser), average across a sample of keys rather than measuring just `session:0`.
 
-### Why two hashes with the same fields differ by four times
+The other honest measurement is the delta in `INFO memory` (`used_memory`) before and
+after writing N keys, divided by N. That also captures shared keyspace and expiry-table
+overhead.
 
-Small hashes, lists, sets and sorted sets are stored as a **listpack**: one contiguous
-block of memory, fields and values back to back, no pointers. Past a threshold Redis
-converts the value to a real hash table, with a separate allocation for every field and
-every value. From the lab's `redis.conf`:
+## Listpack vs hashtable: why one long field quadruples memory
+
+To avoid drowning in pointer overhead on small collections, Redis stores small hashes,
+lists, sets, and sorted sets as a **listpack** — a single contiguous byte buffer with
+fields and values laid end to end. Once a hash crosses either threshold in `redis.conf`,
+Redis converts it to a full **hashtable**, allocating separate objects and pointers for
+every field and value:
+
+```text
+hashtable (one long value > 64 bytes):
+key -> dictEntry -> robj -> dict -> [entry -> field, value]
+                                    [entry -> field, value]
+                                    (many mallocs + pointers)
+
+listpack (<= 512 fields, every value <= 64 bytes):
+key -> dictEntry -> robj -> [f1|v1|f2|v2|f3|v3|...]
+                            (one contiguous byte buffer)
+```
+
+The default thresholds in `redis.conf` are:
 
 ```text
 hash-max-listpack-entries 512
 hash-max-listpack-value 64
 ```
 
-A hash stays a listpack while it has at most 512 fields **and every value is at most 64
-bytes**. One long value is enough to convert it, and the conversion does not go back
-when the value shrinks. Measured on this lab: a hash of 512 small fields is 5,152 bytes;
-add a 513th and it is 28,800.
+A hash stays a `listpack` only while it has at most 512 fields **and** every single value
+is at most 64 bytes. One 110-byte user-agent string is enough to force the entire hash into
+a `hashtable`, and Redis never converts a `hashtable` back to a `listpack` even if you
+later shorten that field. Crossing that line is dramatic: a 512-field hash of small values
+takes ~5 KB as a listpack, while adding a 513th field jumps it to ~28 KB.
 
-Listpacks are cheap in memory and linear to search, which is why the thresholds are
-small. Raising `hash-max-listpack-value` is an option; changing what you store is usually
-the better one.
-
-### The task
-
-`main.py` writes 2,000 sessions the way gigtix does today: a hash per session with the
-browser's full user-agent string, and a 30-minute TTL. Then it reports. Make it:
-
-1. report `bytes_per_session` as Redis measures it, and `mb_per_million`: what a million
-   sessions would take;
-2. write the same 2,000 sessions as `v2:session:<i>` in a layout that costs less, keep
-   their 30-minute TTL, and report `new_bytes_per_session`, measured the same way.
-
-Print the report as one JSON line, as the starter does.
+> [!TIP]
+> You can raise `hash-max-listpack-value`, but listpack lookups are linear scans, so
+> keeping values small — or normalizing repeated long strings into a lookup hash — saves
+> memory without slowing down field reads.
 
 ## Common traps
 
-- **Counting your own bytes.** The fields and values are a third of what Redis stores.
-- **Forgetting the TTL in the new layout.** `HSET` creates the hash without one; a
-  session that never expires is a memory leak with a login attached.
+- **Summing string lengths in Python.** Your payload bytes are often only a third of what
+  Redis allocates. Always measure with `MEMORY USAGE` or a `used_memory` delta.
+- **Measuring only one key.** Different browsers have different user-agent lengths; sample
+  across the keyspace (for example, every 40th session) and average.
+- **Dropping the TTL in the new layout.** `HSET` does not preserve or set an expiry. A
+  session without `EXPIRE` stays in memory forever — a slow memory leak tied to every login.
 
 ## Try it
 
-Run the starter first and compare its `bytes_per_session` with the `bytes` column in the
-Keys tab. Then fix the measurement, and only then change the layout.
+`main.py` writes 2,000 sessions (`session:0` through `session:1999`) with a 30-minute TTL
+(`TTL = 1800`), storing each visitor's full user-agent string inside the hash. Right now
+it estimates `per_session` by summing Python string lengths and copies the same layout for
+`v2:session:<i>`.
+
+1. Run the starter first and compare its `bytes_per_session` with the `bytes` column in
+   the Keys tab.
+2. Replace the naive measurement with `MEMORY USAGE` across a sample of `session:*` keys,
+   and project `mb_per_million` from that real per-session cost.
+3. Rewrite the `v2:session:<i>` loop so every `v2:session:*` hash stays in `listpack`
+   encoding while preserving `user_id`, `csrf`, and the 30-minute TTL (for example, store
+   the five shared user-agent strings once in a `ua` hash and keep a short index in each
+   session). Measure `new_bytes_per_session` the same way and print the JSON report line.
 
 ### What to look for
 
-Today's sessions should come out several hundred bytes each, encoded as `hashtable`, and
-a million of them in the hundreds of megabytes. The new layout should be `listpack` and a
-fraction of the size, with the same user, token and expiry in every session.
+Today's `session:*` hashes should report as `hashtable` at several hundred bytes each
+(hundreds of MB for a million sessions). Your `v2:session:*` hashes should report as
+`listpack` at well under 330 bytes each, with identical `user_id` and `csrf` fields and a
+remaining TTL near 1,800 seconds.
+

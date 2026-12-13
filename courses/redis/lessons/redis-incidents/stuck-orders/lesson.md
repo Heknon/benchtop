@@ -24,9 +24,9 @@ incident:
     set:
       mailer: {crash: true}
 hints:
-- Compare how many orders are booked with how many confirmations are sent, over the same window.
-- An entry a consumer has read but not acknowledged stays in the group's pending list. Who owns the pending entries, and are those consumers still alive?
-- A consumer that reads with `>` only gets entries nobody has been given yet. What happens to an entry whose consumer went away?
+- Compare the rate of `gigtix_bookings_total` with `gigtix_mailer_sent_total` over the same window to see when confirmations began falling short.
+- In the console, run `XINFO GROUPS orders` and `XINFO CONSUMERS orders mailer`. Compare group `lag` with `pending`—who owns the pending entries, and how long have those consumers been idle?
+- A consumer reading with `XREADGROUP ... >` only receives entries never delivered to the group before. What happens to an entry whose consumer disappears before acknowledging it?
 quiz:
   questions:
   - id: start
@@ -43,11 +43,16 @@ quiz:
     - {id: lag, label: "mailer reads slower than orders arrive, so the newest orders wait at the end of the stream"}
     answer: pending
     explanation: >-
-      One of the two mailer workers crashes after each read. The supervisor restarts it
-      under a new name (as a pod gets a new name), so each crash leaves a consumer behind
-      with the entries it was given, read but never acknowledged. The surviving worker
-      reads only new entries, and nothing claims old ones. The group's lag stays at 0:
-      every entry was delivered; some were never finished.
+      One of the two mailer workers crashes after reading entries and before calling
+      `XACK`. Each time the supervisor restarts it, the replacement joins under a
+      new consumer name (just as a restarted pod gets a new hostname), leaving the
+      crashed consumer behind in the group with its unacknowledged entries stuck in
+      the pending entries list (PEL). In production you confirm this with `XINFO
+      GROUPS orders` (`lag: 0` while `pending` and `consumers` climb steadily) and
+      `XINFO CONSUMERS orders mailer` (many idle consumers each holding unacked
+      entries). The permanent fix is to add an `XAUTOCLAIM` recovery loop for idle
+      pending entries, fix the crash, and prune dead consumers with `XGROUP
+      DELCONSUMER`.
   - id: mechanism
     prompt: Why are those entries never sent, even though another worker is healthy?
     options:
@@ -57,13 +62,17 @@ quiz:
     - {id: deleted, label: "XREADGROUP deletes entries from the stream once delivered, so only the crashed worker had them"}
     answer: gt
     explanation: >-
-      A consumer group tracks two things: the last delivered id, and each consumer's
-      pending entries list (PEL). `XREADGROUP ... >` moves the delivered id forward and
-      never looks back. A pending entry stays with its consumer forever, however idle,
-      until someone runs `XCLAIM` or `XAUTOCLAIM` (a recovery loop in each worker that
-      claims entries idle for longer than a send can take) or the owner reads its own
-      history with id `0`. On call: claim the idle entries to a live worker, send them,
-      and delete the dead consumers.
+      A Redis consumer group tracks two separate states: the group's
+      `last-delivered-id` and each consumer's Pending Entries List (PEL). Calling
+      `XREADGROUP ... >` only advances `last-delivered-id` and never looks back at
+      the PEL; Redis never automatically expires or reassigns pending entries, no
+      matter how long a consumer has been idle. You confirm this with `XPENDING
+      orders mailer`, which shows idle times growing without bound while the healthy
+      worker keeps processing new orders. Permanent fix: run a periodic `XAUTOCLAIM`
+      loop in every worker to reclaim entries idle longer than a send timeout (and
+      keep email sends idempotent in case a slow worker finishes late). On call,
+      claim the stranded entries to a live worker, verify delivery, and delete the
+      dead consumers.
   - id: evidence
     kind: query
     backend: victoriametrics
@@ -76,7 +85,11 @@ quiz:
       value: {gt: 0.3, lt: 0.96}
     hint: "Divide the rate of confirmations sent by the rate of bookings, both over 5 minutes."
     placeholder: sum(rate(gigtix_mailer_sent_total[5m])) / sum(rate(...))
-    explanation: Since the fault, a steady share of orders, roughly one in ten, is booked but never confirmed; their entries sit in the `mailer` group's pending list.
+    explanation: >-
+      Since the fault started, roughly one in ten booked orders never gets a
+      confirmation—those entries stay stranded in the `mailer` group's pending
+      entries list. Dividing `rate()` or `increase()` over a 5-minute window
+      isolates the live drop instead of letting pre-incident totals hide it.
 sources:
 - "target/redis/src/t_stream.c#xpendingCommand"
 - "scenarios/gigtix/app.py#mailer_worker"
@@ -90,26 +103,32 @@ email. Their orders show as paid and their seats are booked. The mail provider
 says they never received those requests. Did the provider start dropping mail?
 Also, the mailer was moved to a new cluster last week."*
 
-Every paid order is appended to the `orders` stream. The `mailer` service reads
-it through a consumer group, `mailer`, with two workers. Each worker sends an
-order's confirmation, then acknowledges the entry.
+In normal operation, every paid order is appended to the `orders` Redis stream.
+The `mailer` service reads `orders` through a consumer group named `mailer`
+with two workers: each worker pulls new entries with `XREADGROUP ... >`, sends
+the confirmation email through the mail provider, and then calls `XACK` to mark
+the entry finished.
 
 ## How to investigate
 
-- **Are confirmations keeping up with orders?** The *gigtix* dashboard in
-  **Grafana** has bookings, mailer's sends and the group's pending entries.
-  `gigtix_bookings_total` and `gigtix_mailer_sent_total` are counters you can
-  query in **Explore**; `redis_stream_pending` and
-  `redis_stream_group_consumers` describe the group.
-- **What does the group look like?** In the console, `XINFO GROUPS orders`
-  shows the group, `XPENDING orders mailer` its pending entries per consumer, and
-  `XINFO CONSUMERS orders mailer` each consumer's pending count and how long it
-  has been idle.
+- **Measure the gap between bookings and emails**: Open the *gigtix* dashboard
+  in **Grafana** to compare bookings (`gigtix_bookings_total`), confirmations
+  sent (`gigtix_mailer_sent_total`), and pending entries. In **Explore**, pair
+  those rates with `redis_stream_pending` and `redis_stream_group_consumers` to
+  see whether work is accumulating inside Redis or disappearing downstream.
+- **Check consumer group lag vs. pending**: In the console, `XINFO GROUPS
+  orders` reports both `lag` (undelivered entries waiting at the tail) and
+  `pending` (entries delivered to a consumer but not yet acknowledged), along
+  with the consumer count.
+- **Find who holds unfinished work**: `XPENDING orders mailer` and `XINFO
+  CONSUMERS orders mailer` show each consumer's pending count and how long it
+  has been idle. `XLEN orders` and `XREVRANGE orders + - COUNT 5` verify
+  whether entries are still present in the stream rather than trimmed away.
 
 ## Your job
 
-1. Press **Start incident**. gigtix runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** confirmations started going missing, **why** and **why** the
-   healthy worker doesn't pick them up.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. gigtix runs normally for a few minutes before
+   something changes; the incident runs for 15 minutes.
+2. Determine **when** confirmations started going missing, **why** they are not
+   sent, and **why** the healthy worker never picks them up.
+3. Prove your finding with a MetricsQL query in **Explore**.

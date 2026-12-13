@@ -70,75 +70,101 @@ hints:
 - "Catch it around the write only, count the login as refused and return 503; reads don't need a handler."
 ---
 
-At 21:02 on a busy evening the login page starts failing and, a minute later, the whole
-gigtix web process is down. Redis is up. Its log is quiet. The application log ends with:
+At 21:02 on a busy evening, gigtix's login endpoint starts throwing exceptions and a
+minute later the entire web process crashes. Redis is still up and its log is quiet. The
+application traceback ends with:
 
 ```text
 redis.exceptions.OutOfMemoryError: command not allowed when used memory > 'maxmemory'.
 ```
 
-This is the other side of the eviction lesson. With `volatile-lru`, only keys with a TTL
-can be evicted, and sessions have none: they last until the user logs out. When memory
-is full of them, Redis has nothing it is allowed to evict, so it refuses every command
-that may need more memory.
+This is the flip side of protecting sessions with `volatile-lru`. Because sessions have no
+TTL, Redis refuses to evict them. When non-expiring keys eventually fill `maxmemory`, Redis
+has no eligible keys left to drop, so it rejects every command that could allocate more
+memory.
 
-### What Redis does at `maxmemory`
+## What Redis does at `maxmemory`
 
-Before running a command, Redis checks memory (`processCommand` in `server.c`). If
-`used_memory` is over `maxmemory`, it first tries to evict according to the policy. If
-that frees nothing and the command is flagged as one that can grow memory (SET, HSET,
-LPUSH, XADD, ...), the client gets an error instead and the command does not run:
+Before executing any command, Redis checks `used_memory` against `maxmemory` inside
+`processCommand`:
+
+```text
+client command
+   │
+   ▼
+used_memory > maxmemory?
+   ├─ no  ──► run command normally
+   └─ yes ──► try eviction per policy
+                 │
+                 ├─ freed enough ──► run command
+                 └─ still full:
+                      ├─ read / DEL ──► runs normally
+                      └─ write (SET) ─► -OOM (never applied)
+```
+
+Commands flagged as memory-growing (`SET`, `HSET`, `LPUSH`, `SADD`, `XADD`) are rejected
+before they touch the dataset:
 
 ```text
 SET session:new:181 "{...}"
 -OOM command not allowed when used memory > 'maxmemory'.
 GET session:42        ->  "user-42"     (reads still work)
-DEL session:new:7     ->  (integer) 1   (and so do deletes)
+DEL session:new:7     ->  (integer) 1   (deletes still work)
 ```
 
-redis-py turns the `-OOM` reply into `redis.exceptions.OutOfMemoryError`, a subclass of
-`ResponseError`. Unlike a timeout, there is no doubt about the outcome: the write was not
-applied. A process that doesn't expect it dies on the first one, and takes every reader
-down with it, although reads would have kept working.
+In `redis-py`, that `-OOM` reply becomes `redis.exceptions.OutOfMemoryError`, a subclass of
+`ResponseError` — **not** `ConnectionError` or `TimeoutError`. Redis answered cleanly and
+the TCP connection is healthy. Better yet, unlike a network timeout, there is zero
+ambiguity: the write was **not** applied, so there is nothing to roll back.
 
-`noeviction` (Redis's default) behaves the same way for every key. Under `allkeys-*`
-policies a write can only fail if a single value is larger than everything Redis could
-evict.
+If the web process lets `OutOfMemoryError` go uncaught, one refused login crashes the
+worker and takes down every read request with it — even though `GET` and `DEL` keep
+working normally.
 
-### The task
+```python
+try:
+    r.set(key, payload)
+except redis.exceptions.OutOfMemoryError:
+    # Write was refused; surface 503 and keep serving reads
+    ...
+```
 
-This run's Redis has `maxmemory 2mb`, `volatile-lru`, and 1,000 sessions already stored.
-`main.py` handles 600 requests in turn: page views that check a visitor's session (a GET)
-and logins that store a new 6 KB session (a SET without TTL). Memory fills up a little
-past halfway (on this lab, after about 180 logins).
-
-Change it so that:
-
-- every request gets an answer (`served` reaches 600): a refused login answers 503,
-  "try again in a moment";
-- page views keep reading sessions while writes are refused;
-- the report counts `logins_ok` and `logins_refused` truthfully;
-- nothing else changes: not the server's configuration, not the existing sessions.
+> [!NOTE]
+> `noeviction` (Redis's default) hits this exact path as soon as memory is full. Under
+> `allkeys-*`, `-OOM` is rare and only happens if a single write is larger than everything
+> Redis can evict.
 
 ## Common traps
 
-- **Catching the wrong exception.** `OutOfMemoryError` is not a connection problem; a
-  handler for `ConnectionError` or `TimeoutError` lets it through.
-- **Retrying at once.** Memory doesn't free itself in a millisecond; a loop that resends
-  the write turns one refusal into hundreds of commands against a server that is already
-  in trouble.
-- **Reporting the refused login as a success.** The visitor is not logged in; a 200 sends
-  them into a page that will ask them to log in again.
+- **Catching `ConnectionError` or `TimeoutError`.** `OutOfMemoryError` inherits from
+  `ResponseError`, because the server explicitly replied. A network-error handler misses
+  it completely.
+- **Retrying immediately in a tight loop.** Memory does not free itself in a millisecond.
+  Hammering a full Redis with retries turns one refusal into hundreds of wasted commands.
+- **Returning 200 or counting a refused login as `logins_ok`.** The session was never
+  stored; telling the user they are logged in sends them straight into a broken 401 loop.
+- **Changing `maxmemory-policy` or deleting existing sessions from app code.** Eviction
+  policy is an operational boundary that protects logged-in users; the app's job is to
+  degrade gracefully on writes while keeping reads alive.
 
 ## Try it
 
-Run the starter, read the traceback and the Commands tab (look for the first SET with an
-error). Then handle the refusal in the login path only.
+This lab's Redis runs with `maxmemory 2mb`, `volatile-lru`, and 1,000 existing `session:*`
+keys. `main.py` handles 600 alternating requests: page views (`check_session`, which calls
+`GET`) and logins (`login`, which calls `SET` with a 6 KB payload and no TTL). Memory
+fills up partway through the run.
+
+1. Run the starter and inspect the traceback and the Commands tab to see the first `SET`
+   that returns `OOM`.
+2. Handle `OutOfMemoryError` inside `login()` only: increment `stats["logins_refused"]`
+   and return `503` without retrying or modifying existing sessions or server config.
+3. Let `check_session()` keep serving reads so all 600 requests complete and the final
+   JSON summary reports truthful `served`, `logins_ok`, and `logins_refused` counts.
 
 ### What to look for
 
-A run where memory fills partway through: the first logins succeed, the later ones are
-refused with `OOM`, and the page views around them keep returning sessions. The two
-counts in your report add up to 300 logins and match what the Commands and Keys tabs
-show. In production, alert on `errorstat_OOM` in `INFO errorstats` long
-before users notice.
+The run finishes cleanly with `served: 600`. Early logins succeed (`logins_ok`), later
+logins fail with `OOM` (`logins_refused`), the two counts sum to 300 and match the Keys
+and Commands tabs, and all 1,000 original `session:*` keys stay intact. In production,
+alert on `errorstat_OOM` in `INFO errorstats` before users hit this wall.
+

@@ -55,80 +55,63 @@ hints:
 - "Keep the list of keys site A acknowledged; after the promotion, `MGET` them from site B in batches and count the ones that are not `None`."
 ---
 
-Site A holds the primary and takes every payment. Site B has a replica 300 ms away. Then
-site A's region drops off the network: its servers may be running, but nothing outside it
-can reach them. The service has to carry on from site B.
+A cross-region replica buys you fast local reads, but the real test comes when the primary's region disappears. Site A is capturing a payment every 10 ms while site B trails it over a 300 ms WAN link. Suddenly, site A drops off the network — its machines may still be running, or the power may be out, but nothing outside region A can reach it.
 
-Two things are true at that moment, and neither is visible without looking:
+To keep taking payments, you have to fail over to site B. At the moment the outage hits, two realities govern what happens next:
 
-- **Site B is still a replica.** A replica whose primary has gone keeps serving the data it
-  has and refuses writes. Open-source Redis promotes nothing by itself across sites (Sentinel
-  can, if it runs in a third place; see **Choosing a topology**). The manual step is
-  `REPLICAOF NO ONE`: stop following, become a primary.
-- **Site B does not have everything site A acknowledged.** Site A answered `OK` to each
-  payment as soon as it applied it, then put it on the replication stream. Whatever was still
-  crossing the WAN when the region went is gone.
+1. **Site B does not promote itself.** A replica whose primary vanishes keeps serving stale reads and refuses every write with `READONLY`. Open-source Redis performs no automatic cross-region promotion on its own (Sentinel can automate failover only if a quorum runs in a third region; **Choosing a topology** covers that trade-off). Promoting site B requires an explicit `REPLICAOF NO ONE`, which disconnects it from the dead primary and turns it into a writable primary.
+2. **Replication lag is your RPO window.** Because site A replied `OK` to each payment before streaming it across the 300 ms WAN, every payment still in flight when the link went dark never reaches site B. Promoting faster cannot recover bytes that never crossed the wire.
 
 ```text
-t=3.10 s  site A: SET payment:271 -> OK
-          (acknowledged to the customer)
-t=3.11 s  site A: SET payment:272 -> OK
-t=3.12 s  site A unreachable; the stream carrying
-          payment:240..272 never reaches site B
-t=3.40 s  site B: REPLICAOF NO ONE
-          (site B is the primary now)
+t=3.10 s  site A: SET payment:271 -> OK (acked to caller)
+t=3.11 s  site A: SET payment:272 -> OK (acked to caller)
+t=3.12 s  site A unreachable; replication stream carrying
+          payment:240..272 is lost in flight over the WAN
+t=3.40 s  site B: REPLICAOF NO ONE -> becomes primary
+          (payments 240..272 are permanently missing)
 ```
 
-How much is lost depends on the write rate and the WAN delay, not on how quickly someone
-promotes site B: a promotion cannot bring back bytes that never arrived. The only number
-that tells you is the difference between what you acknowledged and what the new primary
-holds, so your system needs a record of acknowledged writes that does not live in the
-Redis you just lost (here, the payment provider's own list).
+Notice how much data you lose: roughly `write_rate × replication_lag`. Neither site A (unreachable) nor site B (which never saw the missing writes) can tell you how many acknowledged payments vanished. Measuring the loss requires comparing the new primary against an external record of what you confirmed to callers — here, the `acked` list standing in for a payment gateway's ledger.
 
 | Environment variable | What it is |
 |---|---|
-| `SITE_A_URL` | site A, the primary at the start of the run |
-| `SITE_B_URL` | site B, a replica of site A over a 300 ms WAN |
+| `SITE_A_URL` | Site A, the primary at the start of the run |
+| `SITE_B_URL` | Site B, a replica of site A over a 300 ms WAN |
 
-### The task
+## Checking the link and promoting
 
-`main.py` captures a payment every 10 ms on site A and keeps the list of payments site A
-acknowledged. Two to four seconds in, the lab cuts site A off. After the write loop ends:
+Before promoting a replica in an outage runbook, verify that the replica itself agrees the primary is unreachable (`master_link_status` is `"down"`), then issue `REPLICAOF NO ONE`:
 
-1. confirm from site B that its link to site A is down;
-2. promote site B;
-3. count how many acknowledged payments site B has (`kept`) and how many it does not
-   (`lost`).
+```python
+link = site_b.info("replication")["master_link_status"]
+site_b.replicaof("NO", "ONE")
+```
 
-Leave the write loop as it is. Print one JSON line with `acked`, `kept` and `lost`.
-
-## Common traps
-
-- **Assuming the replica has what the primary acknowledged.** It has what had *arrived*.
-  On a WAN that is hundreds of milliseconds behind.
-- **Counting only the failed writes as lost.** The write that raised `ConnectionError` was
-  never acknowledged; the loss is in the writes that succeeded.
-- **Promoting without fencing the old primary.** Here site A is unreachable from everyone.
-  If it is reachable from some clients, they keep writing to it, and those writes are lost
-  when site A comes back as a replica (the incident **Bookings gone after the failover**).
-  Runbooks cut site A off from clients before promoting site B.
+Once promoted, site B's `INFO replication` role switches from `slave` to `master`, and you can query it with batched `MGET` calls to see which keys from `acked` actually survived.
 
 ## Try it
 
-Add the promotion and the count, and run it a few times.
+`main.py` captures a payment (`SET payment:N captured`) every 10 ms on `site_a` and appends each acknowledged key to `acked`. Two to four seconds in, site A is cut off from the network and the write loop breaks on `ConnectionError` / `TimeoutError`.
+
+Leave the write loop unchanged. After it exits:
+
+1. Check `site_b.info("replication")["master_link_status"]` to confirm site B lost contact with site A.
+2. Promote `site_b` with `site_b.replicaof("NO", "ONE")`.
+3. Count how many keys in `acked` exist on `site_b` (`kept`) and how many are missing (`lost = len(acked) - kept`).
+4. Print the final JSON line with `acked`, `kept`, and `lost`.
 
 ### What to look for
 
-`lost` changes from run to run but stays in the same range: on this lab, between about 10
-and 50 payments, roughly what site A acknowledges in the few hundred milliseconds the WAN
-delays the stream.
+Run your solution a few times. `lost` varies slightly from run to run but consistently lands in the tens (typically 10 to 50 payments): at 100 writes/second across a 300 ms replication delay, that is the exact slice of acknowledged payments still crossing the WAN when site A went dark.
 
-Once the checks pass, two variations show what governs that number (the checks grade the
-loop as given, so expect `lost` to fail with them):
+Once all checks pass, two quick experiments make the RPO trade-off concrete (the grader checks the starter loop as given, so expect `lost` to fail while testing these):
 
-- Change `time.sleep(0.01)` to `0.05`. `lost` drops to a handful: fewer writes were in
-  flight, not a better failover.
-- Add `site_a.wait(1, 1000)` after each `SET`. `WAIT` returns once the replica has
-  confirmed the write, so `lost` is 0, but each payment now takes most of a second on this
-  lab: a WAN round trip for the data and the replica's acknowledgement. **Choosing a
-  topology** weighs that cost.
+- **Lower the write rate:** change `time.sleep(0.01)` to `0.05`. `lost` shrinks to a handful — not because failover improved, but because fewer writes were in flight during the 300 ms window.
+- **Pay for synchronous confirmation:** add `site_a.wait(1, 1000)` after each `SET`. `WAIT` blocks until at least one replica acknowledges the write, dropping `lost` to `0` — at the cost of adding a full WAN round trip to every single payment. **Choosing a topology** weighs when that latency cost is worth paying.
+
+## Common traps
+
+- **Assuming acknowledged means replicated.** On an asynchronous link, `SET` returning `OK` only means the primary applied the command in memory. Site B only holds what had already crossed the WAN.
+- **Counting the failed `SET` as lost data.** The payment that raised `ConnectionError` or `TimeoutError` was never appended to `acked` and never confirmed to the customer. The real data loss hides in the writes that *succeeded* just before the cut.
+- **Promoting without fencing the old primary.** Here site A is isolated from everything. In a partial network partition where some clients can still reach site A, those clients keep writing to the old primary while others write to the promoted site B. When site A later reconnects as a replica of site B, it wipes its divergent writes (covered in **Bookings gone after the failover**). Production runbooks fence or drain traffic from site A before running `REPLICAOF NO ONE` on site B.
+

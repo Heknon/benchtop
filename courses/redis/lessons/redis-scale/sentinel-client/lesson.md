@@ -51,60 +51,103 @@ hints:
 - "Print one JSON line, for example `{\"primary\": \"10.0.0.5:21002\", \"replicas\": 2}`."
 ---
 
-Your service's configuration says `REDIS_URL=redis://10.0.0.5:6379`. At 3 a.m. that
-machine dies, a replica is promoted, and every instance of the service keeps connecting to
-an address that no longer answers, or, once the old machine is back as a replica, answers
-`READONLY You can't write against a read only replica`. Someone edits the configuration
-and restarts everything.
+Your service's config says `REDIS_URL=redis://10.0.0.5:6379`. At 3 a.m. that host dies, a
+replica is promoted, and every app instance keeps dialing a dead IP—or, once the old host
+reboots as a replica, slams into `READONLY You can't write against a read only replica`.
+Someone wakes up, edits config, and restarts the fleet.
 
-**Sentinel** removes the fixed address. A few Sentinel processes (three here) watch the
-primary and its replicas, agree when the primary is down, and promote a replica. They also
-answer the question "who is the primary of `lab` right now?":
+## How Sentinel discovery works
+
+**Redis Sentinel** removes the hardcoded Redis address. An odd number of Sentinel processes
+(three in this lab) continuously monitor a primary and its replicas under a logical
+**service name** (configured with `sentinel monitor lab ...`). When the primary fails, the
+Sentinels reach quorum, elect a leader, promote a replica, and reconfigure the remaining
+replicas.
+
+Just as importantly, Sentinels act as the live address book for your clients:
 
 ```text
-SENTINEL get-master-addr-by-name lab   -> 10.0.0.5 21002
-SENTINEL replicas lab                  -> 10.0.0.5:21003, 10.0.0.5:21004 (and their state)
+  client
+    |  1. SENTINEL get-master-addr-by-name lab
+    |     SENTINEL replicas lab
+    v
++------------------------+
+| sentinel-1..3 (quorum) |   watch health & run failover
++------------------------+
+    |
+    +---> primary   (writes)
+    +---> replica-1 (reads)
+    +---> replica-2 (reads)
 ```
 
-A client configured with the Sentinels' addresses asks them, connects to the answer, and
-asks again whenever a connection fails. In redis-py:
+Instead of pointing your application at one Redis host, you give it the list of Sentinel
+addresses and the service name (`lab`). Whenever a connection pool needs a fresh socket—at
+startup or after a broken connection—it asks a Sentinel who the current primary or replicas
+are, connects to that address, and verifies the node's role.
+
+## Connecting with redis-py
+
+In `redis-py`, `Sentinel` wraps that discovery inside a `SentinelConnectionPool`:
 
 ```python
 from redis.sentinel import Sentinel
 
-sentinel = Sentinel([("10.0.0.5", 26379), ("10.0.0.6", 26379), ("10.0.0.7", 26379)],
-                    sentinel_kwargs={"password": pw}, socket_timeout=0.5)
-primary = sentinel.master_for("lab", password=pw, socket_timeout=0.5)
-replica = sentinel.slave_for("lab", password=pw, socket_timeout=0.5)
+sentinel = Sentinel(
+    [("10.0.0.5", 26379), ("10.0.0.6", 26379), ("10.0.0.7", 26379)],
+    sentinel_kwargs={"password": pw},  # auth for the Sentinels
+    socket_timeout=0.5,
+)
+
+primary = sentinel.master_for("lab", password=pw, socket_timeout=0.5, decode_responses=True)
+replica = sentinel.slave_for("lab", password=pw, socket_timeout=0.5, decode_responses=True)
 ```
 
-`master_for` and `slave_for` return ordinary `Redis` clients whose connection pool asks the
-Sentinels for an address each time it opens a connection. `slave_for` picks a replica (and
-rotates between them); it falls back to the primary only when no replica is available.
-`"lab"` is the **service name** the Sentinels were configured to monitor (`sentinel monitor
-lab ...`), so one set of Sentinels can watch several primaries.
+`master_for` and `slave_for` return ordinary `Redis` clients whose pool queries Sentinel
+automatically when opening connections. `slave_for` rotates across healthy replicas and
+falls back to the primary only if no replica is available. You can also inspect the current
+topology directly with `sentinel.discover_master(name)` (returns `(host, port)`) and
+`sentinel.discover_slaves(name)` (returns a list of `(host, port)` tuples).
+
+> [!IMPORTANT]
+> Pass the password in **both** places: `sentinel_kwargs={"password": pw}` authenticates
+> to the Sentinel processes, while `password=pw` on `master_for`/`slave_for` authenticates
+> to the Redis primary and replicas.
 
 | Environment variable | What it is |
 |---|---|
-| `SENTINELS` | the three Sentinels, `host:port,...` |
-| `SENTINEL_MASTER` | the service name they monitor (`lab`) |
-| `REDIS_PASSWORD` | the password for the servers and the Sentinels |
-| `REDIS_URL` | the primary at the start of the run (for comparison only) |
+| `SENTINELS` | comma-separated Sentinel addresses (`host:port,host:port,...`) |
+| `SENTINEL_MASTER` | the service name the Sentinels monitor (`lab`) |
+| `REDIS_PASSWORD` | password for both the Sentinels and the Redis servers |
+| `REDIS_URL` | the starting primary address (used by the starter only) |
 
-### The task
+## Common traps
 
-`main.py` writes 300 events and reads 300 of them back, all through one fixed address.
-Make it discover the primary and the replicas through Sentinel, send the writes to the
-primary and the reads to a replica, and print one JSON line with the primary's address and
-the number of replicas (`replicas`).
+- **Passing the password only once.** Omitting `sentinel_kwargs={"password": pw}` fails
+  during discovery; omitting `password=pw` on `master_for`/`slave_for` fails when sending
+  `SET` or `GET`.
+- **Discovering once and building a plain `redis.Redis` client.** Calling
+  `discover_master` at startup and hardcoding that host into `redis.Redis` breaks again on
+  the very next failover, because nothing re-queries Sentinel when the socket drops.
+- **Passing `"host:port"` strings instead of `(host, port)` tuples.** `Sentinel(...)`
+  expects a list of `(str, int)` pairs.
 
 ## Try it
 
-Replace the two clients with `master_for` and `slave_for`, and run it.
+`main.py` currently writes 300 `event:*` keys and reads 300 of them back through a single
+hardcoded `REDIS_URL` connection.
+
+1. Parse `SENTINELS` into `(host, int(port))` tuples and create a `Sentinel` instance using
+   `REDIS_PASSWORD`.
+2. Replace `primary` and `replica` with `sentinel.master_for(...)` and
+   `sentinel.slave_for(...)` for `SENTINEL_MASTER`.
+3. Update the final JSON line so `"primary"` is `"<host>:<port>"` from
+   `sentinel.discover_master(...)` and `"replicas"` is the number of replicas from
+   `sentinel.discover_slaves(...)`.
 
 ### What to look for
 
-In **Commands**, the first records are on `sentinel-*` nodes: the discovery. Then the
-`SET`s on `primary` and the `GET`s on one of the replicas. The **Topology** tab shows the
-three Sentinels next to the primary and its two replicas. **Surviving a failover** kills the
-primary under this client.
+In the **Commands** tab, the first entries hit `sentinel-*` nodes (`SENTINEL
+get-master-addr-by-name`, `SENTINEL replicas`). After discovery, all 300 `SET` commands go
+to `primary` and all 300 `GET` commands go to `replica-*`. Open the **Topology** tab to see
+the three Sentinels alongside the primary and its two replicas. In **Surviving a failover**,
+you will kill the primary underneath this client.

@@ -72,10 +72,15 @@ quiz:
     - {id: error, label: "An error: the group's last delivered id was trimmed out of the stream"}
     - {id: none, label: "Nothing: the group restarts at `$` and waits for the next new order"}
     answer: last
-    explanation: "By default trimming removes entries whether or not any group has read them (the KEEPREF strategy), so a group that falls further behind than the cap loses the difference, silently: `>` resumes after its last delivered id with whatever is still there. Size the cap for the longest outage you must survive, trim by time with MINID, or, in Redis 8.2, add `ACKED` to XADD/XTRIM so entries are trimmed only once every group has acknowledged them (on this lab, 30 XADDs with `MAXLEN 10 ACKED` and an idle group kept all 30)."
+    explanation: "By default, `XADD ... MAXLEN ~ 1000` removes old entries regardless of whether any consumer group has read them (the `KEEPREF` strategy), so a group that falls further behind than the cap silently loses the trimmed entries: `>` resumes after its last delivered ID with whatever remains in the stream. It does not skip unread entries, does not raise an error, and does not reset to `$`. Size your cap for the longest outage you must survive, trim by age with `MINID`, or in Redis 8.2+ pass `ACKED` to `XADD`/`XTRIM` so entries are only trimmed once every group has acknowledged them."
 ---
 
-Five designs, each with several structures that would work in a demo. The questions are
-about what happens on a bad day: a consumer that is down, a reader that falls behind, an
-update that races. For each one, ask what the structure keeps when nobody is reading,
-who receives each entry, and what has to be rewritten when one value changes.
+Every scenario below has three or four structures that would look fine in a happy-path demo. The difference shows up on a bad day: a consumer restarts during a traffic spike, a worker falls behind a trim cap, two requests update the same record at once, or scheduled events arrive out of order.
+
+Before picking an answer, run each option through four questions:
+
+1. **Durability while offline:** what happens to an event emitted while no consumer is connected?
+2. **Delivery fan-out:** does every consumer need its own copy, or should replicas split the work?
+3. **Update and query shape:** can you mutate one nested field atomically and filter by attributes without hand-maintaining side indexes?
+4. **Ordering and retention:** does the structure support out-of-order inserts, and what happens when retention limits kick in?
+

@@ -56,10 +56,7 @@ hints:
 - "Pass the two keys as KEYS (`keys=['seats:gig-7', 'buyers:gig-7']`) and use `KEYS[1]` and `KEYS[2]` in the script."
 ---
 
-Taking seats is a read and two writes that must happen together: check that enough are
-left, record the buyer, decrement. A **Lua script** does it on the server, and Redis runs a
-script from start to end without running any other client's command in between. Unlike
-`WATCH`, nothing is retried; unlike `MULTI`, the script can decide based on what it reads.
+Reserving seats requires a read-decide-write sequence: check if enough seats remain in `seats:gig-7`, record the buyer in `buyers:gig-7`, and decrement the remaining count. A **Lua script** runs that entire sequence inside Redis without interleaving any other client's command. Unlike `MULTI`/`EXEC`, Lua can branch on what it reads; unlike `WATCH`, it finishes in one round trip with zero retries under heavy contention.
 
 ```lua
 local left = tonumber(redis.call('GET', KEYS[1]) or '0')
@@ -69,71 +66,63 @@ redis.call('HSET', KEYS[2], ARGV[1], n)
 return redis.call('DECRBY', KEYS[1], n)
 ```
 
-`EVAL <script> <numkeys> <keys...> <args...>` runs it. **KEYS** are the key names the
-script touches; **ARGV** are the other values. The split matters: in a cluster, Redis sends
-the call to the node that owns the declared keys and refuses a script whose keys live on
-different nodes. A script that builds key names inside itself, or declares 0 keys, works on
-one server and breaks on the first cluster.
+### Always declare keys in `KEYS`, never hardcode them
 
-### The script cache
+Every script invocation splits its inputs into **`KEYS`** (every Redis key the script reads or writes) and **`ARGV`** (all other parameters like buyer names or quantities). That separation is not just style: in Redis Cluster, Redis inspects the declared `KEYS` array before running the script to route the call to the owning shard and verify all keys live in the same hash slot. A script that hardcodes `'seats:gig-7'` inside Lua and passes `numkeys = 0` works quietly on a single node and breaks the day you move to a cluster.
 
-Sending the full script on every call is wasteful, so Redis caches scripts by their SHA1
-digest: `SCRIPT LOAD` stores one and returns the SHA, and `EVALSHA <sha> ...` runs it. The
-cache is **not** data. It is emptied by `SCRIPT FLUSH`, lost when the server restarts, and
-a replica promoted by a failover may not have the scripts the old primary had. After that,
-every `EVALSHA` fails:
+### Why `SCRIPT LOAD` + `EVALSHA` breaks after restarts and failovers
+
+Sending full Lua source code on every `EVAL` wastes network bandwidth, so Redis caches compiled scripts in memory keyed by their SHA1 digest: `SCRIPT LOAD` returns the SHA, and `EVALSHA <sha> <numkeys> ...` invokes it.
+
+The catch is that **the script cache is ephemeral—it is not part of your persisted data**. It is wiped whenever Redis restarts, whenever an operator runs `SCRIPT FLUSH`, or when a failover promotes a replica that never received the script. The next `EVALSHA` fails with `NOSCRIPT`:
 
 ```text
-EVALSHA 3a9f...e1 2 seats:gig-7 buyers:gig-7 fan31 2
-(error) NOSCRIPT No matching script. Please use EVAL.
+App                       Redis
+SCRIPT LOAD <src> ──────▶ caches script, returns <sha>
+EVALSHA <sha> 2 ... ────▶ OK (cache hit)
+                          [restart / failover / SCRIPT FLUSH]
+EVALSHA <sha> 2 ... ────▶ (error) NOSCRIPT No matching script
 ```
 
-A program that loads its scripts once at startup and uses the SHA for ever works until the
-first restart, and then fails every call until it is restarted itself. On this lab, an
-EVALSHA after SCRIPT FLUSH raised `NoScriptError` (`docs/evidence/atomicity.out`).
+An application that calls `r.script_load(...)` once at startup and stores the SHA in a global variable will work fine for weeks—and then fail every single request after the first Redis failover until you restart the app servers.
 
-Two ways out:
+### Two resilient ways to run server-side Lua
 
-- **`register_script`.** redis-py's `r.register_script(source)` returns a callable that
-  sends EVALSHA and, on NOSCRIPT, loads the script and retries. One extra round trip after a
-  flush, then normal.
-- **Functions.** `FUNCTION LOAD` stores a library of named functions that Redis treats as
-  data: they are persisted with the dataset, replicated to replicas, and untouched by
-  `SCRIPT FLUSH`. You call them by name with `FCALL <name> <numkeys> ...`, and load them
-  with `REPLACE` at deploy time.
+1. **`r.register_script(source)` (auto-reloading `EVALSHA`).** `redis-py`'s `Script` helper sends `EVALSHA` by default; if Redis replies `NOSCRIPT`, it automatically reloads the script with `SCRIPT LOAD` (or `EVAL`) and retries transparently. One extra round trip after a flush, then back to cached `EVALSHA`:
+
+```python
+take = r.register_script(LUA_SOURCE)
+left = take(keys=["seats:gig-7", "buyers:gig-7"], args=[buyer, n])
+```
+
+2. **Redis Functions (`FUNCTION LOAD` + `FCALL`).** Unlike the ephemeral script cache, Redis Functions are stored as first-class database state: they are persisted to disk (RDB/AOF), replicated to replicas, and unaffected by `SCRIPT FLUSH`. Load the library once at startup or deploy with `replace=True`, then invoke by name:
 
 ```python
 r.function_load("""#!lua name=gigs
 redis.register_function('take_seats', function(keys, args)
-  ...the same body, with keys[1], keys[2], args[1], args[2]
+  -- uses keys[1], keys[2], args[1], args[2]
 end)""", replace=True)
-r.fcall("take_seats", 2, "seats:gig-7", "buyers:gig-7", "fan7", 2)
+left = r.fcall("take_seats", 2, "seats:gig-7", "buyers:gig-7", buyer, n)
 ```
 
-### The task
-
-`main.py` lets 60 buyers take 2 seats each from 100. After the 30th, a separate client
-named `ops` runs `SCRIPT FLUSH`. The starter loads its script once and calls it by SHA, and
-its script names its keys inside the code. Change `take_seats` so that:
-
-- every call succeeds, before and after the flush: 50 buyers get seats, 10 find them sold
-  out, nothing raises,
-- each call declares the keys it touches (`seats:gig-7` and `buyers:gig-7`) in KEYS.
+> [!TIP]
+> Use `register_script` when you want zero deploy-time setup and self-healing `EVALSHA` from application code. Use Redis Functions when you want versioned, replicated server-side libraries shared across multiple services.
 
 ## Common traps
 
-- **Catching `NoScriptError` and giving up.** Every purchase after a restart fails.
-- **Keys inside the script.** Invisible on one server, refused in a cluster.
-- **Loading the function on every call.** It works, but each `FUNCTION LOAD` recompiles the
-  library and replicates it; load once, at startup or deploy.
+- **Calling `r.script_load()` once at startup and `r.evalsha()` directly.** Every call after a failover, restart, or `SCRIPT FLUSH` raises `redis.NoScriptError`.
+- **Hardcoding key names inside Lua and passing `0` keys.** Passes on standalone Redis, breaks routing and ACL key checks in Redis Cluster.
+- **Calling `r.function_load()` inside the per-request hot path.** Recompiling and replicating a library on every request adds heavy overhead; load functions once at startup or deploy time.
 
 ## Try it
 
-Run the starter, find the `SCRIPT FLUSH` in the Commands tab and read the EVALSHA replies
-after it. Then make the change.
+In `main.py`, 60 buyers attempt to take 2 seats each from `seats:gig-7` (which starts at `100`). Right after the 30th buyer, a separate `ops` client runs `SCRIPT FLUSH`. In the starter code, `TAKE_SCRIPT` hardcodes `'seats:gig-7'` and `'buyers:gig-7'`, loads once into `TAKE_SHA`, and calls `r.evalsha(TAKE_SHA, 0, buyer, n)`—so buyers 30 through 59 all fail with `NoScriptError`.
+
+Run the starter first and watch the errors start at buyer 30. Then update the script and `take_seats(buyer, n)` (leaving the traffic harness below it untouched) using either `r.register_script(...)` or `r.function_load(...)` + `r.fcall(...)` so that:
+
+1. All 60 calls succeed before and after `SCRIPT FLUSH` (`took: 50, sold_out: 10, errors: 0`, `seats:gig-7` at `0`, `buyers:gig-7` with 50 entries).
+2. Every script or function call declares `seats:gig-7` and `buyers:gig-7` in `KEYS` (never hardcoded inside Lua with `numkeys = 0`).
 
 ### What to look for
 
-With `register_script`, the first EVALSHA after the flush shows NOSCRIPT, followed by a
-`SCRIPT LOAD` and a successful EVALSHA, and the second argument of each call is 2. With a
-function, the flush changes nothing: every FCALL succeeds.
+In the Commands tab, find `SCRIPT FLUSH` from client `ops`. With `register_script`, the very next `EVALSHA` returns `NOSCRIPT`, immediately followed by an automatic `SCRIPT LOAD` (or `EVAL`) and a successful retry—and every call's second argument (`numkeys`) is `2`. With Redis Functions, `SCRIPT FLUSH` has no effect at all and all 60 `FCALL`s succeed straight through.

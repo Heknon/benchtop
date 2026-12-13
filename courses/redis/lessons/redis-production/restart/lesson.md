@@ -57,76 +57,88 @@ hints:
 - "`r.config_rewrite()` writes the running configuration back into the server's redis.conf."
 ---
 
-The orders service writes every confirmed order to Redis and shows the customer a
-confirmation page. One evening the Redis process is killed (the kernel's OOM killer, a
-`kill -9` by mistake, a crashed host agent) and restarted a few seconds later by its
-supervisor. The service reconnects and carries on. The orders from the last hour are gone.
+Gigtix's orders service writes every confirmed order to Redis and shows the customer a
+receipt. One evening, the Linux OOM killer terminates the Redis process (`kill -9`). The
+process supervisor restarts Redis three seconds later, the app reconnects, and traffic
+resumes — except every order from the last hour has vanished.
 
-Redis keeps the dataset in memory. What is on disk, and so what a restart brings back,
-depends entirely on how the server is configured, and the default configuration of this
-lab, like many caches, writes nothing.
+Redis serves all reads and writes from RAM. What comes back after a crash depends entirely
+on what you configured Redis to write to disk — and what its `redis.conf` tells it to load
+when it boots back up.
 
-### Three answers to "what is on disk?"
+## Three persistence modes: what survives a `kill -9`
 
 ```text
-time ------------------------------------------->
-writes  * * * * * * * * * * * * * * * *   X kill
-none    (nothing on disk)                 -> empty
-RDB     [snapshot]        [snapshot]      -> up to the
-                                             last snapshot
-AOF     * * * * * * * * * * * * * * * *   -> every
-                                             logged write
+time ────────────────────────────────────────────►
+writes  * * * * * * * * * * * * * *   X kill -9
+none    (nothing on disk)             ─► empty
+RDB     [snap]            [snap]      ─► last snapshot
+AOF     * * * * * * * * * * * * * *   ─► every logged write
 ```
 
-- **No persistence** (`save ""`, `appendonly no`): a restart is an empty server. Right
-  for a pure cache that can be rebuilt from the database.
-- **RDB snapshots** (`save 3600 1 300 100 60 10000`, Redis's own default when no
-  configuration file sets it): a forked child writes the whole dataset to `dump.rdb` when
-  one of the conditions holds: here after 3,600 s and 1 change, 300 s and 100 changes, or
-  60 s and 10,000 changes. A crash loses every write since the last snapshot finished.
-  Compact, fast to load, good for backups.
-- **AOF**, the append-only file (`appendonly yes`): every write command is appended to a
-  log as it is executed, and replayed at startup. `appendfsync` controls when the log is
-  forced to the disk: `always` (on every write), `everysec` (the default: once a second, in
-  the background) or `no` (when the OS decides). The next lesson measures what each costs.
+- **No persistence** (`save ""`, `appendonly no`): nothing is written to disk, so every
+  restart starts empty. Ideal for a pure cache backed by a database.
+- **RDB snapshots** (`save 3600 1 300 100 60 10000`): Redis forks a child process to dump
+  a point-in-time `dump.rdb` file whenever a rule triggers (for example, at least 60
+  seconds elapsed *and* at least 10,000 keys changed). RDB files are compact and fast to
+  load, making them great for backups, but a sudden crash loses every write since the last
+  completed snapshot.
+- **AOF — Append-Only File** (`appendonly yes`): Redis logs every write command to an
+  append-only file as it executes and replays that log on startup. Because Redis calls
+  `write(2)` to the AOF before sending `+OK` back to the client, every acknowledged write
+  is already in the OS page cache when the client hears `OK`. A `kill -9` kills the Redis
+  process, not the kernel's page cache, so those writes survive a process crash.
 
-Redis writes the AOF before it sends replies, so a write is in the OS's page cache by the
-time the client hears OK. A process crash (`kill -9`, a segfault) doesn't lose the page
-cache; only a crash of the machine or its OS loses what was not yet fsynced.
+`appendfsync` controls how frequently the kernel flushes the AOF from page cache to
+physical disk (`always`, `everysec`, or `no`). The next lesson benchmarks what each
+policy costs.
 
-### The configuration has to survive too
+## Why `CONFIG SET` alone is not enough
 
-`CONFIG SET` changes the running process and nothing else. When the server restarts it
-reads its `redis.conf` again, and a setting that lived only in memory is gone, so the new
-process starts without the persistence you turned on, and without the data it would have
-loaded. `CONFIG REWRITE` writes the running configuration back into the file the server
-was started from. In production that file is usually managed by your deployment instead;
-either way, the restart must see the setting.
+Changing persistence with `r.config_set(...)` only mutates the running process in memory.
+When the supervisor restarts Redis, the new process reads its `redis.conf` from disk. If
+`redis.conf` still has `appendonly no`, Redis boots up ignoring the AOF file entirely —
+your data is sitting on disk, unread.
 
-### The task
+```python
+r.config_set("appendonly", "yes")
+r.config_set("appendfsync", "everysec")
+r.config_rewrite()  # persists the running config back into redis.conf
+```
 
-`main.py` configures the server, then writes orders until the server goes away: about
-2 seconds after its first command the lab kills Redis with `kill -9`, and starts it again
-3 seconds later from the same data directory and `redis.conf`. The program waits for the
-server, counts the orders it finds and prints `acknowledged` and `after_restart`.
-
-Change the persistence settings so that every acknowledged order is there after the
-restart. Leave the order loop as it is.
+> [!WARNING]
+> Without `CONFIG REWRITE` (or updating `redis.conf` in your deployment config), enabling
+> AOF at runtime gives a false sense of security: the AOF is written while Redis runs,
+> then ignored the moment Redis restarts.
 
 ## Common traps
 
-- **Trusting snapshots for recent writes.** A `save` rule that hasn't fired yet protects
-  nothing written since the last snapshot.
-- **Setting it only at runtime.** `CONFIG SET appendonly yes` works until the restart;
-  then the server comes back with `appendonly no` and doesn't even look at the AOF.
+- **Relying on RDB `save` rules for recent writes.** If the server crashes before a
+  `save <seconds> <changes>` threshold fires, zero writes since the last snapshot are on
+  disk.
+- **Forgetting `CONFIG REWRITE`.** `CONFIG SET appendonly yes` works only until the crash;
+  after restart, `appendonly` reverts to `no` and the restarted instance comes up empty.
+- **Counting unacknowledged writes.** Increment `acknowledged` only after `SET` returns
+  successfully; a write interrupted mid-flight by `kill -9` may or may not have landed.
 
 ## Try it
 
-Run the starter and compare the two numbers it prints. Then change the settings and run
-again; try once without `CONFIG REWRITE` to see the second trap for yourself.
+`main.py` configures persistence, writes `order:*` keys in a loop until the lab kills
+Redis with `kill -9` (about 2 seconds after the first command), waits for the supervisor
+to restart Redis 3 seconds later, and counts how many orders survived.
+
+1. Run the starter first and see how many acknowledged orders survive under the default
+   `save 3600 1 300 100 60 10000` snapshot rule.
+2. Replace the `save` configuration with AOF (`appendonly yes` and `appendfsync everysec`),
+   and persist the change to `redis.conf` with `r.config_rewrite()`. Leave the order loop
+   unchanged.
+3. Optional experiment: run once *without* `r.config_rewrite()` to watch the restarted
+   server come back with `appendonly=no` and zero orders.
 
 ### What to look for
 
-The starter loses every order. A correct run ends with `after_restart` equal to
-`acknowledged` (or one more, if the server ran a write whose reply never left before the
-kill), and `appendonly` still `yes` on the restarted server.
+The starter loses all acknowledged orders. With AOF enabled and persisted via
+`CONFIG REWRITE`, `after_restart` matches `acknowledged` (or is at most 1 higher if a
+write reached the AOF just as the reply was cut off by `kill -9`), and the restarted
+server reports `appendonly=yes`.
+

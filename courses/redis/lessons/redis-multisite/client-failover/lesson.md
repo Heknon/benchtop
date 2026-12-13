@@ -61,101 +61,91 @@ hints:
 - "On `redis.ReadOnlyError`, check from a plain client on `SITE_B_URL` that its `master_link_status` is `down`, send `replicaof('NO', 'ONE')`, and retry the order."
 ---
 
-When site A dies, a client built from `SITE_A_URL` keeps calling a dead address. Every write
-fails until someone changes the configuration and restarts the service. Sentinel solves that
-inside one site; between sites, redis-py 8.2 has a client that knows about both:
-**`MultiDBClient`**.
+Promoting site B only fixes half of an outage. Every application server wired directly to `SITE_A_URL` keeps hammering a dead address until someone updates configuration and restarts the fleet. Inside a single region, Sentinel handles discovery; across two regions without a third-site Sentinel quorum, the client itself needs to know about both endpoints.
 
-You give it a list of databases, each with a weight. It sends every command to the
-**active** one, the healthy database with the highest weight, and checks the others in the
-background:
+`redis-py` 8.2 ships **`MultiDBClient`** for exactly this job. You give it a ranked list of databases, each with a `weight`. Every command goes to the **active** database — the healthy entry with the highest weight — while background threads health-check all configured databases with `PING`:
 
 ```python
 from redis.multidb.client import MultiDBClient
 from redis.multidb.config import DatabaseConfig, MultiDbConfig
 
-kw = {"socket_timeout": 0.3, "socket_connect_timeout": 0.3,
-      "decode_responses": True}
+kw = {
+    "socket_timeout": 0.3,
+    "socket_connect_timeout": 0.3,
+    "decode_responses": True,
+}
 client = MultiDBClient(MultiDbConfig(
     databases_config=[
-        DatabaseConfig(from_url=os.environ["SITE_A_URL"],
-                       weight=1.0, client_kwargs=dict(kw)),
-        DatabaseConfig(from_url=os.environ["SITE_B_URL"],
-                       weight=0.5, client_kwargs=dict(kw)),
+        DatabaseConfig(
+            from_url=os.environ["SITE_A_URL"],
+            weight=1.0,
+            client_kwargs=dict(kw),
+        ),
+        DatabaseConfig(
+            from_url=os.environ["SITE_B_URL"],
+            weight=0.5,
+            client_kwargs=dict(kw),
+        ),
     ],
     health_check_interval=0.5,
+    auto_fallback_interval=-1,
 ))
-client.set("order:1", "paid")  # site A, while it is healthy
+client.set("order:1", "paid")  # routed to site A while healthy
 ```
 
 | Setting | What it does | Default |
 |---|---|---|
-| `weight` | which healthy database is active: the highest weight wins | 1.0 |
-| `health_check_interval` | seconds between health checks (a `PING`, 3 probes) on every database | 5 |
-| `command_retry` | retries a failed command, choosing the active database again each time | 10 retries, backoff up to 1 s |
-| `auto_fallback_interval` | seconds after which the client moves back to a higher-weight database that is healthy again; 0 or less turns it off | 120 |
+| `weight` | Priority among healthy databases; highest weight is active | `1.0` |
+| `health_check_interval` | Seconds between background `PING` checks (3 probes per check) | `5` |
+| `command_retry` | Retries a failed command, re-selecting the active database each time | 10 retries, backoff up to 1 s |
+| `auto_fallback_interval` | Seconds before moving back to a higher-weight database once healthy again; `<= 0` disables it | `120` |
 
-Each database has a circuit breaker. A failed health check, or too many failed commands in
-a short window, opens it, and the next command goes to the next database by weight. Your
-code sees a slower command, not an error, as long as the switch fits in `command_retry`.
-redis-py marks the class experimental and warns about it when you create one.
+Each database sits behind a **circuit breaker**. When background health checks fail — or too many commands error in a short window — the circuit opens and `MultiDBClient` routes subsequent commands to the next healthy database by weight. As long as the switch finishes within `command_retry`, the caller sees a brief latency spike instead of an unhandled failure. (Note that `redis-py` marks `MultiDBClient` experimental and emits a warning on instantiation.)
 
-`MultiDBClient` was built for deployments where every database takes writes (Redis
-Enterprise Active-Active, which the next lessons simulate). With open-source Redis, site B
-is a **replica**. The client fails over to it, and the first write gets
-`READONLY You can't write against a read only replica`:
+## Why client failover alone hits `ReadOnlyError`
+
+`MultiDBClient` was originally built for multi-primary deployments (such as Redis Enterprise Active-Active, which the next lessons simulate), where every configured database accepts writes at all times.
+
+Against an open-source primary-and-replica pair, switching the client is not enough. The circuit breaker moves traffic to site B, which is healthy and answering `PING` — but site B is still a **read-only replica**. The very first write that lands on site B fails immediately with `READONLY You can't write against a read only replica`:
 
 ```text
 t=3.3 s  site A dies
-t=4.4 s  health check fails; site A's circuit opens;
-         site B is now the active database
-t=4.4 s  SET order:118 -> ReadOnlyError
-         (site B is still a replica)
-         ... until someone runs REPLICAOF NO ONE on site B
+t=4.4 s  health check fails -> site A circuit opens
+         MultiDBClient switches active database to site B
+t=4.4 s  SET order:118 -> ReadOnlyError (still a replica!)
+         operator runs REPLICAOF NO ONE on site B
+t=4.5 s  SET order:118 (retry) -> OK on site B
 ```
 
-The client moved; the database did not. Somebody has to promote site B, exactly once.
+Client failover changes *where commands go*; database failover changes *which node may accept writes*. Someone still has to verify site A is unreachable and promote site B exactly once.
+
+> [!NOTE]
+> In this lab your script plays both the application client and the failover operator. In production, never let a fleet of app servers auto-promote on `ReadOnlyError` — if site A is only unreachable from one AZ, a single server promoting site B creates split-brain. Promotion belongs to one coordinated operator or orchestrator after confirming site A is down.
 
 | Environment variable | What it is |
 |---|---|
-| `SITE_A_URL` | site A, the primary at the start of the run |
-| `SITE_B_URL` | site B, a replica of site A over a 50 ms WAN |
-
-### The task
-
-`main.py` writes an order every 25 ms for 10 seconds through a client that only knows site
-A. Two to four seconds in, the lab kills site A. Make the writes carry on:
-
-- build one `MultiDBClient` over both sites, site A preferred;
-- when a write is refused with `ReadOnlyError`, promote site B (after checking from site B
-  that its link to site A is down) and retry the same order;
-- print one JSON line with `acked`, the orders whose `set` returned.
-
-In this lab your program plays the operator too. In production the promotion is one
-decision taken once, by a person or an orchestrator, after confirming site A is gone; a
-fleet of clients that each promote on their first error will do it when site A is only
-unreachable from some of them.
-
-## Common traps
-
-- **Expecting the client to promote.** It changes where commands go; it never sends
-  `REPLICAOF NO ONE`.
-- **Leaving automatic fallback on.** After `auto_fallback_interval` the client moves back to
-  site A if site A answers health checks again. If site A comes back as a primary with its
-  old data, your writes now go to two diverging primaries. Turn it off, or remove site A
-  from the client, until site A has rejoined as a replica of site B.
-- **Default timeouts.** A dead process refuses connections at once, as in this run. A site
-  cut off by the network does not answer at all: with redis-py's 5 s socket timeouts and a
-  5 s health check interval, each request then hangs for seconds before the client notices.
+| `SITE_A_URL` | Site A, the primary at the start of the run |
+| `SITE_B_URL` | Site B, a replica of site A over a 50 ms WAN |
 
 ## Try it
 
-Replace the client with a `MultiDBClient`, add the promotion step to the retry loop, and run.
+`main.py` writes an order (`SET order:N paid`) every 25 ms for 10 seconds using a plain `redis.Redis` client pinned to `SITE_A_URL`. Two to four seconds into the run, site A is killed.
+
+Update `main.py` so orders continue writing after site A dies:
+
+1. Replace the single client with a `MultiDBClient` configured with both `SITE_A_URL` (higher weight) and `SITE_B_URL` (lower weight), short socket timeouts, a short `health_check_interval`, and `auto_fallback_interval=-1`.
+2. In the retry loop, catch `redis.ReadOnlyError`. On the first one, connect to `SITE_B_URL` directly, verify `info("replication")["master_link_status"] == "down"`, promote site B with `replicaof("NO", "ONE")`, and retry the same order id.
+3. Keep the final JSON line reporting `acked` (only incremented when `client.set(...)` succeeds) and `errors`.
 
 ### What to look for
 
-In **Commands**, `PING` rows reach `site-b` from the start: those are the health checks.
-After the kill, the `SET order:*` rows move from `site-a` to `site-b`, with one or a few
-`READONLY` errors before the promotion. On this lab the gap between the kill and the first
-accepted write on site B is a second or two. Remove the promotion and run again: the
-client still moves to site B, and every write after that is refused.
+In **Commands**, `PING` rows should appear on `site-b` right from the start — that is `MultiDBClient` verifying the standby is healthy before it is needed. After site A is killed, `SET order:*` commands shift to `site-b`, producing one or a few `READONLY` errors before your promotion runs, and then succeeding cleanly for the rest of the 10-second run.
+
+The failover gap between site A dying and the first accepted write on site B is typically 1 to 2 seconds. Try commenting out the `replicaof("NO", "ONE")` call and running once more: the client still fails over to site B, proving that routing succeeded, while every subsequent write fails with `ReadOnlyError`.
+
+## Common traps
+
+- **Expecting `MultiDBClient` to promote the replica.** It only manages client routing and circuit breakers; it never issues `REPLICAOF NO ONE`.
+- **Leaving `auto_fallback_interval` at its 120-second default.** If site A comes back online as its old primary with stale data, automatic fallback sends traffic right back to it, splitting writes across two diverging primaries. Set `auto_fallback_interval=-1` (or remove site A from the config) until site A has been re-attached as a replica of site B.
+- **Keeping default 5-second timeouts and health-check intervals.** A killed process refuses TCP connections immediately, but a blackholed region drops packets silently. With 5-second socket timeouts and a 5-second health check interval, requests stall for many seconds before the circuit breaker trips.
+

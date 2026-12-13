@@ -23,9 +23,9 @@ incident:
     set:
       checkout: {payment_slow_ms: 6000}
 hints:
-- Two orders for one seat means two checkouts both believed they held it. How long does a hold last, and how long does a checkout take now?
-- Look at the hold keys' TTL in the console, and at checkout's duration as a distribution, not an average.
-- What protects the seat once the hold key has expired, while its first buyer is still paying?
+- Two orders for one seat means two checkouts both believed they owned it. Compare how long a `hold:` key lives (`PTTL`) against how long a checkout takes now.
+- In Explore, inspect `gigtix_checkout_duration_seconds` as a tail percentile (not an average), and line it up with `gigtix_holds_lock_lost_total`.
+- Trace the checkout sequence—hold, charge, write `sold:`, release. What protects the `sold:` write if the hold key has already expired while payment is still running?
 quiz:
   questions:
   - id: start
@@ -42,12 +42,16 @@ quiz:
     - {id: replica, label: "holds reads the hold from a replica that lags behind, so the seat looks free"}
     answer: ttl
     explanation: >-
-      holds takes a seat with `SET hold:<event>:<seat> <order> NX PX 5000`. With the
-      payment provider at about 6 seconds, the hold expires while its checkout is still
-      waiting for the charge. Another checkout's `SET NX` then succeeds on the same seat,
-      both charge, and both write `sold:` and an order. The slow provider is the trigger;
-      the design flaw is a lock whose TTL is shorter than the work it protects, with
-      nothing checked at the end.
+      `holds` acquires a seat with `SET hold:<event>:<seat> <order> NX PX 5000`, a
+      5-second lease. When the payment provider slows to roughly 6 seconds, the hold
+      expires while the first checkout is still waiting for the charge to return. A
+      second checkout's `SET NX` then succeeds on the same seat, both buyers are
+      charged, and both write `sold:` and an order. In production you confirm this
+      by comparing `PTTL hold:<event>:<seat>` (capped at 5000 ms) against tail
+      `gigtix_checkout_duration_seconds` (crossing above 5 s) right as
+      `gigtix_holds_lock_lost_total` starts climbing. The slow provider is only the
+      trigger; the real flaw is relying on a fixed-TTL lock that can expire mid-work
+      without re-verifying ownership at the final write.
   - id: mechanism
     prompt: The first checkout's release uses a compare-and-delete script, which refuses to delete a hold it no longer owns. Why doesn't that prevent the double sale?
     options:
@@ -57,13 +61,15 @@ quiz:
     - {id: replica, label: "The script runs on the replica, which has not seen the second buyer's hold yet"}
     answer: late
     explanation: >-
-      An owner token makes the release safe: you never delete someone else's lock. It
-      does nothing for the work done after your lock expired. To make that safe, the
-      write itself must be checked: a fencing token (an increasing number handed out
-      with each hold, which the sale must carry and the store rejects if a newer one
-      was seen), or a final atomic check that the hold is still yours as part of the
-      sale (`sold:` written with `SET NX`, or in one script with the hold check). And
-      a hold must outlast the slowest checkout, or be extended while the charge runs.
+      A compare-and-delete Lua script with a unique owner token makes lock *release*
+      safe—you never accidentally delete another buyer's hold—but it runs after the
+      charge and `sold:` write have already completed, so it only detects the lost
+      lock too late (incrementing `gigtix_holds_lock_lost_total`). To prevent double
+      sales permanently, protect the final write itself: attach a monotonic fencing
+      token to each hold and have the store reject stale tokens, or make the sale
+      atomic (`SET sold:<event>:<seat> <order> NX`, or one Lua script that verifies
+      the hold token and writes `sold:` together). Also extend the hold while
+      payment is in flight or abort the payment before the lease expires.
   - id: evidence
     kind: query
     backend: victoriametrics
@@ -77,7 +83,10 @@ quiz:
       value: {gt: 5, lte: 10}
     hint: "`gigtix_checkout_duration_seconds` is a histogram. Sum the rate of its buckets by `le` and take the 0.99 quantile."
     placeholder: histogram_quantile(0.99, sum by (le) (rate(...[5m])))
-    explanation: Checkouts now take 6 to 10 seconds at the tail, longer than the 5-second hold. Every slow checkout outlives its hold, and a few a minute meet a second buyer on the same seat.
+    explanation: >-
+      At the 99th percentile, checkouts now take 6 to 10 seconds—past the 5-second
+      hold TTL. Every slow checkout outlives its lock, and whenever a second buyer
+      picks the same front-row seat during that gap, both sales go through.
 sources:
 - "target/redis-py/redis/lock.py#Lock"
 - "scenarios/gigtix/app.py#checkout"
@@ -91,24 +100,34 @@ on Friday's show, and the box office has more reports tonight. Payments have
 been slow all evening. Is the provider charging people for seats they didn't
 get? Did the new seat map ship today?"*
 
-A checkout first holds a seat (a `hold:<event>:<seat>` key), then charges the
-customer through the payment provider, writes the sale (`sold:<event>:<seat>`)
-and the order, and releases its hold. The front rows of the headliner (`e1`)
-are where most buyers compete.
+In normal operation, a checkout first acquires a temporary seat lock in Redis
+(`hold:<event>:<seat>`), then charges the customer through the external payment
+provider, records the sale under `sold:<event>:<seat>`, appends the order to
+the `orders` stream, and finally releases the hold with a compare-and-delete
+Lua script. Front-row seats for the headliner (`e1`) draw the heaviest
+competition between concurrent buyers.
 
 ## How to investigate
 
-- **How long does a checkout take?** The *gigtix* dashboard in **Grafana**
-  shows checkouts by result and the holds lost before their checkout finished.
-  `gigtix_checkout_duration_seconds` is a histogram you can query in **Explore**.
-- **What do the holds look like?** In the console, `SCAN 0 MATCH hold:e1:* COUNT
-  1000` lists the current holds, `PTTL` shows how long each has left and `GET
-  sold:e1:A1` who bought a seat.
+- **Track checkout latency and lost holds**: Open the *gigtix* dashboard in
+  **Grafana** to compare checkout outcomes against `gigtix_holds_lock_lost_total`
+  (holds that were no longer owned when checkout finished). In **Explore**,
+  query `gigtix_checkout_duration_seconds` as percentiles (`histogram_quantile`)
+  rather than an average—slow tail requests are where races happen.
+- **Compare hold lifetimes against checkout time**: In the console, `SCAN 0
+  MATCH hold:e1:* COUNT 1000` lists active holds and `PTTL hold:e1:<seat>`
+  shows their remaining lifetime in milliseconds. Comparing the hold's initial
+  TTL with the tail checkout duration tells you whether a hold can outlast a
+  slow charge.
+- **Inspect recorded sales and orders**: `GET sold:e1:A1` and `XREVRANGE orders
+  + - COUNT 10` show what is written to Redis when checkouts complete, letting
+  you verify whether duplicate orders exist for the same seat.
 
 ## Your job
 
-1. Press **Start incident**. gigtix runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** seats started being sold twice, **what** lets the second buyer
-   in and **why** the release script doesn't stop it.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. gigtix runs normally for a few minutes before
+   something changes; the incident runs for 15 minutes.
+2. Determine **when** double sales began, **what** lets a second buyer claim an
+   in-progress seat, and **why** the compare-and-delete release script does not
+   stop it.
+3. Prove your finding with a MetricsQL query in **Explore**.

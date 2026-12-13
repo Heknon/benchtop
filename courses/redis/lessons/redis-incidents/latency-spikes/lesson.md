@@ -24,9 +24,9 @@ incident:
     set:
       reports: {heavy: true, every_s: 60}
 hints:
-- Is one service slow, or every service at the same moment? Compare their Redis command times on the dashboard.
-- Redis records every command slower than 10 ms in its slow log, with the client that sent it.
-- How much work does one command do when it walks a whole keyspace, or a hash with a hundred thousand fields? What do the other clients do meanwhile?
+- Check whether one service is slow or every service spikes at the exact same moment on the dashboard, and line those spikes up with `redis_slowlog_length`.
+- Run `SLOWLOG GET 10` in the console. Redis logs every command slower than 10 ms along with its arguments and the client name that sent it.
+- Think about how Redis executes commands on its main thread. What happens to fast `GET` and `SET` calls from other services while one command walks the entire keyspace or a huge hash?
 quiz:
   questions:
   - id: start
@@ -43,12 +43,17 @@ quiz:
     - {id: fork, label: "Redis forks every minute to save a snapshot, and the fork pauses the server"}
     answer: reports
     explanation: >-
-      Since the change the reports job runs every minute with `KEYS *` (about 160,000
-      keys) and `HGETALL report:all-customers` (100,000 fields). The slow log shows both,
-      sent by `gigtix-reports`, at tens of milliseconds of server time each, and their
-      replies are megabytes that gigtix then has to read and parse: the report takes
-      about 6 seconds instead of 1. Commands from every other service queue behind
-      that work, so every page freezes at once.
+      The reworked `gigtix-reports` job runs every minute issuing `KEYS *` over
+      roughly 160,000 keys and `HGETALL report:all-customers` on a 100,000-field
+      hash. Each command spends tens of milliseconds on Redis's main thread and
+      produces multi-megabyte replies that `gigtix-reports` must read and parse
+      (stretching the report from ~1 second to ~6 seconds), while commands from
+      every other service queue behind it. In production you confirm this
+      immediately with `SLOWLOG GET 10` (naming `gigtix-reports`, `KEYS *`, and
+      `HGETALL`) and `INFO commandstats` (high `usec_per_call` on `keys` and
+      `hgetall`). Permanent fix: disable `KEYS` via ACLs, paginate with `SCAN` and
+      `HSCAN`, maintain incremental counters instead of scanning, split giant
+      hashes, or run analytics against a read replica.
   - id: mechanism
     prompt: Why does one client's command slow down every other client?
     options:
@@ -58,12 +63,14 @@ quiz:
     - {id: cpu, label: "The report's commands use every CPU core, and the other commands get none"}
     answer: single
     explanation: >-
-      Redis executes commands on one thread. An O(n) command over a big keyspace or a
-      big key holds that thread until it finishes, and its reply has to be written out
-      too; meanwhile every other command, read or write, waits. Use `SCAN` (and `HSCAN`)
-      with a `COUNT`, which do a bounded amount of work per call, keep counts in a
-      counter instead of walking keys, and split huge hashes. The slow log is where to
-      look first: `SLOWLOG GET` names the command, its arguments and the client.
+      Redis executes commands sequentially on a single main thread. Any `O(N)`
+      command over a large keyspace or big key monopolizes that thread until it
+      finishes and writes its reply buffer; every other client's reads and writes
+      wait in the queue regardless of how fast they normally are. You can confirm
+      it is command execution rather than background snapshotting with `LATENCY
+      LATEST` (`command` events rather than `fork`) and `SLOWLOG GET`. Keep hot-path
+      Redis commands `O(1)` or bounded `O(log N)`, use `SCAN`/`HSCAN` with a modest
+      `COUNT`, and isolate heavy reporting jobs from the primary.
   - id: evidence
     kind: query
     backend: victoriametrics
@@ -77,7 +84,11 @@ quiz:
       value: {gt: 0.1, lte: 10}
     hint: "`gigtix_redis_command_duration_seconds` is a histogram with a `service` label. Keep `service=\"web\"`, sum the bucket rates by `le` and take the 0.99 quantile."
     placeholder: histogram_quantile(0.99, sum by (le) (rate(...{service="web"}[5m])))
-    explanation: Most of web's commands still take under a millisecond, but at each report run they wait behind it, and the slowest 1% take hundreds of milliseconds.
+    explanation: >-
+      Most of `web`'s Redis commands still finish in under a millisecond, so the
+      median looks healthy. At each minute's report run, however, `web` queues
+      behind the blocking commands and its 99th percentile jumps into hundreds of
+      milliseconds—showing why tail latency is essential for catching periodic stalls.
 sources:
 - "target/redis/src/slowlog.c#slowlogPushEntryIfNeeded"
 - "scenarios/gigtix/app.py#reports_job"
@@ -90,24 +101,30 @@ pages, logins, checkouts, all at once, then it's fine. The network team sees no
 packet loss. The trending widget got a new design yesterday, and the admin team
 reworked their reports."*
 
-Every gigtix service talks to the same Redis primary through its own client
-(`gigtix-web`, `gigtix-holds`, `gigtix-checkout`, ...), and each times every
-command it sends.
+In normal operation, every `gigtix` service (`gigtix-web`, `gigtix-holds`,
+`gigtix-checkout`, `gigtix-reports`, and others) talks to the same Redis
+primary over its own named client connection. Each service times every Redis
+command it sends and records the latency in `gigtix_redis_command_duration_seconds`.
 
 ## How to investigate
 
-- **Who is slow, and when?** The *gigtix* dashboard in **Grafana** shows page
-  time and Redis command time per service.
-  `gigtix_redis_command_duration_seconds` is a histogram per service that you can
-  query in **Explore**; `redis_slowlog_length` counts slow log entries.
-- **What is Redis doing?** In the console, `SLOWLOG GET 10` lists the slowest
-  recent commands with their client; `LATENCY LATEST`, `INFO commandstats` and
-  `CLIENT LIST` show more.
+- **Check blast radius and cadence**: Open the *gigtix* dashboard in **Grafana**
+  and compare page latency alongside `gigtix_redis_command_duration_seconds`
+  across services. Unrelated services spiking at the exact same second point to
+  a shared bottleneck; check `redis_slowlog_length` in **Explore** at those
+  same timestamps.
+- **Inspect Redis's slow log**: In the console, `SLOWLOG GET 10` lists the
+  slowest recent commands executed by Redis (by default anything over 10 ms),
+  showing the duration, command arguments, and the client name that issued it.
+- **Rule out forks, evictions, and connection limits**: `LATENCY LATEST`
+  distinguishes command stalls from `fork` or eviction pauses; `INFO
+  commandstats` shows average and total time per command type; `CLIENT LIST`
+  identifies connected services; and `DBSIZE` reports total keyspace size.
 
 ## Your job
 
-1. Press **Start incident**. gigtix runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** the freezes started, **what** causes them and **why** one job
-   slows everyone.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. gigtix runs normally for a few minutes before
+   something changes; the incident runs for 15 minutes.
+2. Determine **when** the freezes began, **what** is blocking Redis every
+   minute, and **why** one client's work stalls every other service.
+3. Prove your finding with a MetricsQL query in **Explore**.

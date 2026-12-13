@@ -48,63 +48,77 @@ hints:
 - "XREAD returns entry ids. Pass the last id you received to the next call instead of `$`, and start from a real id too: `r.xrevrange('orders', count=1)` gives the newest entry, if any."
 ---
 
-Orders need to reach several consumers (the mailer, analytics, the fraud check), in
-order, and a consumer that was busy for a second must be able to catch up. A list loses
-an entry once someone pops it; pub/sub loses anything published while nobody listens.
+When a customer places an order, several services care about it: the mailer sends a receipt, analytics updates revenue charts, and fraud detection scores the transaction. Each service needs every order in arrival order—and if analytics pauses for a few seconds during a GC pause or deploy, it must be able to catch up.
 
-A **stream** is an append-only log. Each entry has an **id** assigned by Redis,
-`<milliseconds>-<sequence>` (`1765500000123-0`), always increasing, and a few
-field-value pairs. Reading never removes anything: each reader keeps track of the last id
-it has seen and asks for what comes after it.
+A Redis list cannot do this: popping an entry destroys it for everyone else. Pub/sub cannot do it either: anything published while a subscriber is disconnected is dropped forever.
+
+A Redis **stream** is an append-only log built for this exact workload. Every entry gets a strictly increasing ID assigned by Redis—`<milliseconds>-<sequence>` (for example `1765500000123-0`, then `1765500000123-1` if another entry arrives in the same millisecond)—along with a flat map of field-value pairs. Reading a stream never removes entries; each reader tracks its own cursor (the last ID it saw) and asks Redis for everything strictly after that ID.
 
 ```text
-orders  1765500000123-0  order_id order-0  seat A0  amount 35
-        1765500000124-0  order_id order-1  seat A1  amount 35
-        ...                                   reader: "after 1765500000124-0?"
+orders (append-only log, IDs = <ms>-<seq>)
+  1765500000123-0  order_id=order-0  seat=A0  amount=35
+  1765500000124-0  order_id=order-1  seat=A1  amount=35
+  1765500000124-1  order_id=order-2  seat=A2  amount=35
 ```
 
 | Command | redis-py | What it does |
 |---|---|---|
-| `XADD orders * f v ...` | `r.xadd("orders", {...})` | append; `*` = let Redis pick the id |
-| `XADD orders MAXLEN ~ 1000 * ...` | `maxlen=1000, approximate=True` | append and trim to about 1000 |
-| `XRANGE orders - +` | `r.xrange("orders")` | read a range of ids |
-| `XREAD BLOCK 200 STREAMS orders <id>` | `r.xread({"orders": id}, block=200)` | entries after `<id>`, waiting up to 200 ms |
-| `XLEN orders` | `r.xlen("orders")` | number of entries |
+| `XADD orders * f v ...` | `r.xadd("orders", {...})` | Append an entry (`*` lets Redis generate the ID) |
+| `XADD orders MAXLEN ~ 1000 * ...` | `r.xadd("orders", {...}, maxlen=1000, approximate=True)` | Append and cap length at roughly 1,000 entries |
+| `XRANGE orders - +` | `r.xrange("orders")` | Read entries in a range (`XREVRANGE` reads newest first) |
+| `XREAD COUNT 500 BLOCK 200 STREAMS orders <id>` | `r.xread({"orders": id}, count=500, block=200)` | Return entries after `<id>`, waiting up to 200 ms |
+| `XLEN orders` | `r.xlen("orders")` | Current number of entries in the stream |
 
-### Keeping it bounded
+### Bounding stream memory with approximate trimming
 
-A stream keeps every entry until it is trimmed. `MAXLEN 1000` keeps the last 1000;
-`MINID <id>` drops everything older than an id (a time, since ids start with
-milliseconds). With `~`, Redis trims only whole internal blocks (of 100 entries by
-default), so the stream may hold a few more than asked; that is much cheaper than trimming
-exactly on every append. Trim in the XADD itself, so the stream can't overshoot between
-two jobs.
+Because reading never deletes entries, an uncapped stream grows until Redis runs out of memory. You cap it by trimming old entries from the head of the log—either by count (`MAXLEN 1000`) or by age (`MINID <id>`, since IDs begin with a Unix millisecond timestamp).
 
-### Following new entries
+Under the hood, Redis stores stream entries in compressed macro-nodes (listpacks of roughly 100 entries each) inside a radix tree. Exact trimming (`MAXLEN 1000`, `approximate=False`) forces Redis to unpack and edit a macro-node on every single append. **Approximate trimming** (`MAXLEN ~ 1000`, `approximate=True`) only drops whole macro-nodes once they fall past the cap. The stream may temporarily hold 1,000 to 1,100 entries instead of exactly 1,000, in exchange for O(1) amortized trimming on every `XADD`.
 
-`XREAD ... STREAMS orders $` waits for entries added **after this call**. Every call
-means "after whatever is newest right now", so an entry appended while your code was
-handling the previous batch, or between a call that timed out and the next one, arrives
-between two calls and neither sees it. Pin the position instead: start after the newest
-entry that exists when the reader starts (`XREVRANGE orders + - COUNT 1`, or `0-0` if
-the stream doesn't exist yet), then always ask for entries after the last id you
-received.
+Pass the cap directly to `XADD` rather than running a periodic `XTRIM` job—otherwise a traffic burst between trim runs can blow past your memory budget.
+
+### Why `$` silently drops entries in a loop
+
+A common mistake when tailing a stream is passing `"$"` on every `XREAD` call. `"$"` does **not** mean "continue from where I left off"—it means "only entries added *after this specific `XREAD` call starts*". Look at what happens between two calls:
+
+```text
+t=0  XREAD ... $        -> blocks, receives order-0 (id=10-0)
+t=1  reader handles order-0 in Python
+t=2  producer appends order-1 (11-0) and order-2 (12-0)
+t=3  XREAD ... $        -> waits AFTER 12-0! order-1,2 GONE
+     XREAD ... 10-0     -> immediately gets order-1, order-2
+```
+
+Every time your reader is busy processing a batch—or even between a `block=200` timeout and the next loop iteration—any entries written in that gap are silently skipped if you pass `"$"`.
+
+Instead, pin a real ID once when the reader starts, then advance it to the last entry ID you received:
+
+```python
+newest = r.xrevrange("orders", count=1)
+last_id = newest[0][0] if newest else "0-0"
+
+reply = r.xread({"orders": last_id}, block=200, count=500)
+# reply looks like: [("orders", [("1765500000123-0", {"order_id": "order-0", ...}), ...])]
+```
+
+Updating `last_id = entry_id` as you process each entry guarantees that the next `XREAD` picks up immediately after the last entry you saw, with zero gaps.
 
 ## Common traps
 
-- **`$` in every call**, including after a call that timed out. Entries added between
-  calls are skipped, silently.
-- **No cap.** The stream is the biggest key in Redis a month later.
-- **Reading from `0` after trimming.** Entries trimmed away are gone; a reader that falls
-  further behind than the cap loses them.
+- **Passing `"$"` inside a `while True` loop.** Any entry appended while your code processes a batch or after a timeout returns is skipped silently. Resolve the starting position once (using `xrevrange` or `"0-0"`), then track `last_id`.
+- **Omitting `maxlen` on `XADD`.** Streams never auto-delete read entries. Without `maxlen` or `minid`, the stream quietly grows until it crowds out everything else in Redis.
+- **Falling behind the trim cap.** If a reader pauses long enough for unread entries to be trimmed away by `MAXLEN`, those entries are gone permanently—size your cap for the longest consumer lag you need to tolerate.
 
 ## Try it
 
-`main.py` appends 1500 orders while a reader thread follows the stream. Change it so
-that the stream keeps about the last 1000 orders, trimmed by each XADD, and the reader
-receives all 1500, ending with `order-1499`.
+`main.py` starts a reader thread (`follow`) and then appends 1,500 orders (`order-0` through `order-1499`) from `produce`. Right now, `produce` appends without a cap and `follow` passes `"$"` on every `r.xread` call, missing a large chunk of the orders.
+
+Update `main.py` so that:
+
+1. Every `r.xadd("orders", ...)` in `produce()` caps the stream at roughly 1,000 entries using `maxlen=1000, approximate=True`.
+2. `follow()` determines its starting cursor once (using `r.xrevrange("orders", count=1)` or `"0-0"` if empty) and advances `last_id` to each received `entry_id`, passing `last_id` to `r.xread`.
 
 ### What to look for
 
-The starter's reader misses a share of the orders and the stream holds all 1500. Yours
-reports 1500 received and the Keys tab shows `orders` with about 1000 entries.
+Run the starter first to see how many orders `$` silently drops while `orders` balloons to 1,500 entries. After your fix, the final JSON report shows `{"received": 1500, "last_order": "order-1499"}`, and the Keys tab shows `orders` capped at roughly 1,000 entries (between 1,000 and 1,200).
+

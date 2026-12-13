@@ -50,38 +50,93 @@ hints:
 - "The only line you need: `maxmemory-policy volatile-lru` (or `volatile-lfu`)."
 ---
 
-When `used_memory` reaches `maxmemory`, Redis applies its **eviction policy** before each
-write that needs memory. The policy decides two things: *which keys are candidates*, and
-*how one is picked* among a sample of them.
+A traffic spike hits gigtix's concert pages. The page cache fills Redis's memory budget,
+and suddenly logged-in customers are kicked back to the login screen mid-checkout. The
+cache did its job, but it pushed user sessions out of RAM to make room.
 
-| Policy | Candidates | Picks |
+This happens whenever one Redis instance holds both disposable cache entries and state you
+cannot afford to drop (sessions, shopping carts, distributed locks, rate-limit counters)
+and uses the wrong `maxmemory-policy`.
+
+## How Redis picks a key to evict
+
+Whenever a write command arrives and `used_memory` is at or above `maxmemory`, Redis runs
+its eviction loop before executing the command. The policy answers two questions: *which
+keys are eligible* and *which eligible key gets dropped*:
+
+```text
+write arrives, used_memory >= maxmemory
+   │
+   ▼
+policy? ── noeviction ──────────► -OOM error (reads still OK)
+   │
+   ├── allkeys-* ──► sample from ALL keys (sessions + cache)
+   │
+   └── volatile-* ─► sample ONLY keys with a TTL (cache only)
+                        │
+                        └─ none have a TTL? ──► -OOM error
+```
+
+| Policy | Eligible keys | Eviction rule |
 |---|---|---|
-| `noeviction` (the default) | none | nothing: writes fail with `OOM command not allowed`, reads still work |
-| `allkeys-lru` | every key | the least recently used |
-| `allkeys-lfu` | every key | the least frequently used |
-| `allkeys-random` | every key | any |
-| `volatile-lru`, `volatile-lfu`, `volatile-random` | keys with a TTL | as above |
-| `volatile-ttl` | keys with a TTL | the one closest to expiring |
+| `noeviction` (default) | none | refuses memory-growing writes with `-OOM`; reads and deletes keep working |
+| `allkeys-lru` | every key | approximated least recently used |
+| `allkeys-lfu` | every key | approximated least frequently used |
+| `allkeys-random` | every key | random key |
+| `volatile-lru` | keys with a TTL | approximated least recently used |
+| `volatile-lfu` | keys with a TTL | approximated least frequently used |
+| `volatile-random` | keys with a TTL | random key with a TTL |
+| `volatile-ttl` | keys with a TTL | key with the shortest remaining TTL |
 
-LRU and LFU are approximations: Redis samples `maxmemory-samples` keys (5 by default) and
-evicts the best candidate among them. More samples is more accurate and more CPU.
+Redis does not maintain a global sorted list of every key's access time — that would cost
+too much memory and CPU. Instead, LRU and LFU are **approximated**: Redis samples
+`maxmemory-samples` keys (5 by default; 10 in this lab), maintains a small eviction pool,
+and evicts the best candidate from that sample. Raising `maxmemory-samples` improves
+accuracy at the cost of extra CPU per eviction.
 
-A Redis used only as a cache wants `allkeys-lru` or `allkeys-lfu`: everything is
-disposable. A Redis that also holds data you cannot lose (sessions, carts, locks, queues)
-needs a policy that can tell them apart, and the only signal Redis has is the TTL. With a
-`volatile-*` policy, keys without a TTL are never evicted. If memory fills with them,
-writes fail exactly as with `noeviction`, so size `maxmemory` for them.
+## The `volatile-*` contract
 
-### The task
+Redis has no concept of "session" versus "cache" — the **only** signal an eviction policy
+can inspect is whether a key has a TTL.
 
-This run's Redis has `maxmemory 8mb`. The workload (`workload.py`, read-only) logs in
-2,000 people (sessions **without** a TTL: they last until logout), then caches pages
-**with** a TTL until it has written far more than 8 MB.
+- For a pure cache where every key can be recomputed, choose `allkeys-lru` (recency) or
+  `allkeys-lfu` (frequency, which resists one-off scan bursts).
+- For a mixed instance, choose a `volatile-*` policy and enforce a strict convention:
+  disposable cache keys always get a TTL, and protected keys get **no TTL**.
 
-Write the `redis.conf` directives that keep every session while the cache gives way.
-The starter's policy logs people out.
+> [!WARNING]
+> A `volatile-*` policy only protects keys that have **no TTL**. If you attach a TTL to
+> sessions as well, `volatile-lru` will evict sessions right alongside cache entries. And
+> if non-expiring keys eventually fill all of `maxmemory`, Redis has nothing left to evict
+> and falls back to returning `-OOM` errors on writes.
 
-### What to notice in the results
+## Common traps
 
-The workload prints how many sessions survived and the server's `evicted_keys`. Try
-`noeviction` too: the run fails, and the Commands tab shows `OOM` errors on `SET cache:*`.
+- **Using `allkeys-lru` on a shared instance.** Even active sessions can lose a sampling
+  draw against a flood of freshly written cache pages, logging users out unpredictably.
+- **Choosing `noeviction` to protect sessions.** Sessions survive, but as soon as the
+  cache fills `maxmemory`, every new `SET cache:*` throws an `OOM` error and the workload
+  crashes.
+- **Putting a TTL on protected keys under `volatile-*`.** Any key in the expiry table is
+  fair game for `volatile-*` eviction, regardless of how long its TTL is. In production,
+  when you need TTLs on both sessions and cache, put them on separate Redis instances.
+
+## Try it
+
+This lab's Redis runs with `maxmemory 8mb` and `maxmemory-samples 10`. The read-only
+workload (`workload.py`) writes 2,000 `session:*` keys **without** a TTL, then floods the
+server with 12,000 `cache:page:*` keys (about 25 MB total) **with** a 300-second TTL.
+
+1. Run the starter `redis.conf` (`maxmemory-policy allkeys-lru`) and watch how many
+   sessions disappear during the cache flood.
+2. Update `redis.conf` with a policy that evicts cache pages while keeping every session
+   intact.
+3. Optional experiment: try `maxmemory-policy noeviction` once to see the `OOM` failure
+   in the Commands tab, then switch back to your working policy.
+
+### What to look for
+
+`workload.py` should print `sessions left: 2000 of 2000`, `evicted_keys` well above zero,
+and finish with exit code 0. In the Keys tab, all 2,000 `session:*` keys remain alongside
+hundreds of recent `cache:page:*` keys.
+

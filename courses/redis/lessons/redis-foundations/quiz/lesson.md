@@ -83,7 +83,18 @@ quiz:
     explanation: "A plain SET replaces the key, expiry included, so the key exists with no expiry: TTL returns −1. −2 would mean the key doesn't exist. To keep the TTL, the second write needs `KEEPTTL` (or its own `EX`)."
 ---
 
-Six questions on what the lessons of this track built on: picking a type for an access
-pattern, naming keys, and reading what TTL tells you. Two of them are about types the
-track doesn't use elsewhere: geospatial indexes and bitmaps, which are the right answer
-for a narrow set of problems and the wrong one for nearly everything else.
+Good Redis design comes down to three habits you practiced across this track:
+
+1. **Match the data structure to the access pattern.** Think about how you read,
+   update, bound memory, and avoid read-modify-write races — not just what looks
+   familiar in JSON.
+2. **Treat the keyspace as one flat namespace.** Key names determine how safely you can
+   isolate services, filter with glob patterns, and inspect types.
+3. **Track key-level metadata.** Lifetimes live on keys, and some commands replace keys
+   whole while others mutate them in place.
+
+These six questions test those instincts. Two of them introduce specialized Redis
+structures (geospatial indexes and bitmaps) that fit a narrow class of problems
+extremely well and are the wrong tool almost everywhere else — reason from memory
+footprint and query shape to spot when they shine.
+

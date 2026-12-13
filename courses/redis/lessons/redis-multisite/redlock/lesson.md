@@ -25,7 +25,7 @@ quiz:
     - {id: three, label: "The lock for 10 s, but only on the three nodes that agreed"}
     - {id: rest, label: "The lock for about 5.8 s, less an allowance for clock drift"}
     answer: rest
-    explanation: "Redlock needs a majority (3 of 5) and then counts the lock as valid for the TTL minus the time the round took, minus a small drift allowance: 10 − 4.2 ≈ 5.8 s here. If that came out at zero or below, or fewer than three nodes agreed, the client would release on every node and try again later. The clock started before the first `SET`, because the first node's key began expiring the moment it was set."
+    explanation: "Redlock requires a majority quorum (3 of 5) and computes the remaining validity window as `TTL - elapsed - clock_drift` (`10 - 4.2 ≈ 5.8 s`, minus drift). The timer starts *before* the first `SET` because the first node began counting down its TTL immediately. If fewer than 3 nodes agree, or if remaining validity is zero or negative, the client must release the lock on all nodes and back off before retrying."
   - id: fence
     prompt: |
       Seat bookings now carry a fencing token. Worker 1 took the lock for
@@ -39,7 +39,7 @@ quiz:
     - {id: exists, label: "Accept a write only while the seat's lock key still exists in Redis"}
     - {id: latest, label: "Accept every write; the later write replaces the earlier booking"}
     answer: highest
-    explanation: "The store remembers the highest token it has accepted for each seat (34) and refuses anything lower, so worker 1's write is rejected however long it was paused. Asking Redis whether the lock is still held, by value or by existence, is a check followed by a write: the pause can fall between the two, and worker 1 is back to writing without the lock. Accepting every write is the double booking the lock was meant to prevent."
+    explanation: "The booking store tracks the highest fencing token it has accepted for each seat (34) and rejects any write carrying a lower token (33), no matter how long Worker 1 paused. Checking Redis before writing — whether by token equality or key existence — creates a check-then-act race: Worker 1 can pause *between* the check and the write, then still overwrite Worker 2's booking. Accepting every write silently causes the exact double booking the lock was meant to stop."
   - id: release
     prompt: |
       On a single Redis, a worker uses redis-py's `Lock(r, "lock:seat:12",
@@ -52,7 +52,7 @@ quiz:
     - {id: raises, label: "It raises `LockNotOwnedError` and leaves the second worker's key alone"}
     - {id: blocks, label: "It waits until the second worker releases, then deletes the key"}
     answer: raises
-    explanation: "`release()` runs a Lua script that deletes the key only if it still holds this lock's random token; otherwise the script returns 0 and redis-py raises `LockNotOwnedError` (`Lock.do_release`). That protects the second worker's lock, and tells the first worker, too late, that it ran without the lock for part of its job. Whatever it wrote in that time needs a fencing check at the store."
+    explanation: "`Lock.do_release` executes a Lua compare-and-delete script that deletes the key only if its stored value still matches this lock's random token. Because the second worker now owns the key with a different token, the script returns `0` and `redis-py` raises `LockNotOwnedError`. That prevents the first worker from deleting someone else's lock — and warns it (after the fact) that its work overlapped with another holder."
   - id: token
     prompt: |
       The team adds fencing tokens to seat locks on a single Redis primary.
@@ -63,7 +63,7 @@ quiz:
     - {id: pttl, label: "The lock key's remaining TTL (`PTTL`) read right after taking it"}
     - {id: incr, label: "`INCR fence:seat:12` on the same primary, called after taking the lock"}
     answer: incr
-    explanation: "The store needs numbers that only ever grow with each new holder. `INCR` is atomic on one primary, so every grant gets a larger number than the one before. Random tokens have no order, wall clocks differ between machines and can step backwards, and a TTL says nothing about who came later. One caveat: after a failover, the new primary may not have the last few increments (replication is asynchronous), so a token can repeat. Redlock has no single counter at all across its independent primaries, which is the core of Martin Kleppmann's criticism."
+    explanation: "A fencing token must be strictly monotonic across grants so the store can tell newer holders from older ones. `INCR` on a single primary is atomic and strictly increasing. Random UUIDs have no ordering, client wall clocks drift and can jump backwards across machines, and `PTTL` only reflects remaining lease time. Note the failover caveat: asynchronous replication can lose the latest `INCR` values on failover, and Redlock's independent primaries have no shared monotonic counter at all — a central point in Martin Kleppmann's critique."
   - id: clocks
     prompt: |
       Redlock's argument for safety assumes something about time on the Redis
@@ -75,41 +75,54 @@ quiz:
     - {id: zones, label: "The client and the Redis nodes are configured with different time zones"}
     - {id: behind, label: "The client's clock runs 2 seconds behind every Redis node's clock"}
     answer: jump
-    explanation: "Redis stores an expiry as an absolute Unix time from the node's own clock. If an administrator or NTP steps that clock forward, the key expires early on that node; with one other node failing or slow, a second client can then get a majority. A constant offset, a time zone or a client running behind changes nothing, because each node only measures the TTL against its own clock and the client only measures its own elapsed time. Redis's author answered that clocks must be slewed, never stepped; critics answer that a safety property should not depend on operators getting that right."
+    explanation: "Redis stores key expirations as absolute timestamps checked against each node's local clock. If NTP or an operator steps a node's clock forward, the lock key expires prematurely on that node; combined with one unreachable or slow node, a second client can assemble a majority while the first still believes its lease is valid. Constant clock offsets, time-zone differences, or a client running behind do not break Redlock because each node only measures elapsed TTL against its own clock. Salvatore Sanfilippo argued clocks should be slewed rather than stepped; Kleppmann argued safety should not depend on that operational guarantee."
 hints:
-- "For each question, separate what the lock guarantees while every process runs normally from what it can guarantee about a process that has stopped."
-- "Look at `Lock.do_release` in redis-py: what the script compares before it deletes."
+- "For each question, separate what a lease guarantees while every process runs on time from what happens after a pause or clock jump."
+- "Remember how `redis-py`'s `Lock` releases a key: it verifies ownership in a Lua script before deleting."
 ---
 
-A lock in Redis is a key with a TTL: `SET lock:seat:12 <token> NX PX 5000`. On one primary,
-a failover can lose the key (replication is asynchronous), and two clients can then take the
-lock. **Redlock**, proposed by Redis's author, takes the same lock on several independent
-primaries (usually five, not replicas of each other) and counts it as held only when a
-majority granted it:
+A single-node Redis lock is simple: `SET lock:seat:12 <random-token> NX PX 5000`, paired with a Lua compare-and-delete script on release so an expired holder cannot delete another worker's lock. (`redis-py`'s `Lock` implements this single-instance pattern.)
 
-1. read the current time;
-2. send `SET key token NX PX ttl` to every primary, with a short timeout for each;
-3. if a majority answered `OK`, the lock is valid for the TTL minus the time those steps
-   took, minus an allowance for clock drift;
-4. otherwise, or if no validity is left, delete the key on every primary and retry later.
+The weakness of a single primary is **asynchronous failover**. If the primary grants `lock:seat:12` and crashes before that key replicates to its replica, the promoted replica has no record of the lock — and happily grants it to a second worker.
 
-Redlock is not in redis-py; libraries such as `pottery` implement it. redis-py's `Lock` is
-the single-instance version: `SET NX PX` with a random token, released by a script that
-deletes the key only if the token still matches.
+## How Redlock tries to remove the single point of failure
 
-The debate is about what any lease-based lock can promise. Martin Kleppmann argued that a
-lock with a TTL cannot be safe on its own: a process can stop (a garbage-collection pause, a
-swapped-out VM, a slow disk) for longer than the TTL and resume believing it still holds
-the lock. His remedy is a **fencing token**: a number that grows with every grant, which
-the holder sends with each write to the resource it protects (a database, a file store),
-so the resource can tell an older holder's write from a newer one. He also pointed out that Redlock's
-safety depends on clocks behaving: bounded drift, no jumps. Redis's author answered that
-with sensible operations (slewed clocks, a validity check after acquiring) Redlock is safe
-for the cases it targets, and that the token problem applies to every lock service.
+**Redlock**, proposed by Redis's creator Salvatore Sanfilippo, replaces one replicated primary with `N` **independent** Redis primaries (usually five, with no replication between them) and treats a lock as held only when a majority grants it:
 
-Both sides agree on the practical part: if a double holder would corrupt data, the
-resource must check something the lock issued. A lock without that is an efficiency
-measure (it saves duplicate work most of the time), not a correctness guarantee.
+1. Record the current local time before sending any command.
+2. Attempt `SET key token NX PX ttl` on all `N` primaries in turn, using a short per-node timeout so a dead node does not stall the whole round.
+3. If a majority (`>= 3` of `5`) replied `OK`, compute the remaining validity time by subtracting the total elapsed acquisition time and a small clock-drift margin from the TTL.
+4. If fewer than a majority agreed — or if no validity time remains — release the key on every node and retry after a random delay.
 
-Answer from the mechanisms above. Some questions describe one Redis primary, some
-Redlock's five.
+(`redis-py` does not bundle Redlock; third-party libraries such as `pottery` implement it.)
+
+## The Kleppmann vs Sanfilippo debate
+
+Redlock sparked one of distributed systems' most instructive debates, between Martin Kleppmann and Salvatore Sanfilippo, over what *any* lease-based lock can promise.
+
+Two failure modes sit at the center of the argument:
+
+- **Process pauses outlast every TTL.** Even if the lock service itself is flawless, a worker holding a lock can freeze for seconds during a garbage-collection pause, a swapped-out VM, or a stalled disk. While it is frozen, its lease expires and a second worker acquires the lock. When the first worker wakes up, it still believes it holds the lock and sends a stale write to the downstream store.
+- **Timing and clock assumptions.** Redlock's safety depends on bounded clock drift and on system clocks advancing smoothly rather than jumping. Sanfilippo argued that in properly operated clusters (slewed NTP, post-acquisition validity checks), Redlock is safe for its intended use. Kleppmann argued that a distributed algorithm's safety should not fail silently if an operator or NTP daemon steps a clock forward.
+
+## Fencing tokens: moving safety to the resource
+
+Kleppmann's remedy is a **fencing token** — a strictly increasing number issued with every lock grant and sent along with every write to the protected resource (a database, ledger, or file store):
+
+```text
+Worker 1             Lock service            Protected store
+  |-- acquire --------->|                         |
+  |<-- lock (tok 10) ---|                         |
+  |  [GC pause > TTL]   |                         |
+  |                     |<-- acquire -- Worker 2  |
+  |                     |--- lock (tok 11) ------>|
+  |                     |     Worker 2 writes --->|
+  |-- write (tok 10) ---------------------------->| rejected
+```
+
+Once the protected store enforces token ordering itself, even a worker that wakes up minutes after its lock expired cannot corrupt state.
+
+Both sides agree on the practical takeaway: distinguish **efficiency locks** from **correctness locks**. If holding a lock twice merely wastes CPU (doing the same work twice), a Redis lease is a great fit. If a double holder corrupts data or double-charges a customer, the storage layer itself must validate a monotonic token issued by a consensus-backed lock service — not rely on lease timing alone.
+
+Answer the questions below from these mechanisms. Pay attention to whether each scenario describes a single Redis primary or Redlock's five independent primaries.
+

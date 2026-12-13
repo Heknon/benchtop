@@ -54,66 +54,100 @@ hints:
 - "Sleeping before the read also passes here, but it guesses the lag: the link is 200 ms slow in this lab and can be seconds on a busy primary."
 ---
 
-A user saves a new display name, the page reloads, and it shows the old name. They save
-again. Nothing is wrong with the write: the page read the profile from a **replica**, and
-the replica had not received the change yet.
+A user updates their display name, the page reloads, and it still shows the old name. They
+hit Save again, convinced the form is broken. Nothing is wrong with the write: the page
+read the profile from a **replica**, and the replica had not caught up yet.
 
-Redis replication is **asynchronous**. The primary applies a write, replies `OK` to the
-client, and only then streams the write to its replicas. A replica is always some amount
-behind: a millisecond on a quiet LAN, seconds on a busy primary or a slow link. Replicas are
-read-only (`replica-read-only yes` is the default), so writes must go to the primary; reads
-can go to either.
+## Why replicas lag behind
+
+Redis replication is **asynchronous**. When the primary executes a write, it applies the
+change to its own memory, replies `OK` to the client immediately, and appends the command
+to its replication stream. Replicas pull that stream over a separate TCP connection and
+replay each command in order.
 
 ```text
-time  client            primary           replica-1
-  0   SET profile:7 ->  applies, OK
-  1   GET profile:7 ------------------->  "fan 7"     (old)
-200                     stream --------->  applies
-201   GET profile:7 ------------------->  "fan 7 v2"
+time  client          primary           replica-1
+   0  SET profile:7 -> applies, OK
+   1  GET profile:7 ------------------> "fan 7"     (stale)
+ 200                  repl stream ----> applies
+ 201  GET profile:7 ------------------> "fan 7 v2"  (fresh)
 ```
 
-That is fine for most reads. Someone browsing other people's profiles does not notice a
-name that is 200 ms old. It is not fine for **read-your-writes**: the user who just made
-the change expects to see it.
+Because the primary does not wait for replicas before replying `OK`, a replica is always
+some amount behind: less than a millisecond on a quiet LAN, or hundreds of milliseconds to
+several seconds during write spikes or network congestion. By default, replicas are also
+read-only (`replica-read-only yes`), so every write must go to the primary (writing to a
+replica raises `ReadOnlyError`), while reads can go to either.
 
-The usual fix keeps the replica for everyone else and sends a user's *own* reads to the
-primary for a short window after they write:
+For most traffic, a small lag is invisible: another visitor browsing profiles does not care
+if a display name is 200 ms old. It breaks **read-your-writes** consistency: the person who
+just edited their own profile expects the confirmation page to reflect their change right
+away.
+
+## Sticky-primary reads
+
+You do not have to abandon replicas to fix read-your-writes. Keep sending general reads to
+the replica, and route a user's *own* reads to the primary for a short sticky window after
+they write:
 
 ```python
-if viewer == user and time.monotonic() - last_write[user] < 2.0:
-    return primary.get(key)     # this user just wrote: read the primary
-return replica.get(key)         # everyone else: the replica is good enough
+import time
+
+STICKY_S = 2.0
+last_write: dict[int, float] = {}
+
+def edit(user: int, name: str) -> None:
+    primary.set(f"profile:{user}", name)
+    last_write[user] = time.monotonic()
+
+def view(viewer: int, user: int) -> str | None:
+    recent = time.monotonic() - last_write.get(user, -1e9) < STICKY_S
+    client = primary if (viewer == user and recent) else replica
+    return client.get(f"profile:{user}")
 ```
 
-| Environment variable | What it is |
+Using `time.monotonic()` avoids bugs if the system clock jumps, and a 2-second window is
+long enough for typical replication lag to clear while keeping almost all read traffic on
+the replica.
+
+> [!NOTE]
+> Sleeping before reading can mask lag in a test, but it is a brittle fix in production:
+> you are guessing how far behind the replica is, and every confirmation page pays that
+> sleep in latency.
+
+| Environment variable | What it points to |
 |---|---|
-| `REDIS_URL` | the primary |
-| `REDIS_REPLICA_URL` | `replica-1`, which replicates from the primary |
-
-In this run the replication link is slowed to 200 ms, so a read right after a write is
-stale every time, not just occasionally.
-
-### The task
-
-`main.py` simulates a profile service: 20 users each change their name to `fan <n> v2` and
-then see their confirmation page (`view(user, user)`, saved as `shown:<user>`), and 200
-other views of random profiles happen in between. Today every read goes to the replica.
-Change `view` so that a user's own read after an edit sees the edit, while most reads stay
-on the replica.
+| `REDIS_URL` | the primary (accepts reads and writes) |
+| `REDIS_REPLICA_URL` | `replica-1`, replicating from the primary (read-only) |
 
 ## Common traps
 
-- **Reading back from the replica.** The write returned `OK`, so the value must be there.
-  It is, on the primary.
-- **Sending every read to the primary.** It is always fresh, and the replica does nothing:
-  the primary now carries all the load the replica was added to take.
+- **Reading back from the replica right after `OK`.** An `OK` from the primary only means
+  the primary applied the write in memory; it says nothing about whether any replica has
+  received it yet.
+- **Routing every read to the primary.** Every read is fresh, but the replica sits idle
+  and the primary absorbs all the read load you added a replica to offload.
+- **Sending writes to `replica`.** Replicas reject writes with `ReadOnlyError` by default.
 
 ## Try it
 
-Run the starter first and look at the `shown:` keys in the **Keys** tab: each holds the old
-name. Then route the editing user's read to the primary and run it again.
+In this lab, the replication link to `replica-1` is slowed by 200 ms so stale reads happen
+consistently rather than only under load.
+
+`main.py` simulates a profile service: 20 users each change their display name to
+`fan <n> v2` and immediately load their confirmation page (`view(user, user)`, saved under
+`shown:<user>`), while 200 reads by other visitors happen in between. Right now, `view`
+sends every read to `replica`.
+
+1. Run the starter as-is and inspect the `shown:*` keys in the **Keys** tab: every user
+   saw their old name.
+2. Update `edit` and `view` in `main.py` so a user who just edited their profile reads
+   their own profile from `primary`, while other visitors keep reading from `replica`.
+3. Run it again and confirm all 20 `shown:*` keys have the updated names while at least
+   180 of the 220 `GET` commands still hit `replica-1`.
 
 ### What to look for
 
-In **Commands**, the Node column: `SET profile:*` and `SET shown:*` on `primary`, about one
-`GET` in eleven on `primary` and the rest on `replica-1`.
+In the **Commands** tab, check the **Node** column: `SET profile:*` and `SET shown:*` all
+run on `primary`, roughly 1 in 11 `GET` commands runs on `primary` (the 20 confirmation
+views), and the remaining 200 `GET` commands run on `replica-1`.

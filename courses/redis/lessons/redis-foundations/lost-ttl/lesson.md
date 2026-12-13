@@ -98,58 +98,80 @@ hints:
 - "That option only keeps a TTL the key already has. What does event 50, which wasn't cached, end up with?"
 ---
 
-The event pages of a ticketing site are cached in Redis for five minutes
-(`cache:event:<id>`, a JSON string, written with `EX 300`). A job updates prices: it
-reads the cached page, changes the price and writes it back, so visitors see the new
-price at once. A week later memory is full of pages that never expire, and some show
-prices from days ago.
+A ticketing site caches rendered event pages in Redis for five minutes
+(`cache:event:<id>`, stored as a JSON string with `EX 300`). When ticket prices change,
+an updater job reads the cached page, updates the price, and writes it back so visitors
+see the new price right away. A week later, Redis memory is packed with cached pages
+that never expire, and half of them show stale data from days ago.
 
-### Why the TTL went away
+### Why the TTL disappeared
 
-A key's expiry belongs to the key, not to its value, and **SET replaces the key**. A
-plain `SET` with no expiry option writes a key with no expiry, whatever the old one had.
-From the evidence run on this Redis (`docs/evidence/basics.out`):
+In Redis, an expiry is attached to the **key entry**, not the value inside it — and a
+plain `SET` **replaces the entire key**, wiping any previous metadata along with its
+TTL:
 
 ```text
-TTL after SET EX 100: 100
-TTL after a plain SET on the same key (TTL is cleared): -1
-TTL after SET ... KEEPTTL: 100
-TTL after INCR (kept): 100
+  Command                          TTL after
+  ---------------------------------------------
+  SET cache:event:7 <json> EX 300   300
+  SET cache:event:7 <new json>       -1  (wiped!)
+  SET cache:event:7 <new> KEEPTTL   300  (kept)
+  INCR views:7                      300  (kept)
 ```
 
-Commands that change a value in place (INCR, APPEND, HSET on a hash, LPUSH on a list)
-keep the TTL. Commands that write a whole new value (SET, GETSET, and RENAME onto an
-existing key, which replaces the target) do not, unless you say so.
+The rule is consistent across Redis:
 
-### Writing without losing it
+- **Commands that mutate a value in place** (`INCR`, `APPEND`, `HSET`, `LPUSH`, `SADD`)
+  preserve the key's existing TTL.
+- **Commands that replace the whole key** (`SET`, `GETSET`, or `RENAME` onto an existing
+  target key) discard the old TTL unless you explicitly tell Redis what to do with it.
 
-| SET option | What happens to the expiry |
+### Updating a string without losing its expiry
+
+`SET` gives you two ways to keep an expiry intact in a single atomic command:
+
+| `SET` option | Effect on the key's TTL |
 |---|---|
-| `EX s` / `PX ms` | set to a new lifetime |
-| `KEEPTTL` | kept as it is; a key that had none still has none |
-| none | removed: the key never expires |
+| `ex=seconds` / `px=ms` | Sets a fresh lifetime from now |
+| `keepttl=True` (`KEEPTTL`) | Preserves the key's current TTL; if it had none, it still has none |
+| *(omitted)* | Removes the TTL — the key now lives forever (`-1`) |
 
-In redis-py: `r.set(key, value, ex=300)` or `r.set(key, value, keepttl=True)`.
+```python
+# Keep the remaining time on an existing cache entry:
+r.set(key, payload, keepttl=True)
 
-Which one is right depends on what the write means. Refreshing a cache entry from the
-database can start a new five minutes; a small edit to an entry that should still expire
-on schedule keeps its TTL.
+# Or assign a fresh 5-minute lifetime (e.g. for a brand-new cache entry):
+r.set(key, payload, ex=300)
+```
+
+Which option you choose depends on what the write means. A small in-place patch to an
+already-cached page usually wants `keepttl=True` so it still expires on its original
+schedule; populating a cache miss needs `ex=300` so the new key actually gets an
+expiry.
 
 ## Common traps
 
-- **KEEPTTL on a key that wasn't there.** It keeps "no expiry" too: a page cached for
-  the first time this way never expires.
-- **SET, then EXPIRE.** It restores the TTL, but a crash between the two calls leaves
-  the page for ever; the check counts EXPIRE commands on cache keys.
+- **Using `keepttl=True` on a key that didn't exist.** `KEEPTTL` preserves whatever
+  expiry the key had — and for a brand-new key, that is "no expiry". A cache miss
+  written with `keepttl=True` ends up with `TTL == -1` and lives forever.
+- **Calling `SET` then `EXPIRE`.** Splitting the write and expiry into two commands
+  creates a crash window between them; if the worker dies in the gap, the page never
+  expires.
 
 ## Try it
 
-`main.py` updates the price of events 0 to 50 to 44. Events 0 to 49 are cached with a
-TTL of 300 s before the run; event 50 is not cached. Change `update_price` so that after
-the run every `cache:event:*` page shows price 44 and still expires within 300 seconds,
-each written in a single command.
+Before the run, events `0` through `49` are cached in Redis with a 300-second TTL, while
+event `50` is brand new and not cached yet. `main.py` loops over events `0` through `50`
+and calls `update_price(event_id, 44)`, which currently uses a plain `r.set(...)` and
+strips every TTL.
+
+Update `update_price` so that every `cache:event:*` key (both the 50 existing ones and
+the newly cached event `50`) holds price `44`, still expires within 300 seconds, and is
+written in a single `SET` command with no separate `EXPIRE`.
 
 ### What to look for
 
-The starter prints `51 cached events will never expire`; your version prints 0. In the
-Keys tab every page has a TTL between 1 and 300 s.
+The starter prints `51 cached events will never expire`; your fixed version should print
+`0 cached events will never expire`. In the **Keys** tab, all 51 `cache:event:*` keys
+should show a TTL between `1` and `300` seconds.
+

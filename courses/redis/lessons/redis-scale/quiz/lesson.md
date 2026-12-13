@@ -81,10 +81,19 @@ quiz:
     explanation: "Replication is asynchronous: the primary acknowledges a write and streams it afterwards, so writes in that gap exist only on the dead primary. Sentinel promotes the replica with the most replicated data, which narrows the gap but cannot close it. A snapshot is only used for the initial full sync, not for every write. AOF on the replicas makes the replicas durable, not the primary's unreplicated tail. `WAIT` tells a client whether its write reached a replica, and `min-replicas-to-write` limits how long a cut-off primary keeps accepting writes."
 ---
 
-Each question describes a system and asks what to run it on, or what happens to it when a
-machine fails. Before you answer, ask what each topology adds over one server: copies of
-the data, someone to promote a copy, or a way to split the data. Then ask what it still
-cannot do, and what the client has to know.
+Choosing a Redis topology is an engineering trade-off, not a ladder where you always climb
+to the most complex option. Each layer solves a specific bottleneck and introduces its own
+operational rules:
 
-The lessons of this track ran each failure on a real topology: a stale replica, a cut-off
-primary, a killed primary, a migrating slot and a dead shard.
+| Topology | What it solves | What it still cannot do |
+|---|---|---|
+| **Primary + replicas** | Offloads read traffic and keeps hot copies of the dataset | No automatic failover; replicas are read-only and lag asynchronously |
+| **Replicas + Sentinel** | Adds automated failure detection, quorum-based promotion, and client discovery | Still bounded by one primary's RAM and single-threaded write throughput |
+| **Redis Cluster** | Splits memory and writes across primaries (16,384 hash slots), each with replicas | Multi-key operations require one slot; clients must handle redirects and partial outages |
+
+Across this track, you ran five real failure modes against live topologies: a stale
+replica, a partitioned primary, a killed primary, a migrating slot, and a dead shard.
+
+In the five scenarios below, match each workload to the simplest topology that meets its
+requirements, and reason through what actually happens when a machine or network link
+fails.

@@ -45,83 +45,99 @@ hints:
 - "Budget the connections first (maxclients split between the processes), then choose a wait long enough for the queue of requests to drain."
 ---
 
-Under normal traffic the gigtix web worker is fine. On sale night it fails half its requests
-with two errors nobody has seen before:
+Under steady traffic, gigtix's async web workers look healthy. The minute a tour goes on
+sale, 200 requests hit Redis concurrently and two-thirds of them fail with two different
+connection errors:
 
 ```text
 redis.exceptions.MaxConnectionsError: Too many connections
 redis.exceptions.MaxClientsReachedError: max number of clients reached
 ```
 
-Both are about connections, and they come from opposite ends.
+Both errors mean "no connection available," but they come from opposite ends of the wire.
 
-### Two limits
+## Two limits: the pool and the server
 
-A redis-py client doesn't own a connection; it borrows one from its **connection pool**
-for each command (or pipeline) and gives it back. A command that takes 30 ms holds its
-connection for 30 ms. With 200 requests in flight, 200 connections are wanted at once.
+A `redis-py` client does not hold one socket open per request; it borrows a connection
+from its **connection pool** for each command (or pipeline) and returns it when the reply
+arrives. When each command takes 30 ms over a busy network, 200 concurrent tasks try to
+hold 200 sockets simultaneously — colliding with two ceilings:
 
-- **The pool's limit**, `max_connections`: a `ConnectionPool` opens connections on demand
-  up to this number (100 by default in redis-py 8.2) and raises `MaxConnectionsError`
-  past it. It never waits.
-- **The server's limit**, `maxclients` in `redis.conf` (10,000 by default, often much less
-  in managed services and containers, and capped by the process's file-descriptor limit).
-  Past it, Redis accepts the connection only to reply `-ERR max number of clients
-  reached` and close it.
+- **Client-side (`max_connections`):** the default `ConnectionPool` opens sockets on
+  demand up to `max_connections` (100 by default in `redis-py` 8.2). The 101st concurrent
+  caller immediately raises `MaxConnectionsError` — it never waits.
+- **Server-side (`maxclients`):** `redis.conf` caps total simultaneous clients across
+  every process talking to Redis (10,000 by default, often much lower in containers or
+  managed tiers, and bounded by `ulimit -n`). Past `maxclients`, Redis accepts the TCP
+  connection only to reply `-ERR max number of clients reached` and close it.
 
 ```text
-3 worker processes   each with a pool of 100
-        |
-        v  up to 300 connections
-      Redis   maxclients 64
+3 worker processes x pool(100) = up to 300 connections
+                  │
+                  ▼
+     Redis (maxclients = 64) ──► -ERR max number of clients
+
+With BlockingConnectionPool(max_connections=20, timeout=5):
+3 workers x 20 = 60 <= 64 (4 slots left for admin/monitoring)
+200 tasks ──► [queue in worker] ──► 20 connections ──► Redis
 ```
 
-The server's limit is shared by every process of every service that talks to it, so a
-pool size is a budget: `maxclients` divided between all the processes that connect, with
-room left for admin tools, replicas and monitoring.
+Sizing a pool is therefore a **budgeting exercise**: divide `maxclients` across every
+worker process and service sharing that Redis, leaving headroom for replicas, monitoring,
+and admin CLI sessions.
 
-### Waiting instead of failing
+## Queuing bursts with `BlockingConnectionPool`
 
-A `BlockingConnectionPool` has the same `max_connections`, but when every connection is
-busy the caller waits for one to come back, up to `timeout` seconds, and only then raises
-`ConnectionError`. Short bursts queue in your process instead of failing:
+Once a worker's pool is capped to its budget (say, 20 connections), a burst of 200
+concurrent requests needs to **wait** briefly for a socket to come back instead of
+failing immediately. `BlockingConnectionPool` enforces the same `max_connections` cap,
+but queues callers up to `timeout` seconds before raising `ConnectionError`:
 
 ```python
 pool = redis.BlockingConnectionPool.from_url(
-    url, max_connections=..., timeout=...)
-r = redis.Redis(connection_pool=pool)  # one per process
+    url, max_connections=20, timeout=5, decode_responses=True
+)
+r = redis.Redis(connection_pool=pool)
 ```
 
-The wait has to be long enough for the queue to drain: requests ahead of you × time per
-request ÷ connections. A wait that is too short just moves the failure. The sync and
-asyncio clients have the same two pool classes and behave the same
-way.
+Both `redis` (sync) and `redis.asyncio` provide `BlockingConnectionPool` with the same
+interface. Size `timeout` so the queue has time to drain:
 
-### The task
+`queue drain time ≈ (requests × commands_per_request × latency) / max_connections`
 
-This run's Redis accepts at most 64 clients, and the lab adds 30 ms of network latency to
-every command. `main.py` handles 200 requests at once as asyncio tasks; each reads an event
-and increments `views:total`. In production three copies of this worker share the server,
-so each may use at most 20 connections.
+Here, 200 requests × 2 commands (`GET` + `INCR`) × 30 ms ÷ 20 connections is ~0.6 seconds,
+so a multi-second `timeout` (such as 5 seconds) absorbs the burst comfortably.
 
-Change the client so that all 200 requests succeed and the process never opens more than
-20 connections.
+> [!TIP]
+> Remember to clean up both the client (`await r.aclose()`) and the pool
+> (`await pool.disconnect()`) when an async process shuts down.
 
 ## Common traps
 
-- **Raising `max_connections` until the errors stop.** One process then fits; three don't,
-  and the server's error replaces the pool's.
-- **A blocking pool with a short `timeout`.** The requests at the back of the queue still
-  fail, now with "No connection available".
-- **A client per task or per request.** Each has its own pool, so the budget is gone
-  before the first request finishes.
+- **Raising `max_connections` to silence `MaxConnectionsError`.** That pushes the failure
+  onto Redis (`MaxClientsReachedError`) and starves sibling worker processes.
+- **Setting `timeout` too low on `BlockingConnectionPool`.** Tasks at the back of the
+  queue still time out waiting for a slot, raising `ConnectionError: No connection
+  available`.
+- **Creating a new `Redis` client per request or task.** Each client allocates its own
+  pool, bypassing your per-process connection budget immediately.
 
 ## Try it
 
-Run the starter and read the error counts it prints. Then replace its pool.
+This lab's Redis runs with `maxclients 64` and 30 ms of network latency on every command.
+`main.py` launches 200 concurrent `asyncio` tasks (`handle`), each calling `GET` on an
+`event:*` key and `INCR` on `views:total`. Three copies of this worker share the server in
+production, giving this process a budget of **at most 20 connections**.
+
+1. Run the starter and inspect the `errors:` summary to see both `MaxConnectionsError`
+   and `MaxClientsReachedError`.
+2. Replace `redis.Redis.from_url(...)` in `main()` with a `BlockingConnectionPool.from_url`
+   capped at `max_connections=20` and a `timeout` long enough to drain the 200-request
+   burst, then pass `connection_pool=pool` to `redis.Redis(...)`.
 
 ### What to look for
 
-The starter fails about two thirds of the requests: 100 with the pool's error, the rest
-with the server's. A good run succeeds 200 times through no more than 20 connections; the
-waiting costs about 200 requests × 2 commands × 30 ms ÷ 20 connections, roughly 0.6 s.
+The starter fails roughly two-thirds of the 200 requests. Your updated program should
+print `errors: none` and `{"ok": 200, "failed": 0}`, leave `views:total` at `200`, and
+never open more than 20 connections to Redis.
+

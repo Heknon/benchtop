@@ -66,57 +66,98 @@ hints:
 - "Give each kind of data its own key, named after the object it belongs to, or put the login time inside the profile hash."
 ---
 
-Redis keys live in one flat namespace, and every key has one **type**, fixed by the
-command that created it: SET makes a string, HSET a hash, LPUSH a list, SADD a set. Each
-command works on one type. Ask for the wrong one and Redis refuses:
+Three services share one Redis server. The accounts team stores each user's profile as
+a hash at `user:101` (`name`, `email`, `plan`). Later, another team adds a login
+tracker that writes the latest login timestamp with `SET user:101 1765500000`. Their
+deploy looks completely healthy — until the accounts service starts throwing errors on
+every page load and every profile vanishes.
+
+### Why `WRONGTYPE` shows up in the wrong service
+
+Redis has a single flat keyspace with no tables or schemas. Every key holds one
+**type** — `string`, `hash`, `list`, `set`, `zset`, or `stream` — determined by the
+command that created it (`SET` creates a string, `HSET` a hash, `LPUSH` a list, `SADD`
+a set). Type-specific commands refuse to run on a mismatched key:
 
 ```text
 WRONGTYPE Operation against a key holding the wrong kind of value
 ```
 
-Nothing stops two parts of a system from choosing different types for the same key.
-Usually it is two teams: one stores user profiles as hashes at `user:<id>`, another
-records the last login at `user:<id>` too, as a string. The second team's SET doesn't
-fail. **SET replaces any key, whatever its type**, so the profile is silently gone, and
-the error shows up later, on the next HGETALL, in the first team's code.
-
-`TYPE key` tells you what a key holds (`string`, `hash`, `list`, `set`, `zset`,
-`stream`, `none`), and `r.type(key)` in redis-py.
-
-### Names that say what a key is
-
-The usual convention is `object:id`, with a further segment for each separate piece of
-data about that object:
+The trap is that **`SET` does not care what type the key used to be**. Running `SET` on
+an existing hash silently deletes the hash and replaces it with a string:
 
 ```text
-user:101               hash     the profile (name, email, plan)
-user:101:last_login    string   a Unix timestamp
-recent:101             list     recently viewed events, newest first
+  accounts: HSET user:101 name Ana ... -> hash (ok)
+  login:    SET  user:101 1765500000   -> string (hash wiped!)
+  accounts: HGETALL user:101           -> WRONGTYPE error!
 ```
 
-One prefix per kind of data, one type per prefix. It makes collisions unlikely, and it
-makes keys findable: SCAN with `MATCH user:*:last_login`, access rules per prefix (ACLs),
-memory reports per prefix. The other way to avoid a second key is to store the value
-inside the structure that already exists: `HSET user:101 last_login 1765500000`.
+The writer that caused the collision never sees an error; the next reader expecting the
+original type takes the crash. The same error also happens when a reader simply uses
+the wrong command for a key's type — for example, calling `SMEMBERS` (a set command) on
+a key created with `LPUSH` (a list).
+
+### Inspecting types and using matching commands
+
+You can check what a key actually holds with `r.type(key)`, which returns `"string"`,
+`"hash"`, `"list"`, `"set"`, `"zset"`, `"stream"`, or `"none"` if the key doesn't
+exist. Each type has its own read/write family:
+
+```python
+# Hash: field/value pairs
+r.hset("user:101", mapping={"name": "Ana", "plan": "pro"})
+r.hgetall("user:101")              # {'name': 'Ana', 'plan': 'pro'}
+
+# List: ordered sequence (newest first with LPUSH)
+r.lpush("recent:101", "event:8")
+r.lrange("recent:101", 0, 9)       # ['event:8', ...]
+```
+
+### Naming keys so services don't collide
+
+The standard Redis convention is `object:id`, adding a colon-separated segment for each
+distinct piece of data belonging to that object:
+
+```text
+  Key                   Type     What it holds
+  --------------------------------------------------------
+  user:101              hash     Profile (name, email, plan)
+  user:101:last_login   string   Unix timestamp of last login
+  recent:101            list     Recently viewed events
+```
+
+Following **one prefix per kind of data, one type per prefix** prevents accidental
+overwrites and makes keys easy to inspect, audit, and restrict with ACLs. Alternatively,
+when a new attribute belongs to an existing hash, you can store it as another field
+inside that hash (`r.hset("user:101", "last_login", ts)`) instead of creating a second
+key.
 
 ## Common traps
 
-- **Fixing the reader instead of the writer.** Catching WRONGTYPE, or deleting the key
-  and starting over, hides that one service destroys another's data.
-- **Two readers, two types.** A list read with SMEMBERS fails the same way; agree on
-  the type with whoever writes the key.
+- **Catching `WRONGTYPE` in the reader.** Swallowing the error or deleting the key in
+  the reader hides the real bug: another service is silently destroying your data. Fix
+  the colliding writer instead.
+- **Mismatched reader commands.** Calling `SMEMBERS` on a list key throws `WRONGTYPE`
+  even when nobody overwrote it. Always match your read commands to the type the owner
+  writes (`LRANGE` for lists, `HGETALL` for hashes, `SMEMBERS` for sets).
 
 ## Try it
 
-`main.py` plays three services. Before the run Redis holds five profiles, `user:101` to
-`user:105`, as hashes. Change `record_login` and `recently_viewed` so that:
+Before the run, Redis is seeded with five user profile hashes (`user:101` through
+`user:105`). `main.py` simulates three services: `record_login` currently overwrites
+`user:{user_id}` with `r.set(...)`, `viewed` pushes events into the list
+`recent:{user_id}`, and `recently_viewed` reads `recent:{user_id}` with `r.smembers`.
 
-- no command gets WRONGTYPE,
-- the profiles stay hashes with all their fields,
-- logins are still recorded, and recently viewed events stay lists,
-- the program reports `{"pages": 5, "errors": 0}`.
+Fix `record_login` and `recently_viewed` so that:
+
+1. No command returns `WRONGTYPE`.
+2. All five `user:101`..`user:105` profiles remain hashes with their original fields.
+3. Logins are still recorded without clobbering profiles, and `recent:*` keys stay lists.
+4. The program prints `{"pages": 5, "errors": 0}`.
 
 ### What to look for
 
-The starter prints five WRONGTYPE errors, and the Keys tab shows `user:101` as a string.
-With your fix the profiles are hashes after the run and the Commands tab has no errors.
+The starter prints five `WRONGTYPE` errors and leaves `user:101` as a `string` in the
+**Keys** tab. After your fix, all five profiles stay `hash` keys, `recent:*` keys are
+`list` keys, and the **Commands** tab shows zero errors.
+

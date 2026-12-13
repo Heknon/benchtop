@@ -83,64 +83,79 @@ hints:
 - "None of these reads depends on another's answer, so they can all go in one batch."
 ---
 
-The home page of a ticketing site shows 40 event cards. For each card the code reads
-the event, its seats left, its price, its trending score and whether the user marked it
-as a favourite: five commands, 200 in all. On a laptop, with Redis on the same machine,
-the page renders in 20 ms. In production, with Redis in another availability zone, it
-takes most of a second.
+The home page of a ticketing site renders 40 event cards. For each card, the code reads
+five pieces of data from Redis — event details (`HGETALL`), seats left (`GET`), price
+(`GET`), trending score (`ZSCORE`), and whether the user favourited it (`SISMEMBER`) —
+200 commands in total. On a laptop with Redis on `localhost`, the page renders in
+20 ms. In production, with Redis in another availability zone 2 ms away, the exact same
+code takes nearly a full second.
 
-### The cost is the waiting, not the work
+### Why waiting on the network dominates
 
-Redis runs each of these reads in about a microsecond. What takes time is the **round
-trip**: the command travels to the server, the reply travels back, and only then does
-redis-py send the next command. With a 2 ms network delay each way, every round trip
-costs at least 4 ms, and 200 of them cost 0.8 s, whatever the server does. The evidence
-run measured 200 SETs at 2 ms RTT: 0.586 s one at a time, 0.007 s in one batch.
+Redis executes each of those reads in a few microseconds. What burns the clock is the
+**network round-trip time (RTT)**: your app sends one command, waits for the packet to
+reach Redis and the reply to travel back, and only then sends the next command.
+
+With 2 ms of latency each way, every round trip costs at least 4 ms. Multiply that by
+200 sequential commands and you spend 800 ms doing nothing but waiting on the wire. Over
+a 2 ms link, 200 sequential commands can take well over half a second, while sending
+all 200 in a single batch finishes in under 10 ms:
 
 ```text
-one at a time          pipelined
-cmd ->                 cmd cmd cmd ... cmd ->
-      <- reply                 <- reply reply ... reply
-cmd ->
-      <- reply         (one wait, however many commands)
-...  200 waits
+  one at a time               pipelined
+  cmd 1 ->                    cmd 1, cmd 2, ... cmd 200 ->
+        <- reply 1                  <- reply 1 ... reply 200
+  cmd 2 ->
+        <- reply 2            (1 round trip for 200 commands)
+  ... 200 round trips
 ```
 
-### Pipelines
+### Batching commands with a pipeline
 
-A **pipeline** queues commands on the client and sends them in one write; Redis runs
-them in order and the client reads all the replies at once.
+A **pipeline** buffers commands on the client and flushes them to Redis in a single
+network write. Redis executes them in order and sends all replies back together, which
+`pipe.execute()` returns as a Python list in the exact order you queued them:
 
 ```python
 pipe = r.pipeline(transaction=False)
 pipe.get("seats:3")
 pipe.hgetall("event:3")
-seats, event = pipe.execute()       # replies in the order the commands were queued
+seats, event = pipe.execute()   # replies match queued order
 ```
 
-`transaction=False` is a plain batch. With the default (`True`), redis-py wraps the
-batch in MULTI/EXEC, so no other client's command runs in the middle; you need that
-only when the commands must apply together, and it is not what makes a pipeline fast.
-A pipeline is not atomic otherwise: other clients' commands can run between yours.
+Notice `transaction=False`. By default (`transaction=True`), `redis-py` wraps the batch
+in `MULTI`/`EXEC` so no other client's commands can interleave with yours. That
+guarantees atomicity when you need it, but it is **not** what makes pipelining fast.
+For independent reads, `transaction=False` avoids unnecessary `MULTI`/`EXEC` overhead;
+just remember that a plain pipeline is not atomic, so other clients' commands may run
+between yours.
 
-Batching works when the commands don't depend on each other's replies. When they do (read
-an id, then fetch what it points to), batch each step: one round trip per step, not per
-item. Multi-key commands such as `MGET seats:1 seats:2 ...` batch reads of one type in
-a single command.
+Pipelining works whenever commands don't depend on each other's replies. If step 2 needs
+an ID returned by step 1, use two pipelines — one round trip per step instead of one
+per item. When all reads are plain strings, multi-key commands like
+`MGET seats:0 seats:1 ...` also collapse many lookups into one command.
 
 ## Common traps
 
-- **A pipeline per item.** A pipeline with 5 commands, executed 40 times, is still 40
-  round trips.
-- **Executing inside the loop.** `pipe.execute()` belongs after the loop.
+- **Creating a pipeline inside the loop.** Building and executing a 5-command pipeline
+  for each of the 40 cards still takes 40 round trips instead of 1.
+- **Calling `pipe.execute()` inside the loop.** Queue every card's commands in the loop
+  first, then call `pipe.execute()` once after the loop finishes and slice the flat
+  reply list into groups of 5.
 
 ## Try it
 
-The lab adds 2 ms each way between `main.py` and Redis. Change `render_home` so that the
-page's 200 reads take at most 10 round trips and the program finishes within 1 s,
-with the same cards.
+This lab adds 2 ms of network delay each way between `main.py` and Redis. Currently,
+`render_home()` loops over `EVENT_IDS` (`range(40)`) and makes 5 separate Redis calls
+per card (200 round trips).
+
+Refactor `render_home()` to batch those reads with a pipeline so that all 200 reads
+complete in at most 10 round trips and the program finishes in under 1 second, returning
+the exact same card list and JSON summary.
 
 ### What to look for
 
-The starter prints a render time of about a second; yours a few milliseconds. In the
-Commands tab, your reads share one batch number.
+The starter prints a render time around a second; your pipelined version should drop to
+a few milliseconds. In the **Commands** tab, all 200 reads should share a single batch
+number.
+

@@ -53,89 +53,80 @@ hints:
 - "`allow` should return `count <= LIMIT` where `count` comes from the ZCARD in that transaction."
 ---
 
-A **rate limiter** answers "may this user make another request now?" The textbook Redis
-version is a counter per user that expires:
+Every public API eventually needs a **rate limiter** to keep a single client from starving everyone else. The classic Redis implementation looks deceptively simple—increment a per-user counter and set a TTL on the first request:
 
 ```python
 count = r.incr(f"rl:{user}")
 if count == 1:
-    r.expire(f"rl:{user}", 60)   # first request starts the clock
+    r.expire(f"rl:{user}", WINDOW_S)  # first request starts the clock
 return count <= LIMIT
 ```
 
-It works in every test, and fails in production in a way nobody notices at first. `INCR`
-and `EXPIRE` are two round trips. If the process dies, times out or is redeployed between
-them, the counter exists with no TTL. It never resets, and once it passes the limit that
-user is refused for ever. On this lab, a limiter key whose EXPIRE never ran had TTL −1
-(`docs/evidence/client_patterns.out`).
+It passes every unit test and then breaks silently in production. `INCR` and `EXPIRE` are two separate network round trips. If the web worker times out, crashes, or gets killed during a deploy right after `INCR` executes on Redis, the `EXPIRE` command never arrives. That key now lives forever with a TTL of `-1`. Once the counter passes `LIMIT`, that user is permanently locked out until an engineer manually deletes their key:
 
 ```text
-INCR rl:u1      -> 1     (reply late; the handler times out)
-EXPIRE rl:u1 2           never sent
-...an hour later
-INCR rl:u1      -> 4381  refused
+u1 request 1                      Redis
+INCR rl:u1 ─────────────────────▶ 1 (no TTL set yet!)
+  (reply held 1.5 s; 0.5 s timeout fires -> request dies)
+EXPIRE rl:u1 2   <-- never sent!
+... 2 seconds later ...
+INCR rl:u1 ─────────────────────▶ 11 (refused forever!)
 ```
 
-The fix is to make the counting and the expiry reach Redis as one unit. A transaction
-(`MULTI ... EXEC`, which redis-py's `pipeline(transaction=True)` sends in one write) runs
-all of its commands or none of them, so a request that dies after sending it leaves a key
-with its TTL. Setting the TTL on every request is harmless too, as long as it travels with
-the INCR.
+Sending the update and the expiration together inside a single `MULTI`/`EXEC` transaction (`r.pipeline(transaction=True)`) eliminates that crash window. All queued commands travel in one write and Redis executes either all of them or none of them—even if the client disconnects before reading the reply. Refreshing the TTL on every request is cheap and ensures no key can ever be stranded without one.
 
-### Fixed and sliding windows
+### Why fixed windows let bursts slip through
 
-A counter that resets at fixed moments (`rl:u2:<minute>`, or an expiry started by the first
-request) allows bursts of twice the limit around a reset: the limit just before the
-boundary, and again just after it.
+Even with atomic expiry, a fixed-window counter (whether aligned to clock boundaries or started by the first request) has a boundary loophole. With a limit of 10 requests per 2 seconds, a client can send 10 requests at `t=1.75 s` and 10 more at `t=2.05 s`—right after the window resets—pushing 20 requests through in 300 ms:
 
 ```text
-         limit 10 per 2 s
- t=1.75 s  ██████████  10 allowed      window 0
- t=2.05 s  ██████████  10 allowed      window 1   20 in 0.3 s
+            limit = 10 per 2 s
+t=1.75 s   ██████████  10 allowed  (window 0)
+t=2.05 s   ██████████  10 allowed  (window 1) -> 20 in 0.3 s!
 ```
 
-A **sliding window** counts requests in the last N seconds, whenever "now" is. In Redis that
-is a sorted set per user, with each request's timestamp as its score:
+A **sliding window log** closes that loophole by counting requests over the trailing `WINDOW_S` seconds from *now*. Store each user's request timestamps in a sorted set (`rl:<user>`) with the timestamp as the score, and run four commands inside one `MULTI`/`EXEC` pipeline:
 
-| Step | Command | Why |
+| Step | Command | Purpose |
 |---|---|---|
-| forget old requests | `ZREMRANGEBYSCORE rl:u2 0 <now − window>` | entries older than the window no longer count |
-| record this one | `ZADD rl:u2 <now> <unique member>` | the member must be unique, or two requests in the same microsecond count as one |
-| count | `ZCARD rl:u2` | requests in the last window, this one included |
-| expire | `PEXPIRE rl:u2 <window ms>` | an idle user's set disappears |
+| 1. Prune | `ZREMRANGEBYSCORE rl:u2 0 <now - window>` | Drop entries older than the trailing window |
+| 2. Record | `ZADD rl:u2 <now> <unique_member>` | Log this request with a unique member ID |
+| 3. Count | `ZCARD rl:u2` | Count how many requests fall in the trailing window |
+| 4. Expire | `PEXPIRE rl:u2 <window_ms>` | Clean up idle users automatically |
 
-All four go in one transaction. This version also counts refused requests, so a client that
-keeps hammering stays refused until it slows down; a Lua script can record only the allowed
-ones. A token bucket in Lua is the other common design.
+In `redis-py`, `pipeline(transaction=True)` wraps the four commands in `MULTI`/`EXEC` and returns their replies in order:
 
-### The task
+```python
+p = r.pipeline(transaction=True)
+p.zremrangebyscore(key, 0, now - WINDOW_S)
+p.zadd(key, {f"{now:.6f}-{uuid.uuid4().hex[:6]}": now})
+p.zcard(key)
+p.pexpire(key, WINDOW_S * 1000)
+count = p.execute()[2]
+```
 
-`allow(user)` has a limit of 10 requests per 2 s. `main.py` sends:
-
-1. 10 requests from u1, where the lab delays Redis's reply to the first command by 1.5 s; the
-   handler's 0.5 s timeout fires and that request is dropped. A window later, 5 more.
-2. One request from u2 just after a 2-second boundary, then 10 just before the next boundary
-   and 10 just after it.
-
-Change `allow` so that every `rl:*` key expires whatever happens to a request, u1 is allowed
-its 5 requests a window later, and u2 gets at least 10 requests and never more than 10 in any 2 s.
-Keep the keys under `rl:`.
+> [!NOTE]
+> Adding the request before calling `ZCARD` also counts rejected requests, which keeps an aggressive client throttled until it backs off. If you only want to count *allowed* requests—or want lower memory usage at high throughput—implement the check in a Lua script (sliding-window log or token bucket).
 
 ## Common traps
 
-- **`INCR` then `EXPIRE` in two calls.** The run above leaves `rl:u1` with no TTL.
-- **A counter per fixed window.** Always expires, but lets nearly twice the limit through in
-  a third of a second, whether the window is on the clock or started by the first request.
-- **Non-unique sorted-set members.** `ZADD rl:u2 <now> <now>` overwrites a member when two
-  requests share a timestamp, and the user gets more than the limit.
+- **Sending `INCR` and `EXPIRE` in two round trips.** If the first request times out before `EXPIRE` is sent, `rl:u1` has no TTL (`-1`) and locks `u1` out permanently.
+- **Using a fixed-window counter.** Even with an atomic TTL, a burst straddling the window reset slips up to 2× the limit through in milliseconds.
+- **Using the raw timestamp as the sorted-set member.** Two requests arriving in the same microsecond (or with the same formatted timestamp) overwrite each other in `ZADD` instead of counting as two separate requests; always append a unique suffix like `uuid.uuid4().hex[:6]`.
 
 ## Try it
 
-Run the starter and open the Keys tab: look at the TTL of `rl:u1`. Then fix the expiry, run
-again, and move to a sliding window.
+In `main.py`, `allow(user)` enforces `LIMIT = 10` requests per `WINDOW_S = 2` seconds using a client with `socket_timeout=0.5`. The starter code does separate `r.incr(key)` and `r.expire(key, WINDOW_S)` calls. The traffic harness runs two tests:
+
+1. **`u1` timeout test:** `u1` sends 10 requests, and the lab delays Redis's reply to the very first command by 1.5 s so the handler's 0.5 s timeout fires mid-request. After waiting a full window (`2.3 s`), `u1` sends 5 more requests.
+2. **`u2` boundary burst test:** `u2` sends 1 request just after a 2-second boundary, then 10 requests just before the next boundary and 10 just after it (21 requests total).
+
+Run the starter first and check `rl:u1`'s TTL in the Keys tab. Then rewrite `allow(user)` (leaving the traffic harness untouched) using a sliding-window sorted set inside `r.pipeline(transaction=True)` so that:
+
+1. Every `rl:*` key has a TTL even when a request times out mid-flight.
+2. `u1` gets all 5 requests allowed after waiting a window.
+3. `u2` gets at least 10 requests allowed overall and never more than 10 within any 2-second span.
 
 ### What to look for
 
-The first INCR shows `held 1500 ms` in the Commands tab, and with the starter no EXPIRE
-follows it. With a transaction, MULTI, the commands and EXEC arrive in one round trip, and
-the Keys tab shows each `rl:*` key with a TTL of at most 2 s.
+In the starter run, the first `INCR` shows `held 1500 ms` in the Commands tab with no `EXPIRE` after it, leaving `rl:u1` with no TTL in the Keys tab and locking `u1` out (`0/5` allowed later). After your fix, `MULTI`, the four sorted-set/expiry commands, and `EXEC` travel together in one round trip, every `rl:*` key in the Keys tab has a TTL of at most 2 seconds, `u1` gets `5/5`, and `u2` never exceeds 10 requests in any 2-second window.

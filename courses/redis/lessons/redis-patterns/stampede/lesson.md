@@ -75,85 +75,74 @@ hints:
 - "For the spread, give each page a TTL of a few seconds plus a random extra: `px=int((3 + random.uniform(0, 2)) * 1000)`."
 ---
 
-A page that is read 200 times a second is cached for a few seconds. When its key expires,
-the next read misses and queries the database. So does every other read that arrives
-before the first one has put the page back, and a query takes 100 ms. In those 100 ms, 20
-readers have missed and 20 queries are running for the same row. That is a **cache
-stampede** (also called dogpiling): the cache works except at the moment it matters most.
+A hot event page gets 200 requests per second and sits in Redis with a short TTL. While the key is alive, the database is completely idle. Then the TTL hits zero. The very next request misses and starts a 100 ms database query. Before that query finishes, 19 more requests for the same page arrive, miss the same empty key, and launch 19 more identical queries. That sudden pile-up is a **cache stampede** (or dogpiling): the cache fails at the exact moment traffic is heaviest.
 
-It gets worse when many pages were cached at the same moment, after a deploy, a restart or
-a warm-up job. With the same TTL they also expire at the same moment, and the database
-gets every page's stampede at once. On this lab, 1,000 reads of 50 keys that had just
-expired made 686 database calls instead of 50 (`docs/evidence/client_patterns.out`).
+Worse still, caches are often populated in a batch—after a deploy, a Redis restart, or a warm-up script. When 20 pages are written at the same millisecond with the same 3-second TTL, all 20 keys vanish at the exact same millisecond three seconds later, sending every page's stampede to the database together:
 
 ```text
-t=0       warm-up: SET cache:event:1..20 EX 3     all at once
-t=3.000   all 20 keys expire together
-t=3.001   200 readers: GET -> nil, 200 database queries
-t=3.100   200 SETs of the same 20 pages
+t=0.000  warm-up: SET cache:event:1..20 EX 3     all at once
+t=3.000  all 20 keys expire in the same millisecond
+t=3.001  200 readers: GET -> nil -> 200 DB queries
+t=3.101  200 SETs of the exact same 20 rows
 ```
 
-### Two fixes, for two problems
+### Two problems, two fixes
 
-**One rebuild per key.** The first reader to miss takes a short lock, rebuilds, and
-releases it. The others see the lock is taken, wait a little and read the cache again:
+Stopping a stampede completely requires solving both the per-key pile-up and the synchronized expiry:
+
+1. **Single-flight rebuilds (per-key lock with double-checking).** When a reader misses, it tries to claim a short-lived rebuild lock using `SET rebuild:<key> 1 NX PX 2000`. Exactly one reader wins the lock, queries the database, populates the cache, and deletes the lock. Every other reader gets `None` from `SET NX`, sleeps briefly (for example, 20 ms), and loops back to `GET` the cache key.
+
+   One subtle race remains: Reader A might finish rebuilding the page and release the lock in the tiny window *after* Reader B's `GET` returned `None` and *before* Reader B calls `SET NX`. Reader B then wins the lock on an already-fresh cache. The fix is **double-checked locking**—after acquiring the lock, run `GET` one more time before hitting the database:
+
+```text
+Reader A                          Reader B (1 ms later)
+GET cache:event:7 -> nil          GET cache:event:7 -> nil
+SET rebuild:.. 1 NX PX 2000 -> OK
+GET cache:event:7 -> nil (recheck)
+fetch_event(7) ... (100 ms)       SET rebuild:.. NX -> None
+                                  sleep 20 ms, retry GET
+SET cache:event:7 <row> PX <jit>  ...
+DEL rebuild:..                    GET cache:event:7 -> hit!
+```
+
+   In `redis-py`, the lock acquisition and bounded wait loop look like this:
 
 ```python
-if r.set(f"rebuild:{key}", "1", nx=True, px=2000):  # 1 reader
-    ...query, SET the page, DEL the lock...
-else:
-    time.sleep(0.02)     # then GET the page again
+if r.set(f"rebuild:{key}", "1", nx=True, px=2000):
+    try:
+        cached = r.get(key)  # recheck after winning the lock
+        if cached is not None:
+            return json.loads(cached)
+        ...  # query DB, SET cache key with jittered TTL
+    finally:
+        r.delete(f"rebuild:{key}")
 ```
 
-The lock has a TTL (`px=2000`) so that a reader that crashes mid-rebuild doesn't leave a
-lock behind that stops everyone from rebuilding. The waiters need a limit too: if no page
-appears after a couple of seconds, a waiter queries the database itself rather than
-hanging.
+   Always put a TTL (`px=2000`) on the rebuild lock so a crashed worker never wedges the key, and bound the waiter loop (for example, 100 retries × 20 ms ≈ 2 s) so a reader falls back to the database rather than hanging forever if a rebuild stalls.
 
-**Spread the expiry.** Add a random part to each TTL (**jitter**), so pages written
-together expire over a window instead of the same millisecond. Jitter doesn't stop one hot
-key's stampede; the lock does. The lock doesn't stop the database getting 20 rebuilds in
-the same instant; jitter does.
+2. **TTL jitter (spread expirations over a window).** Adding a random offset to each key's TTL (`CACHE_TTL + random.uniform(0, 2)`) spreads synchronized writes across a 2-second window. Jitter and locks solve different halves of the problem: jitter prevents 20 keys from expiring in the same millisecond, while the lock prevents 10 readers of one expired key from all hitting the database at once.
 
-A third family keeps serving the old value while one reader refreshes it ahead of expiry
-(a logical expiry stored next to the value, or refreshing early with some probability).
-It needs the same "only one refresher" rule.
-
-### The task
-
-`main.py` warms 20 pages, waits until they have all expired, then starts 200 readers at
-the same instant (10 per page). The database query takes 100 ms. Change `get_event` so
-that:
-
-- each expired page is rebuilt by one reader while the others wait for it (at most 50
-  database queries in the whole run),
-- every reader still gets its page, without errors,
-- pages cached together get TTLs at least 1 s apart (keep them between 3 and 5 s, so the
-  run's wait stays short),
-- any lock key you create has a TTL.
-
-Leave the traffic part of `main.py` as it is: it prints the report the checks read.
+> [!TIP]
+> For ultra-hot keys where even a 100 ms wait is too slow, teams often store a soft logical expiry inside the cached payload and let one background worker refresh the key early while continuing to serve the slightly stale value—still using a `SET NX` lock so only one worker refreshes at a time.
 
 ## Common traps
 
-- **A lock with no TTL.** The first crash during a rebuild blocks that page until someone
-  deletes the key by hand.
-- **Waiting for ever.** If the rebuilder dies, waiters that loop without a limit hang the
-  request. Bound the wait.
-- **Not reading the cache again once you hold the lock.** The reader before you may have
-  rebuilt the page and released the lock between your GET and your `SET NX`; rebuilding it
-  again is one more query for nothing, and with 200 readers it happens often.
-- **Jitter alone.** It spreads 20 pages over 2 seconds, but each page still gets 10
-  simultaneous rebuilds.
+- **Taking a rebuild lock with `SET NX` and no TTL.** If the rebuilder crashes before `DEL`, the lock stays forever and waiters spin until they time out.
+- **Spinning without a retry cap.** Waiters must have a maximum wait time and fall back to the database if the cache never fills.
+- **Skipping the second `GET` after acquiring the lock.** Under 200 concurrent readers, a second reader frequently acquires the lock right after the first finishes and releases it; without rechecking the cache, it runs a pointless duplicate query.
+- **Using jitter without a lock.** Spreading 20 keys across 2 seconds still lets all 10 concurrent readers of each individual key stampede the database when that key expires.
 
 ## Try it
 
-Run the starter and filter the Commands tab on client `eventdb`. Then add the lock, run
-again, and add the jitter.
+`main.py` warms 20 pages (`db:event:1` through `db:event:20`) in parallel, prints the spread of their TTLs, waits for all 20 keys to expire, and then releases 200 concurrent readers (10 per page) behind a `threading.Barrier`. Each `eventdb.fetch_event` call takes 100 ms. Right now, `get_event` does plain cache-aside with a fixed `CACHE_TTL = 3`, so all 20 keys expire together and all 200 readers stampede the database.
+
+Run the starter first to see the burst, then update `get_event` (leaving the traffic harness below it untouched) so that:
+
+1. Only one reader per expired key queries the database while the other readers wait and read the rebuilt value (at most 50 total `eventdb` queries across warm-up and burst).
+2. Every reader returns the right event with zero errors, and waiters have a bounded retry loop.
+3. Every `SET ... NX` lock includes a TTL (`px=...`), and the lock is released in a `finally` block.
+4. Cached pages get jittered TTLs spread at least 1,000 ms apart—keep them between 3 s and 5 s (`px=int((3 + random.uniform(0, 2)) * 1000)`) so the lab's expiry wait stays fast.
 
 ### What to look for
 
-With the starter, the burst sends a query per reader. With the lock, `SET rebuild:... NX`
-returns OK once per page and nil for the others, and the `eventdb` rows drop to one per page
-after the warm-up. The first output line shows the TTLs the warm-up left: one value repeated
-20 times, or a range.
+In the starter run, the first output line shows all 20 warm-up TTLs clustered within a few milliseconds, and filtering the Commands tab on client `eventdb` shows roughly 220 `HGETALL` queries (20 for warm-up + ~200 for the burst). After your fix, the warm-up TTL range spans over 1,000 ms, `SET rebuild:... NX` succeeds once per key during the burst while other readers loop on `GET`, and total `eventdb` queries drop to around 40.

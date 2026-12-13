@@ -49,55 +49,85 @@ hints:
 - "Compare a COUNT of 10, 1,000 and 200,000: how many round trips, and how long does each SCAN take?"
 ---
 
-`KEYS hold:*` looks harmless in development, where Redis holds a few hundred keys. In
-production it walks **every key in the database in one command**, and Redis runs one
-command at a time: while KEYS runs, every other client waits. On this lab's evidence run,
-`KEYS user:99999*` over a million keys took 175 ms and found 11 keys. A login that
-normally takes a millisecond took 175.
-
-### SCAN: a cursor over the keyspace
-
-`SCAN cursor MATCH pattern COUNT n` looks at about `n` slots of the keyspace, returns the
-keys among them that match, and a cursor for where to continue. You start at cursor 0
-and stop when Redis hands back 0. Each call is short, and other clients' commands run in
-between.
+`KEYS hold:*` feels harmless on a laptop with a few hundred keys. Ship it to
+production, and it turns into a site-wide outage. Over a million keys, a single `KEYS`
+call can block Redis for 175 ms just to return 11 matches. Because Redis runs one
+command at a time, every login, cart read, and checkout request stalls behind it:
 
 ```text
-SCAN 0     MATCH hold:* COUNT 1000  ->  cursor 81920, []
-SCAN 81920 MATCH hold:* COUNT 1000  ->  cursor 12288, [hold:event:17]
-...
-SCAN 4095  MATCH hold:* COUNT 1000  ->  cursor 0,     [hold:event:3]
+  KEYS (blocks everyone):
+  [============== KEYS hold:* (175 ms) ==============][GET]
+
+  SCAN (short slices, other clients run in between):
+  [SCAN][GET][SET][SCAN][GET][INCR][SCAN][GET]...
 ```
 
-MATCH filters *after* the keys are read, so a batch can be empty even though matches
-remain: in the evidence run, one SCAN call returned 0 of 11 matching keys. The cursor,
-not the batch, says when you are done. redis-py's `scan_iter(match=..., count=...)` keeps
-calling SCAN until the cursor is 0.
+### Walking the keyspace incrementally with `SCAN`
 
-SCAN guarantees that a key present for the whole scan is returned at least once; a key
-can be returned twice, so collect into a set if you count. `COUNT` trades round trips
-for the length of each call: 10 (the default) means 20,000 round trips here.
+`SCAN cursor MATCH pattern COUNT n` inspects roughly `n` slots of Redis's internal hash
+table, returns the matching keys from that slice plus a new cursor, and immediately
+yields the command loop back to other clients.
 
-### Seeing it: SLOWLOG
+You start at cursor `0` and keep passing back the cursor Redis returns until it hands
+back `0` again:
 
-Redis records every command that ran longer than `slowlog-log-slower-than` microseconds
-(10,000 by default; this lesson sets 5,000) in the **slow log**. `SLOWLOG GET` shows each
-entry with its duration and arguments. It is the first place to look when every client
-sees the same latency spike.
+```text
+  SCAN 0     MATCH hold:* COUNT 1000 -> 81920, []
+  SCAN 81920 MATCH hold:* COUNT 1000 -> 12288, [hold:event:17]
+  ...
+  SCAN 4095  MATCH hold:* COUNT 1000 -> 0,     [hold:event:3]
+```
+
+Three rules matter when using `SCAN`:
+
+1. **Empty batches don't mean you're done.** `MATCH` filters *after* Redis reads the
+   slice, so a call often returns `[]` even when matches remain later in the table.
+   Only `cursor == 0` signals the end.
+2. **Duplicates are possible.** If Redis resizes its hash table while you scan, a key
+   can be visited twice. `SCAN` guarantees every key present throughout the scan is
+   returned *at least once*, so collect results into a `set` if you are counting them.
+3. **Tune `COUNT` for the middle ground.** The default (`10`) means 20,000 tiny round
+   trips over 200,000 keys; setting `count=200000` turns `SCAN` right back into one
+   blocking `KEYS` command. A value around `500`–`1000` keeps each call sub-millisecond
+   while finishing in a couple hundred round trips.
+
+In `redis-py`, `r.scan_iter(match=..., count=...)` manages the cursor loop for you and
+yields every matched key until the cursor returns to `0`:
+
+```python
+matches = set(r.scan_iter(match="cart:*", count=1000))
+```
+
+### Spotting blocking commands with `SLOWLOG`
+
+Redis automatically logs any command whose execution time exceeds
+`slowlog-log-slower-than` microseconds (10,000 us / 10 ms by default; this lab sets
+5,000 us / 5 ms). Running `SLOWLOG GET` shows the exact command, arguments, and
+duration. Whenever all clients see a synchronized latency spike at the same moment, the
+slow log is the first place to check.
 
 ## Common traps
 
-- **One SCAN call.** It returns a slice, often nothing, and the report says 0.
-- **COUNT as large as the keyspace.** `count=200000` is KEYS again: one long command.
-- **Counting duplicates.** SCAN may return a key twice.
+- **Calling `r.scan(0, ...)` once.** A single `SCAN` call only checks one slice and
+  often returns an empty list, making your count `0`. Always loop until cursor `0` (or
+  use `r.scan_iter`).
+- **Setting `count` as large as the keyspace.** `count=200000` forces Redis to scan
+  everything in one call, triggering the exact same stall and slow-log entry as `KEYS`.
+- **Counting duplicates in a list.** `SCAN` can return the same key more than once; use
+  a `set` when deduplicating or counting.
 
 ## Try it
 
-Redis holds 200,000 keys before the run, among them some seat holds named
-`hold:event:<n>`. Change `main.py` to count them without KEYS and without any command
-from your program taking more than 5 ms. Print `{"holds": <count>}` on the last line.
+Before the run, Redis is seeded with 200,000 keys (`session:*` and `hold:event:*`).
+`main.py` currently counts seat holds with `r.keys("hold:*")`, which blocks the server
+and trips the 5 ms slow log.
+
+Update `main.py` to count every `hold:*` key without calling `KEYS` and without any
+command exceeding 5 ms, keeping the final `{"holds": <count>}` JSON output intact.
 
 ### What to look for
 
-The starter's KEYS shows up in the slow log. Your version sends SCAN a few hundred
-times, none of them slow, and reports the same number of holds as the checker counts.
+The starter's `KEYS` command shows up in the **Slow log** check. Your fixed version
+should send a few hundred fast `SCAN` commands, trigger zero slow-log entries, and
+report the exact number of seat holds.
+

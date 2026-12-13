@@ -55,78 +55,70 @@ hints:
 - "A short Lua script: GET `request:<id>`; if it exists return it, else XADD the order, SET `request:<id>` to the new entry id with a TTL, and return the id."
 ---
 
-A caller places an order, waits 0.5 s, gets a timeout and tries again. Retrying is the
-right thing for the caller to do: a timeout might mean the order never arrived. It might
-also mean the order was placed and the reply was lost. If the service can't tell the
-second attempt from a new order, the customer gets two.
+A customer clicks **Buy**, the order service calls Redis, and 500 ms later the request times out. What should the caller do? Retry—because the packet might have been dropped before reaching Redis. The trouble is that a timeout is ambiguous: it looks identical whether the write never arrived *or* succeeded right before the reply stalled in transit. If your service cannot distinguish a retry from a brand-new order, the customer gets charged and booked twice:
 
 ```text
-caller            order service          Redis
-place(req-008) ─▶ XADD orders ... ──────▶ appended
-                  ...reply stalls 1.5 s...
-      timeout ◀── TimeoutError
-place(req-008) ─▶ XADD orders ... ──────▶ appended again
+Caller             Order service         Redis
+place(req-008) ──▶ XADD orders ... ────▶ appended (entry 1)
+                   ... reply stalls 1.5 s ...
+     timeout ◀──── TimeoutError (0.5 s)
+place(req-008) ──▶ XADD orders ... ────▶ appended AGAIN!
 ```
 
-Turning retries off doesn't fix it: the caller then reports an error for an order that
-exists. The fix is on the receiving side. An operation is **idempotent** when doing it twice
-has the same effect as doing it once. A write that isn't idempotent by nature (append an
-order, charge a card, add to a counter) becomes idempotent with an **idempotency key**: an
-id the caller chooses once per logical request and sends with every retry. The service
-remembers which ids it has handled and what it answered.
+Disabling retries is not an answer—now a dropped reply looks like a failed purchase even though the order went through. Instead, make the receiving endpoint **idempotent**: executing the same logical request twice produces the exact same side effect and return value as executing it once.
 
-### Recording the key without opening a new window
+Non-idempotent operations (`XADD` to a stream, charging a card, decrementing inventory) become idempotent when the caller generates an **idempotency key** (`request_id`) once per logical order and reuses it on every retry. The server remembers each `request_id` it has processed alongside the result it produced.
 
-The order and the record of its request id must be written as one step. Two round trips
-leave a gap a stall can fall into, and each order of the two fails differently:
+### Why two round trips still break—in either order
 
-| Steps | Stall hits after step 1 | Result |
+Checking or recording the `request_id` in a separate round trip from `XADD` opens a failure window that a timeout can fall right into:
+
+| Order of two round trips | What happens if a stall hits between step 1 and step 2 | Outcome |
 |---|---|---|
-| `XADD` the order, then `SET request:<id>` | the order exists, the id doesn't | the retry places it again |
-| `SET request:<id> NX`, then `XADD` | the id exists, the order doesn't | the retry is told "already placed"; no order |
+| 1. `XADD orders`, then 2. `SET request:<id>` | The order is in `orders`, but `request:<id>` was never saved | The retry appends a **duplicate order** |
+| 1. `SET request:<id> NX`, then 2. `XADD orders` | `request:<id>` is saved, but `XADD` never ran | The retry sees the marker and **skips placing the order** |
 
-A Lua script runs both on the server with nothing in between, and can return the earlier
-answer to a retry:
+The check, the append, and saving the idempotency record must execute as **one atomic step on Redis**. A short Lua script does all three without interleaving any other command, and returns the original stream entry ID when a retry arrives:
 
 ```lua
-local existing = redis.call('GET', KEYS[1])   -- request:<id>
-if existing then return existing end           -- a retry
-local id = redis.call('XADD', KEYS[2], '*', ...)   -- orders
+local existing = redis.call('GET', KEYS[1])       -- request:<id>
+if existing then
+  return existing                                 -- retry: return original id
+end
+local id = redis.call('XADD', KEYS[2], '*', 'request', ARGV[1], 'seat', ARGV[2], 'buyer', ARGV[3])
 redis.call('SET', KEYS[1], id, 'EX', 86400)
 return id
 ```
 
-The key needs a TTL longer than any retry can arrive (minutes for a client, a day for a
-queue that redelivers), and no longer: one key per request adds up. A retry that arrives
-while the first attempt is still running is a separate problem; the script handles it
-because Redis runs one script at a time.
+In `redis-py`, register the script once and call it with `keys=[f"request:{request_id}", "orders"]`:
 
-### The task
+```python
+place = r.register_script(LUA_PLACE)
+order_id = place(keys=[f"request:{request_id}", "orders"],
+                 args=[request_id, seat, buyer])
+```
 
-`main.py` places 20 orders, `req-000` to `req-019`, and retries each one up to three times
-after a timeout. The service's Redis client times out after 0.5 s, and the lab delays two of
-Redis's replies by 1.5 s. Change `place_order` so that:
+Give `request:<id>` a TTL long enough to outlive any realistic retry window (minutes for synchronous HTTP retries, up to 24 hours for background queues), but never store it without a TTL—one permanent key per order will eventually fill memory.
 
-- `orders` ends with exactly 20 entries, one per request id,
-- each request id is recorded under `request:<id>` with a TTL,
-- every request is confirmed (`placed` is 20).
+> [!NOTE]
+> A `MULTI`/`EXEC` transaction cannot replace Lua here because `MULTI`/`EXEC` has no conditional branching: it cannot read `GET request:<id>` and decide whether to skip `XADD` inside the same atomic step.
 
 ## Common traps
 
-- **Mark, then write.** `SET request:<id> NX` succeeds, the stall hits, and the retry finds
-  the mark and skips an order that was never written.
-- **Write, then mark.** The order is written, the stall hits before the mark, and the retry
-  writes it again.
-- **A transaction.** `MULTI` runs both commands, but it can't skip the XADD when the id
-  already exists.
+- **Mark first (`SET NX`), then `XADD`.** If a timeout or crash hits after `SET NX`, every retry thinks the order already exists and the customer's order is silently lost.
+- **`XADD` first, then `SET`.** If a timeout hits after `XADD`, the retry finds no marker and places a duplicate order.
+- **Omitting the TTL on `request:<id>`.** Idempotency keys are only needed while retries can still arrive; without a TTL they accumulate indefinitely.
 
 ## Try it
 
-Run the starter and count the entries in `orders` in the Keys tab. Find the held replies in
-the Commands tab and follow each request id.
+In `main.py`, the client uses `socket_timeout=0.5` and places 20 orders (`req-000` through `req-019`), retrying each up to 3 times on `TimeoutError` or `ConnectionError`. The lab delays two Redis replies by 1.5 s so two requests time out *after* Redis executes them. Right now, `place_order` simply calls `r.xadd("orders", ...)`, so each timed-out request gets appended twice.
+
+Run the starter first to see `orders` end up with more than 20 entries. Then update `place_order(request_id, seat, buyer)` (leaving the traffic harness untouched) using a Lua script so that:
+
+1. `orders` contains exactly 20 entries—one per `request_id`.
+2. Each `request_id` is stored under `request:<id>` with a TTL (between 60 s and 7 days, e.g., `86400`).
+3. Every retry returns the original order ID and all 20 callers get a confirmation (`placed: 20`).
 
 ### What to look for
 
-With the starter, the held command is an `XADD`, and the same request's retry is a second
-`XADD`. With the fix, the retry runs your script again and returns the entry id of the first
-attempt; `orders` holds 20 entries and there are 20 `request:*` keys.
+In the starter run, find the two held commands in the Commands tab: each is an `XADD`, followed moments later by a duplicate `XADD` for the same `request_id`, leaving 22 entries in `orders`. After your fix, the retry runs your Lua script again, hits `existing`, and returns the first attempt's entry ID without calling `XADD`; `orders` has exactly 20 entries and the Keys tab shows 20 `request:*` keys with active TTLs.

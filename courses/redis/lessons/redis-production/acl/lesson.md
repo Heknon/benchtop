@@ -82,33 +82,41 @@ hints:
 - "redis-py's `acl_setuser(name, enabled=True, passwords=[...], keys=[...], commands=[...])` builds that list for you; `ACL GETUSER gigtix-web` shows what you got."
 ---
 
-Every gigtix service connects to Redis with the same password, as the `default` user, who
-may run any command on any key. One afternoon a developer runs the web app's test suite
-against what they thought was their local Redis. Its teardown calls `FLUSHALL`. The
-orders were not local.
+Every gigtix service shares the same Redis password and connects as the `default` user,
+which can run any command on any key. One afternoon, a developer accidentally runs the web
+app's integration test suite against production instead of localhost. The teardown calls
+`FLUSHALL`, and every live order disappears.
 
-Nothing in Redis was broken: the `default` user is allowed to do that, and so is anyone
-who has its password. The fix is to stop sharing it.
+Redis did nothing wrong: `default` is a superuser. The fix is **least privilege** — giving
+each application its own ACL user limited to the exact key prefixes and commands it needs.
 
-### ACL users
+## How Redis ACL rules work
 
-Since Redis 6 a server can have many users, each with its own password and its own
-rules (`ACL SETUSER`, implemented in `acl.c`). A rule list reads left to right:
+Since Redis 6, `ACL SETUSER` lets you create per-application users with independent
+passwords, key patterns, and command permissions. Rules are evaluated left to right:
 
 ```text
 ACL SETUSER gigtix-web on >s3cret ~cache:* +get +set
-            |          |  |       |        |
-            |          |  |       |        commands it may run
-            |          |  |       key patterns it may touch
-            |          |  a password
-            |          enabled
-            the user's name
+            │          │  │       │        │
+            │          │  │       │        allowed commands
+            │          │  │       allowed key patterns
+            │          │  password
+            │          enabled
+            username
 ```
 
-Commands are granted one by one (`+get`), by subcommand (`+client|setname`), or by
-category (`+@read`, `+@write`, `+@dangerous`; `ACL CAT` lists them). `-` removes. A user
-starts with nothing: no commands, no keys. Every command is checked against both lists
-(`ACLCheckAllPerm`); a refusal is an error reply, and the connection stays open:
+A brand-new user starts with **zero permissions** — no commands and no keys. From there,
+you grant only what the service requires:
+
+- **Key patterns** (`~cache:*`, `~session:*`): glob patterns restricting which keys the
+  user may touch. In `redis-py`, pass `keys=["cache:*", "session:*"]`.
+- **Commands**: allow individual commands (`+get`, `+set`, `+del`), subcommands
+  (`+client|setname`, `+client|setinfo`), or categories (`+@read`, `+@write`; run
+  `ACL CAT` to list all categories). Prefix with `-` to subtract.
+
+Before executing any command, Redis checks **both** the command permission and every key
+argument (`ACLCheckAllPerm`). A denied command returns `-NOPERM` (which `redis-py` raises
+as `redis.exceptions.NoPermissionError`) while keeping the connection open:
 
 ```text
 GET orders:1
@@ -118,42 +126,50 @@ FLUSHALL
 command
 ```
 
-redis-py raises `NoPermissionError` for those, and `AuthenticationError` for a wrong
-password. A client authenticates as a user with `username=` and `password=`, or with
-`redis://user:password@host:port` in a URL.
+A bad password raises `AuthenticationError` instead. Clients authenticate via
+`username=` and `password=` (or `redis://user:password@host:port`).
 
-The rules should describe what the application does, so they are short and readable: the
-key families it owns and the commands its code calls. Granting `+@all` and subtracting
-the scary ones is a deny-list, and every command added to Redis later is allowed by
-default.
+> [!TIP]
+> Prefer an **allow-list** of explicit commands over `+@all -flushall -config`. A
+> deny-list breaks down every time a new Redis version introduces a command you forgot to
+> block, whereas an allow-list stays tight automatically.
 
-### The task
+## Don't forget client handshake commands
 
-`main.py` connects as the admin (`REDIS_URL`, the `default` user), creates a user for the
-web app, connects as that user with `client_name="gigtix-web"`, caches a page, stores a
-session, and then tries three things the web app has no business doing: reading an order,
-`FLUSHALL`, and `CONFIG SET`. The starter's user is as powerful as `default`, so all three
-succeed and the 20 orders are gone.
-
-Change the user's rules so that the web app can still do its job on `cache:*` and
-`session:*`, and the three attempts are refused.
+When `redis-py` connects with `client_name="gigtix-web"`, it automatically sends
+`CLIENT SETNAME` and `CLIENT SETINFO` right after `AUTH`. If your user's command list
+omits `+client|setname` (and `+client|setinfo`), the connection fails during handshake
+before your first `SET` or `GET` even runs.
 
 ## Common traps
 
-- **`~*` with a short command list.** The commands are limited, but `GET orders:1` still
-  works: keys and commands are separate lists.
-- **`+@all -flushall`.** FLUSHDB, CONFIG, DEBUG and KEYS are still allowed.
-- **Forgetting what the client library sends.** redis-py sends `CLIENT SETNAME` when a
-  `client_name` is set, and `CLIENT SETINFO`, right after authenticating; a user without
-  `CLIENT SETNAME` can't even connect.
+- **Restricting commands while leaving `keys=["*"]`.** Even if `FLUSHALL` is blocked, a
+  user with `+get` and `~*` can still read `orders:1` — key patterns and commands are
+  checked independently.
+- **Using `+@all -flushall`.** `FLUSHDB`, `CONFIG`, `DEBUG`, `ACL`, and `KEYS` remain
+  wide open. List the commands the web app actually calls instead.
+- **Omitting `+client|setname` / `+client|setinfo`.** `redis-py` sends these subcommands
+  on connect when `client_name` is set; missing them causes `NoPermissionError` on the
+  very first command.
 
 ## Try it
 
-Run the starter and read its last four lines. Then narrow the user's keys and commands
-until the attempts are refused and the job still works.
+This lab seeds 20 `orders:*` keys. `main.py` connects as `admin` (`default`), creates the
+`gigtix-web` user, reconnects as `gigtix-web` (with `client_name="gigtix-web"`), stores
+and reads `cache:*` and `session:*` keys, deletes a cache key, and then attempts three
+forbidden operations: reading `orders:1`, calling `FLUSHALL`, and calling `CONFIG SET`.
+
+1. Run the starter first: all three forbidden actions print `ALLOWED` and all 20 orders
+   are wiped.
+2. In `admin.acl_setuser("gigtix-web", ...)`, narrow `keys` to only the key prefixes the
+   web app owns (`cache:*` and `session:*`), and replace `commands=["+@all"]` with a
+   minimal allow-list covering its operations (`SET`, `GET`, `DEL`, plus `CLIENT SETNAME`
+   and `CLIENT SETINFO` for the `redis-py` handshake).
 
 ### What to look for
 
-The page and the session are stored and read back by `gigtix-web`; the three forbidden
-attempts print `refused` with a `NOPERM` message, and the Commands tab shows them as
-errors on the `gigtix-web` connection. The orders are all still there.
+`gigtix-web` stores, reads, and deletes its `cache:*` and `session:*` keys without error;
+all three forbidden attempts print `refused` with a `NOPERM` message (visible as `NOPERM`
+errors on `gigtix-web` in the Commands tab); and `orders still there: 20` confirms none of
+the orders were touched.
+

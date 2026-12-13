@@ -25,7 +25,7 @@ quiz:
     - {id: cluster, label: "Redis Cluster: three primaries, each with one replica"}
     - {id: crosssite, label: "A primary in this region and a replica in a second region"}
     answer: sentinel
-    explanation: "The data fits one server and the load is tiny, so the need is failover, not capacity. Sentinel promotes a replica on its own once a quorum agrees the primary is down and a majority of Sentinels elects a leader (`sentinel.conf`: no failover can be performed in minority), and Sentinel-aware clients follow it. A restarted single server is down until it has loaded its data, and gone if its machine is. Cluster also fails over, but adds slot routing and cross-slot limits for capacity this brief does not need. A replica in another region does not promote itself."
+    explanation: "At 6 GB and 2,000 commands/s, the workload easily fits on one Redis primary, so sharding adds complexity you do not need. Sentinel solves the actual requirement — unattended failover inside one region — once a quorum agrees the primary is unreachable and a majority of Sentinels elects a leader (`sentinel.conf`: a minority cannot fail over). A single restarted server stays down while reloading its AOF and cannot survive host loss. Redis Cluster also fails over, but adds slot routing and cross-slot restrictions for capacity this brief does not need. A cross-site replica does not auto-promote."
   - id: leaderboard
     prompt: |
       **Brief 2.** A ticket-drop service keeps live seat maps and a
@@ -38,7 +38,7 @@ quiz:
     - {id: active, label: "Two active-active sites, each taking half of the writes"}
     - {id: sentinel, label: "A primary with replicas and Sentinel, with the data compressed to fit"}
     answer: cluster
-    explanation: "Neither the memory nor the write rate fits one primary: Redis runs commands on one thread, and replicas do not take writes (they refuse them with READONLY). Cluster splits the 16,384 slots across primaries, so data and writes scale with the number of shards; each shard has its own replica for failover. Active-active does not split anything: each site holds all the data and applies every write, its own and the other site's."
+    explanation: "Redis executes commands on a single main thread per process, and replicas reject writes with `READONLY`, so neither 300 GB nor 400,000 writes/s fits cleanly on a single primary. Redis Cluster partitions the 16,384 hash slots across multiple primaries, scaling both memory and write throughput horizontally while giving each shard its own replica for failover. Active-active does not shard capacity: every active site stores the entire dataset and must apply both local and replicated writes."
   - id: payments
     prompt: |
       **Brief 3.** A payments service runs in two regions 40 ms apart, with
@@ -52,7 +52,7 @@ quiz:
     - {id: active, label: "Two active-active sites, so each region writes its own payments locally"}
     - {id: wait, label: "A primary in region A, a replica in region B, and `WAIT 1` after each payment"}
     answer: wait
-    explanation: "With a plain cross-site replica, the primary acknowledges each payment before it crosses the WAN, so a region loss takes the last few hundred milliseconds of payments with it (**Losing a region** measured tens). `WAIT 1 <timeout>` returns only once the replica has confirmed the write, at the cost of a WAN round trip, which is what the brief allows; a `WAIT` that times out must be treated as not confirmed. Sentinels all in region A die with it. Active-active replicates asynchronously too: a region loss still loses what had not crossed."
+    explanation: "Plain cross-site replication is asynchronous: the primary acknowledges each payment before it crosses the WAN, so a regional outage drops whatever was still in flight (as you measured in **Losing a region**). Calling `WAIT 1 <timeout>` after each write blocks until region B's replica confirms receipt, trading a WAN round trip (~80–100 ms) for zero lost acknowledged payments on failover — provided timeouts are treated as unconfirmed. Sentinels placed solely in region A disappear with region A, and active-active replication is still asynchronous across the WAN."
   - id: global
     prompt: |
       **Brief 4.** A fan app shows a global like count per gig and keeps each
@@ -65,36 +65,38 @@ quiz:
     - {id: cluster, label: "One Redis Cluster with half its primaries in each region"}
     - {id: separate, label: "A separate Redis per region, with the like counts added up by a nightly job"}
     answer: active
-    explanation: "Writing in both regions through an outage is what active-active is for. Counts survive it as counters that merge increments (a CRDT counter, as Redis Enterprise Active-Active documents, or one key per region summed at read time, as **Counters across sites** built), and things that must have one owner, like a basket or a lock, live in the user's home region. With a single primary, North American writes stop when the Atlantic link does. A cluster split across regions keeps some slots' primaries on the far side, and the side without a majority of primaries stops taking writes. A nightly job is far staler than a second."
+    explanation: "Accepting writes on both sides of a severed transatlantic link is the exact problem active-active solves. Global likes fit a conflict-free counter (CRDT delta merging, as Redis Enterprise Active-Active documents, or per-region keys summed on read as in **Counters across sites**), while single-owner state like a user's basket stays anchored to the user's home region. With one primary in Europe, North America loses writes during a WAN cut. A Redis Cluster stretched across two regions stalls whenever a partition leaves a side without a majority of primaries, and a nightly batch job misses the 1-second freshness requirement by hours."
 hints:
-- "For each brief, first ask what must keep working, and through what: a dead server, a dead region, a cut link."
-- "Then ask what a write costs and when it is acknowledged: one primary, every shard, a WAN round trip, or none."
+- "Start with the failure domain: what must stay writable during a dead server, a dead region, or a cut WAN link?"
+- "Then check the ceiling and cost: does the write rate fit one primary, and can the app afford a WAN round trip on every write?"
 ---
 
-Every topology is an answer to three questions: what must keep working when something
-fails, which acknowledged writes may be lost when it does, and what each write costs.
+Every Redis topology is a trade-off along four axes: **failure domain** (what can die without stopping writes), **scale ceiling** (whether data and write throughput fit one primary), **RPO** (how many acknowledged writes can be lost on failover), and **write latency** (whether writes stay local or wait on a WAN round trip).
 
-| Topology | What it adds | What it does not change |
+```text
+Need writes in both regions through a WAN cut?
+  |-- Yes -> Active-active (CRDTs + home-site locks)
+  +-- No  -> Fits in one primary's RAM & write CPU?
+               |-- No  -> Redis Cluster (sharded primaries)
+               +-- Yes -> Need a copy in a second region?
+                            |-- Yes -> Cross-site replica
+                            |          (+ WAIT for RPO=0)
+                            +-- No  -> Primary + Sentinel
+```
+
+| Topology | What it solves | What it cannot change |
 |---|---|---|
-| Primary + replicas + Sentinel | automatic failover inside a site; replicas can serve (stale) reads | one primary takes every write; asynchronous replication loses the last writes on failover |
-| Redis Cluster | data and writes split across primaries by hash slot | each shard still fails over like a replicated pair; multi-key commands need one slot |
-| Cross-site replica | a full copy in another region, local reads there | writes still cross to one primary; promotion is manual and loses what had not crossed |
-| Active-active | writes accepted in every site, through a WAN cut | conflicts: same-key writes need a merge rule; locks need one owner |
+| Primary + replicas + Sentinel | Automatic failover inside one region; replicas offload (stale) reads | One primary handles all writes; async replication still loses the last writes on failover |
+| Redis Cluster | Splits 16,384 hash slots across primaries to scale RAM and write rate | Each shard still replicates asynchronously; multi-key commands must share one slot |
+| Cross-site replica | Full copy in a second region for local reads and regional disaster recovery | Writes still cross the WAN to one primary; promotion is manual and drops in-flight writes unless paired with `WAIT` |
+| Active-active | Local writes in every region that survive a WAN partition | Concurrent writes conflict: counters need mergeable designs, and locks still need a single home site |
 
-Some mechanisms decide the answers:
+## Four constraints that decide the architecture
 
-- **Sentinel needs a majority.** A failover starts only when a quorum of Sentinels
-  agrees the primary is down and a majority of all Sentinels elects one of them to run it.
-  Where the Sentinels are placed decides which failures they can act on.
-- **Replication is asynchronous.** A primary acknowledges a write before any replica has
-  it. `WAIT numreplicas timeout` blocks the client until that many replicas confirm the
-  write, or the timeout passes.
-- **Replicas do not take writes,** and Redis runs commands on one thread per server, so a
-  primary's write rate is the ceiling of every topology with one primary.
-- **Active-active here is a simulation.** This course's lab replicates between two
-  open-source servers with last-writer-wins per key. Redis Enterprise's Active-Active is
-  built on CRDTs, with merge rules per data type (counters merge increments, sets merge
-  members); the lab does not run it, and the briefs only rely on what its documentation
-  states.
+- **Sentinel requires a majority.** Failover happens only when a quorum of Sentinels agrees the primary is down and a majority of all configured Sentinels elects a leader. Placing all Sentinels inside the primary's region means they vanish with that region.
+- **Replication is asynchronous by default.** A primary replies `OK` before replicas receive the command. `WAIT numreplicas timeout` lets you trade latency for durability by blocking until `numreplicas` confirm the write (or the timeout expires).
+- **One primary means one command thread.** Replicas refuse writes (`READONLY`), and Redis executes commands on a single thread per server. Whenever memory or write throughput outgrows one node, only sharding (Redis Cluster) scales it — active-active duplicates the full write stream on every site.
+- **Active-active is not magic.** Open-source Redis has no built-in active-active replication; this course's labs simulate it with a sync agent between two open-source servers. Redis Enterprise provides CRDT-based Active-Active databases that merge data types (such as counters, sets, and hash fields) across regions. These labs do not run Redis Enterprise, and the briefs below rely only on its documented merge semantics.
 
-Answer each brief with the cheapest topology that meets everything it asks for.
+Choose the simplest topology that satisfies every constraint in each brief.
+

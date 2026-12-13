@@ -54,78 +54,71 @@ hints:
 - "`from redis.cache import CacheConfig, TrackingMode`; a predicate like `lambda cmd, keys: all(k.endswith(':title') for k in keys)`."
 ---
 
-A page reads `event:7:title` from Redis on every view. Each read is a round trip, about
-0.2 ms on this lab and far more across a data centre, for a value that changes a few times a
-year. Caching it in the process (a dict) saves the round trip, but then nobody tells the
-process when the title does change.
+Even when a value already lives in Redis, every `GET` still pays a network round trip and consumes Redis CPU. For a hot, rarely changing key like `event:7:title`, sending thousands of identical `GET` requests per second across the network wastes bandwidth and turns Redis into a bottleneck. Storing the title in a plain Python `dict` inside your app server eliminates the round trip—until the box office renames the event and your server keeps showing the old title until the next restart.
 
-**Client-side caching** keeps a copy in the client's memory *and* has the server tell the
-client when a key it copied changes. Redis does this with **tracking**: a connection that
-has run `CLIENT TRACKING ON` is remembered for every key it reads, and when any client
-modifies one of those keys, Redis sends an **invalidation** message to the reader, which
-drops its copy. The next read goes to Redis again.
+**Client-side caching** combines local-memory speed with server-driven invalidation. When a client connects over **RESP3** and enables tracking (`CLIENT TRACKING ON`), Redis records which keys that client has read in a server-side tracking table. The moment *any* client modifies a tracked key, Redis pushes an **invalidation** message down the same connection; the client evicts its local copy, and the next read fetches the fresh value from Redis.
 
 ```text
-reader                    Redis              box office
-GET event:7:title ──────▶ notes: reader
-  (cached) ◀───────────── "Velvet Static"
-GET (from memory)
-                          ◀───────────────── SET event:7:title
-invalidate event:7:title ◀──
-GET event:7:title ──────▶ "...Hall 2"  (cached again)
+reader (RESP3)           Redis              box office
+GET event:7:title ─────▶ tracks reader
+  (stored in RAM) ◀───── "Velvet Static"
+GET (local hit, 0 RTT)
+                         ◀───────────────── SET event:7:title
+push: invalidate key ◀──
+  (drops local copy)
+GET event:7:title ─────▶ "...Hall 2"
+  (cached again)
 ```
 
-In redis-py the client manages all of it. It needs RESP3, the protocol in which Redis can
-push messages on a normal connection (`protocol=3`):
+In `redis-py`, the client handles the local cache, the `CLIENT TRACKING` handshake, and incoming invalidation pushes automatically when you pass `protocol=3` and a `CacheConfig`:
 
 ```python
-from redis.cache import CacheConfig
-r = redis.Redis.from_url(url, protocol=3,
-                         cache_config=CacheConfig())
+from redis.cache import CacheConfig, TrackingMode
+
+r = redis.Redis.from_url(
+    URL,
+    decode_responses=True,
+    protocol=3,
+    cache_config=CacheConfig(
+        tracking_mode=TrackingMode.OPTIN,
+        cache_predicate=lambda cmd, keys: ...,
+    ),
+)
 ```
 
-On this lab, 100 GETs of one key with that client reached the server once
-(`docs/evidence/client_patterns.out`).
+### Choosing what to cache (and what to skip)
 
-### The options
+Tracking is not free. Redis holds a tracking entry for every key a client caches (bounded by `tracking-table-max-keys`), and every write to a tracked key triggers an invalidation message to every client watching it.
 
-| `CacheConfig(...)` | Default | What it controls |
+That makes **read-heavy, rarely modified keys** (like event titles, feature flags, or config) ideal for client-side caching, while **write-heavy keys** (like a live `seats_left` counter decremented every 5 ms) are actively harmful to cache: the local copy is invalidated almost immediately, Redis burns CPU pushing invalidations on every sale, and your app can still read a stale count while an invalidation is in flight.
+
+`CacheConfig` lets you control both memory bounds and selectivity:
+
+| Option | Default | What it controls |
 |---|---|---|
-| `max_size` | 10,000 | entries kept in the process; beyond it, `eviction_policy` (LRU by default) drops some |
-| `tracking_mode` | `TrackingMode.PLAIN` | `PLAIN`: Redis tracks every read and the client caches every cacheable reply. `OPTIN`: only reads preceded by `CLIENT CACHING YES` are tracked. `OPTOUT`: all but reads preceded by `CLIENT CACHING NO` |
-| `cache_predicate` | none | `(command, keys) -> bool`, consulted in `OPTIN` and `OPTOUT` modes: which reads to cache. redis-py sends the `CLIENT CACHING` line for you |
+| `max_size` | `10_000` | Maximum entries kept in local memory before `eviction_policy` (LRU by default) evicts old entries |
+| `tracking_mode` | `TrackingMode.PLAIN` | `PLAIN` tracks every cacheable read; `OPTIN` tracks only reads preceded by `CLIENT CACHING YES`; `OPTOUT` tracks everything except reads preceded by `CLIENT CACHING NO` |
+| `cache_predicate` | `None` | Callback `(command, keys) -> bool` consulted in `OPTIN`/`OPTOUT` modes; `redis-py` sends `CLIENT CACHING` automatically when the predicate matches |
 
-Caching every key isn't free. Redis keeps a table of which client read which key (up to
-`tracking-table-max-keys`), and every write to a tracked key sends an invalidation. A key
-that changes as often as it is read gains nothing: the copy is gone before it is used, and
-each change costs a message. Such keys are better read from Redis every time.
-
-### The task
-
-The page shows a title that rarely changes and a seat count that changes every 5 ms
-(another service sells seats). Halfway through, the box office renames the event. Configure
-the `reader` client so that:
-
-- the title is served from the client's memory (at most 5 GETs reach Redis for 400 views),
-- the page shows the new title after the rename,
-- every seat-count read still goes to Redis (400 GETs).
-
-Keep the client name `reader`: the checks look for it.
+> [!NOTE]
+> RESP3 (`protocol=3`) is required for single-connection client-side caching because RESP2 cannot multiplex server-pushed invalidation frames onto a normal request/response connection.
 
 ## Common traps
 
-- **A dict in the process.** Fast, and stale for ever after the rename.
-- **Caching everything.** With the plain mode, the seat count is cached too: reads may be
-  served from a copy while a sale's invalidation is still on its way, and Redis sends the
-  reader a message for every sale.
+- **Caching in a plain Python dict.** Fast, but there is no server invalidation path—once the box office renames the event, your process serves the old title indefinitely.
+- **Using `TrackingMode.PLAIN` for mixed workloads.** Caching `event:7:seats_left` alongside `event:7:title` causes constant invalidation churn on every seat sale and reduces the live seat counter's freshness.
+- **Forgetting `client_name="reader"` when reconfiguring the client.** Keep `client_name="reader"` on the client constructor so the Commands tab and checks can identify your reader's traffic.
 
 ## Try it
 
-Run the starter and count the `reader` GETs. Add `protocol=3` and a `CacheConfig()`, run
-again, then pick what to cache.
+In `main.py`, a background thread simulates another service selling a seat every 5 ms (`DECR event:7:seats_left`), while the main loop renders 400 page views—reading both `event:7:title` and `event:7:seats_left` on each view. Halfway through (at view 200), the box office renames `event:7:title` to `"Velvet Static (moved to Hall 2)"`. Right now, `reader` has no client-side cache, so all 800 `GET`s hit Redis.
+
+Run the starter first and inspect the Commands tab. Then update the `reader` client configuration (leaving the traffic harness below it untouched) so that:
+
+1. `reader` uses RESP3 (`protocol=3`) and `CacheConfig` with `TrackingMode.OPTIN` (or `OPTOUT`) and a `cache_predicate` that caches only `:title` keys.
+2. `event:7:title` is served from local memory (at most 5 `GET`s reach Redis across 400 page views) and picks up the new title after the rename.
+3. Every `event:7:seats_left` read still goes straight to Redis (all 400 `GET`s).
 
 ### What to look for
 
-With caching on, the title's GETs drop to a handful; the Commands tab shows `CLIENT TRACKING`
-in the reader's handshake. With an opt-in predicate, each title read that does reach Redis is
-preceded by `CLIENT CACHING YES`, and the seat-count GETs stay at one per view.
+Filter the Commands tab on client `reader`. After enabling selective client-side caching, you will see `CLIENT TRACKING` during connection setup, `CLIENT CACHING YES` immediately before the handful of `GET event:7:title` calls (once initially, and again after the invalidation from the rename), and all 400 `GET event:7:seats_left` calls hitting Redis cleanly without tracking overhead.

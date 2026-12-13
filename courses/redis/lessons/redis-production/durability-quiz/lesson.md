@@ -64,7 +64,7 @@ quiz:
     - {id: empty, label: "Nothing: it resynchronises from the restarted, empty primary"}
     - {id: stale, label: "Its old copy, read-only, until someone promotes it"}
     answer: empty
-    explanation: "Measured on this lab: 1,000 keys on the replica before, 1,000 while the primary was down, 0 three seconds after the primary came back. A restarted primary has a new replication ID and no data, so the replica does a full sync and copies the empty dataset. If a primary runs without persistence, it must not be restarted automatically; let Sentinel promote the replica instead, or enable persistence."
+    explanation: "Without persistence, a restarted primary boots with a brand-new replication ID and an empty keyspace. When the replica reconnects, it sees the mismatched replication ID, performs a full resynchronization, and overwrites its entire dataset with the primary's empty state. Auto-restarting a persistence-less primary is a classic production footgun: either enable persistence on the primary or disable auto-restart and let Sentinel promote the replica first."
   - id: one-write
     prompt: |
       A Redis runs with `appendfsync everysec`. One kind of write, a payment
@@ -77,20 +77,29 @@ quiz:
     - {id: wait, label: "`WAIT 1 <timeout>` after the payment write"}
     - {id: bgsave, label: "`BGSAVE` after the payment write, then read it back"}
     answer: waitaof
-    explanation: "`WAITAOF numlocal numreplicas timeout` (Redis 7.2 and later) blocks only the calling client until its earlier writes are fsynced to the local AOF (and to replicas' AOFs if asked); the evidence run returned `[1, 0]`, one local fsync, no replicas asked. `WAIT` confirms replicas received the write, not that anything is on a disk. `BGSAVE` starts a snapshot in the background and returns before it is written; `always` would charge every write for one write's need."
+    explanation: "`WAITAOF numlocal numreplicas timeout` (Redis 7.2+) blocks only the calling client until its preceding writes are fsynced to the local AOF (1 local, 0 replicas here), paying the fsync cost only for payments. `WAIT` only confirms that a replica received the write in memory — not that anything hit disk. `BGSAVE` triggers an asynchronous snapshot and returns immediately before it finishes, while `appendfsync always` would penalize every non-payment write on the server."
 hints:
 - For each service, ask first what is lost if Redis comes back empty, and who notices.
 - Then match the failure you must survive (a process crash, a machine crash, a restart) with what each setting writes and when.
 ---
 
-"Is Redis a cache or a database?" has no single answer: it is whichever you configure.
-The same server binary can be a disposable cache that restarts empty in milliseconds, or a
-store that keeps every acknowledged write through a crash. What decides it is persistence
-(nothing, snapshots, an append-only file with one of three fsync policies) and topology
-(a replica, Sentinel, a cluster), and each choice costs something: forks, disk writes,
-latency on every write, or data on every failure.
+"Is Redis a cache or a database?" is the wrong question — Redis is whichever durability
+contract you configure. The same binary can act as a pure in-memory cache that restarts
+empty in milliseconds, or as a durable store that preserves every acknowledged write
+across a crash.
 
-Answer for each service what it can afford to lose, then pick the cheapest setup that
-loses no more than that. The earlier lessons give you the mechanisms: what `save` rules
-do, what the AOF writes before a reply, what each `appendfsync` flushes and when, and
-what a restart reads.
+Every step up the durability ladder carries an operational price:
+
+- **No persistence** costs zero disk I/O and zero fork pauses, but every restart starts
+  from an empty keyspace.
+- **RDB snapshots** produce compact point-in-time backups, but fork memory overhead and
+  lose any writes since the last completed snapshot.
+- **AOF** narrows the loss window dramatically (down to a single write or per-command
+  `WAITAOF`), at the cost of continuous disk writes and `fsync` latency.
+- **Replication** protects against a dead host, but interacts sharply with persistence
+  when a primary restarts.
+
+For each scenario below, work backwards from the failure budget: identify what the
+service can afford to lose on a process crash, a power cut, or a restart, then pick the
+lightest mechanism that guarantees it.
+

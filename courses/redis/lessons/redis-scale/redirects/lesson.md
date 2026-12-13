@@ -62,67 +62,101 @@ hints:
 - "`AskError` and `MovedError` carry `host` and `port`; `MovedError` is a subclass of `AskError`, so catch it first."
 ---
 
-A cluster is resharded while it serves traffic: an operator adds a node, or moves slots off
-a busy one. The unit that moves is the slot, and moving a slot takes time, key by key. For
-a while, some of its keys are on the old node and some on the new one. Every client that
-reads those keys has to cope.
+An operator adds a new shard or rebalances a hot node while your cluster is serving live
+traffic. Resharding moves one hash slot at a time, and moving a slot happens **key by
+key** over several seconds. Midway through, half of a slot's keys are still on the old
+node while the other half are already on the new node.
 
-The two nodes tell clients where to go, with two different replies:
+## ASK vs MOVED redirects
+
+Redis Cluster uses two distinct redirect replies to guide clients through a live
+migration without downtime:
 
 ```text
-migrating (node-2)              importing (node-1)
-GET item:{hot}:17 -> "stock 17" (still here)
-GET item:{hot}:42 -> ASK 6093 10.0.0.5:21000
-                                ASKING
-                                GET item:{hot}:42 -> "stock 42"
-... migration ends: node-1 owns slot 6093
-GET item:{hot}:9  -> MOVED 6093 10.0.0.5:21000
-                                GET item:{hot}:9  -> "stock 9"
+migrating (node-2)            importing (node-1)
+GET item:{hot}:17 -> "stock 17"  (still on node-2)
+GET item:{hot}:42 -> ASK 6093 <node-1>
+                              ASKING
+                              GET item:{hot}:42 -> "stock 42"
+--- migration finishes: node-1 now owns slot 6093 ---
+GET item:{hot}:9  -> MOVED 6093 <node-1>
+                              (reload slot map)
+                              GET item:{hot}:9  -> "stock 9"
 ```
 
-- **ASK** comes from the node the slot is leaving, for a key it no longer has. It means
-  "for this one request, try the other node". The client sends `ASKING` and then the
-  command to that node, which would otherwise answer `MOVED` back, since it does not own
-  the slot yet. The client does **not** update its slot map: the next key of that slot may
-  still be on the old node.
-- **MOVED** means the slot belongs to another node now. The client updates its map (redis-py
-  reloads the whole map with `CLUSTER SLOTS`) and sends everything for that slot there.
+The difference between the two is critical:
 
-A client that follows neither sees errors; a client that treats ASK like MOVED moves its
-map too early and is sent back and forth between the two nodes.
+- **`ASK <slot> <host:port>` is one-shot (temporary).** The migrating node (`node-2`)
+  sends `ASK` when a single key has already moved to the importing node (`node-1`), while
+  slot 6093 itself still belongs to `node-2`.
+  - Send `ASKING` followed immediately by the command **on the same TCP connection** to
+    `node-1`. `ASKING` sets a one-command flag telling `node-1` "serve this importing slot
+    for my next command." Without `ASKING`, `node-1` rejects the read with `MOVED` back to
+    `node-2`.
+  - **Do not update your slot map.** Other keys in slot 6093 are still on `node-2`.
+- **`MOVED <slot> <host:port>` is permanent.** Once every key finishes moving, ownership
+  flips to `node-1`. The next request to `node-2` returns `MOVED`, telling the client to
+  refresh its slot map (`CLUSTER SLOTS` / `CLUSTER SHARDS`) and route all future commands
+  for slot 6093 directly to `node-1`.
+
+## Handling redirects in Python
+
+If you handle `ASK` manually in a custom client, use a non-transactional pipeline on the
+importing node so `ASKING` and `GET` travel over the same socket, and **catch
+`MovedError` before `AskError`** (in `redis-py`, `MovedError` inherits from `AskError`):
+
+```python
+except redis.exceptions.MovedError:
+    seen["moved"] += 1
+    load_slots()
+    return node(slot_map[slot]).get(key)
+except redis.exceptions.AskError as e:
+    seen["ask"] += 1
+    pipe = node(f"{e.host}:{e.port}").pipeline(transaction=False)
+    pipe.execute_command("ASKING")
+    pipe.get(key)
+    return pipe.execute()[1]
+```
+
+Alternatively, `redis.cluster.RedisCluster` handles both `ASK` and `MOVED` automatically.
+If you use `RedisCluster`, you can still count exact redirects sent by the cluster via
+`rc.info("errorstats", target_nodes=RedisCluster.PRIMARIES)`, which reports
+`errorstat_ASK` and `errorstat_MOVED` counts on each primary.
 
 | Environment variable | What it is |
 |---|---|
-| `REDIS_CLUSTER_URL` | one node of this run's cluster |
-| `REDIS_PASSWORD` | the password of every node |
-
-### The task
-
-The 200 `item:{hot}:<n>` keys are all in slot 6093 (the hash tag), on `node-2`. `main.py`
-reads random items for 7 seconds with a small home-made cluster client. While it runs,
-the lab migrates slot 6093 to `node-1`: half the keys move after about 3 s, the rest at
-about 5 s, when the slot changes owner. Make the reader work through the migration, and
-print one JSON line with:
-
-- `reads`: reads that returned an item; `errors`: reads that did not (0 is the goal);
-- `ask` and `moved`: how many ASK and MOVED replies your program received.
-
-Fix the home-made client, or replace it with `redis.cluster.RedisCluster`; the counts are
-needed either way.
+| `REDIS_CLUSTER_URL` | address of one node in this cluster |
+| `REDIS_PASSWORD` | password for every node in the cluster |
 
 ## Common traps
 
-- **Treating ASK as MOVED.** The map points at node-1 while node-1 does not own the slot yet;
-  node-1 answers MOVED back to node-2.
-- **Sending ASKING on a different connection** from the command. `ASKING` is a flag on the
-  connection for its next command only.
+- **Updating the slot map on `ASK`.** Pointing slot 6093 at `node-1` before migration
+  completes makes `node-1` bounce every request for unmigrated keys back to `node-2` with
+  `MOVED`.
+- **Sending `ASKING` and `GET` as separate calls.** A connection pool can hand them two
+  different sockets; `ASKING` only applies to the next command on the *same* connection.
+- **Catching `AskError` before `MovedError`.** Because `MovedError` is a subclass of
+  `AskError` in `redis-py`, putting `except AskError:` first swallows `MovedError` and
+  stops your client from ever updating its slot map.
 
 ## Try it
 
-Run the starter: its first error is printed. Handle that reply, and run it again.
+200 keys (`item:{hot}:0` through `item:{hot}:199`) all live in slot 6093 on `node-2`.
+`main.py` reads random items for 7 seconds using a small custom cluster client. While it
+runs, the lab migrates slot 6093 to `node-1`: half the keys move around 2.5–3 s, and the
+rest finish around 4.5–5 s when ownership switches to `node-1`.
+
+1. Run the starter first and inspect the `AskError` it prints once keys start moving.
+2. Either add `AskError` handling to `get()` in `main.py` (sending `ASKING` + `GET` on the
+   same connection to `e.host:e.port`, without reloading `slot_map`), or switch to
+   `RedisCluster` and diff `INFO errorstats` before and after the loop.
+3. Keep the final JSON line reporting `reads`, `errors` (`0` is the goal), `ask`, and
+   `moved`.
 
 ### What to look for
 
-In **Commands**, filter on `GET`: up to about 3 s everything is answered by `node-2`. Then
-some `GET`s on `node-2` end in `ASK`, each followed by `ASKING` and the `GET` on `node-1`.
-At about 5 s one `GET` ends in `MOVED`, and from then on every read goes to `node-1`.
+In the **Commands** tab, filter on `GET`: for the first ~2.5 s, every `GET` succeeds on
+`node-2`. Then `GET`s for migrated keys return `ASK` on `node-2`, each immediately
+followed by `ASKING` and `GET` on `node-1`. Around 5 s, a single `GET` on `node-2` returns
+`MOVED`, the client reloads its slot map, and every read after that goes straight to
+`node-1`.

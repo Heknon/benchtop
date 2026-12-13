@@ -55,69 +55,102 @@ hints:
 - "`CONFIG SET appendonly yes` creates the file (a background rewrite writes the current data into it first; `aof_rewrite_in_progress` in `INFO persistence` goes back to 0 when it is done)."
 ---
 
-The previous lesson turned the append-only file on. One setting decides most of what it
-costs and most of what it protects: `appendfsync`, how often Redis forces the file to the
-disk.
+An engineer runs a quick benchmark comparing `appendfsync always`, `everysec`, and `no`
+for gigtix's orders service. All three policies print the exact same throughput, so the
+team shrugs and turns on `always` — "maximum safety for free!" Two weeks later, when AOF
+is actually enabled in production, single-client write latency spikes and order throughput
+drops sharply.
 
-Writing to a file and having it on the disk are different things. `write(2)` hands the
-bytes to the operating system's page cache and returns at once; the kernel writes them to
-the device some seconds later. `fsync(2)` waits until the device confirms. Redis appends
-to the AOF before it replies to the client (`flushAppendOnlyFile` in `aof.c`), and
-`appendfsync` chooses when it calls `fsync`:
+To choose `appendfsync` on purpose, you need to understand the gap between writing bytes
+to a file and forcing them onto physical storage.
 
-| `appendfsync` | fsync | A process crash loses | A machine or OS crash loses |
+## OS page cache vs disk `fsync`
+
+Calling `write(2)` copies bytes into the operating system's **page cache** in RAM and
+returns immediately; the kernel flushes dirty pages to disk asynchronously later. Calling
+`fsync(2)` blocks until the storage device confirms the bytes are durable on disk.
+
+Redis appends every write command to the AOF (`write(2)`) before replying `+OK` to the
+client. `appendfsync` decides when `fsync(2)` runs:
+
+```text
+SET order:1 ...
+   │
+   ▼
+Redis executes in RAM ──► write(2) to OS page cache
+                              │
+   ┌──────────────────────────┴───────────────────────────┐
+   │ always:   fsync(2) NOW, then reply OK                │
+   │ everysec: reply OK; background thread fsyncs ~1/sec  │
+   │ no:       reply OK; OS flushes whenever it chooses   │
+   └──────────────────────────────────────────────────────┘
+```
+
+| `appendfsync` | When `fsync(2)` runs | Process crash (`kill -9`) loses | Power cut / OS crash loses |
 |---|---|---|---|
-| `always` | before replying, for the writes of each event-loop pass | nothing | nothing acknowledged |
-| `everysec` (default) | once a second, in a background thread | nothing | about the last second (up to two if the disk is slow) |
-| `no` | when the kernel decides (often 30 s) | nothing | everything the kernel hadn't written yet |
+| `always` | every event-loop pass, before replying | nothing | nothing acknowledged |
+| `everysec` (default) | once per second on a background thread | nothing | up to ~1 s (up to 2 s if disk stalls) |
+| `no` | whenever the OS flushes (often ~30 s) | nothing | everything unflushed in page cache |
 
-The second column is why `everysec` passed the `kill -9` in the previous lesson: the
-process died, the page cache didn't. The third column is where the policies differ.
+Because a `kill -9` kills the Redis process without clearing the OS page cache, all three
+policies survive a process crash equally well. The real trade-off is between **power-cut
+durability** and **per-write latency**.
 
-`always` makes one fsync per pass of Redis's event loop, so many clients writing at
-once share each fsync. One client writing one command at a time pays for an fsync on
-every write. That is the case to measure, because it is the worst one, and it is how a
-simple order handler behaves.
+Under `always`, Redis calls `fsync` once per event-loop pass. Many concurrent writers
+amortize that cost across one `fsync`, whereas a single synchronous writer — like an order
+handler issuing one `SET` at a time — pays a full disk `fsync` on every single write.
 
-For a single write that must be on disk before you answer, Redis 7.2 and later also have
-`WAITAOF numlocal numreplicas timeout`: it blocks the calling client until its earlier
-writes are fsynced locally and/or on replicas, whatever `appendfsync` says. That pays the
-price per important write instead of on every write.
+> [!TIP]
+> If only a few critical writes (like payments) must be on disk before you reply, keep
+> `appendfsync everysec` globally and call `WAITAOF 1 0 <timeout>` (Redis 7.2+) after
+> those specific writes to pay the `fsync` cost only when you need it.
 
-### The task
+## Enabling AOF before benchmarking
 
-`main.py` measures orders per second for one client writing one order at a time under
-each policy, prints the numbers, picks a policy with a simple rule and applies it. Its
-numbers are wrong: all three policies come out the same, and the rule then recommends
-`always`, which is free if the measurement is to be believed.
+Redis happily accepts `CONFIG SET appendfsync always` even when `appendonly` is `no` —
+there is simply no AOF file to flush, so all three policies measure identically. When you
+turn AOF on at runtime with `CONFIG SET appendonly yes`, Redis starts a background rewrite
+to create the initial file; wait until `aof_rewrite_in_progress` in `INFO persistence`
+returns to `0` before benchmarking:
 
-The orders service's requirements:
-
-- a crash of the Redis process must not lose an acknowledged order;
-- on a power cut, losing up to a second of orders is acceptable, because the replica in
-  the other rack has them.
-
-Fix the measurement so that it measures what each policy costs, report the three
-throughputs with `always_vs_everysec` (their ratio) and the policy you recommend, and
-leave the server running with that policy.
+```python
+r.config_set("appendonly", "yes")
+while r.info("persistence")["aof_rewrite_in_progress"]:
+    time.sleep(0.05)
+```
 
 ## Common traps
 
-- **Measuring a setting that has nothing to act on.** `appendfsync` is accepted, and
-  reported by `CONFIG GET`, while `appendonly` is `no`.
-- **Measuring with a pipeline or many clients.** Writes batched in one event-loop pass
-  share one fsync, which hides the cost a single synchronous writer pays.
-- **Choosing `always` because it sounds safest.** It protects against a failure the
-  requirements accept, at a price in latency on every write.
+- **Benchmarking `appendfsync` with `appendonly no`.** `CONFIG SET appendfsync` succeeds
+  silently even when AOF is off, making `always` look just as fast as `everysec`.
+- **Pipelining the benchmark.** Batching commands into one event-loop pass lets dozens of
+  writes share a single `fsync`, hiding the worst-case latency a sequential writer pays.
+- **Picking `always` by default.** If your failure budget already tolerates a 1-second
+  window on a power cut (for instance, because a replica in another rack has the writes),
+  `always` taxes every write for durability you did not need.
 
 ## Try it
 
-Run the starter and look at the three numbers. Then make the measurement honest and run
-it again.
+`main.py` benchmarks single-client sequential writes (`WRITES = 1500` per policy, two
+interleaved rounds) under `always`, `everysec`, and `no`, then chooses `recommended` and
+persists it. Right now all three numbers come out identical because AOF is never enabled.
+
+The orders service's durability requirements:
+- A Redis process crash must lose zero acknowledged orders.
+- A power cut may lose up to ~1 second of orders (a replica in another rack holds them).
+
+1. Run the starter and observe that `always`, `everysec`, and `no` report nearly identical
+   rates, causing the script to recommend `always`.
+2. Enable AOF (`appendonly yes`) before the benchmark loop and wait for
+   `aof_rewrite_in_progress` to reach `0` so each policy actually flushes the AOF.
+3. Re-run and verify that `main.py` measures the real cost of `always`, computes
+   `always_vs_everysec`, recommends `everysec`, and leaves Redis running with
+   `appendonly yes` and `appendfsync everysec`.
 
 ### What to look for
 
-On this lab, one writer through the tap manages a few thousand orders a second with
-`everysec` or `no` and roughly half to two thirds of that with `always`; the ratio depends
-on the disk, so expect a different number on a laptop SSD or a network volume. The
-recommendation should follow from the requirements, not from the fastest number.
+With AOF active, `always` should be noticeably slower than `everysec` (`always_vs_everysec`
+below `0.85`, typically around half to two-thirds depending on disk speed), `recommended`
+should be `"everysec"`, and the server's final config should have `appendonly yes` and
+`appendfsync everysec`.
+

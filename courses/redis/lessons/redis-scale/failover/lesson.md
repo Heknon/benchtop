@@ -57,58 +57,102 @@ hints:
 - "The failover takes a few seconds (1.5 s for Sentinel to agree the primary is down, then the promotion). A retry loop needs to outlast that, not redis-py's default three quick retries."
 ---
 
-A primary can die at any time. With **Sentinel**, a few watcher processes notice
-(`down-after-milliseconds`), agree on it (the quorum), pick the best replica and promote it.
-The other replicas follow the new primary. None of that helps a client that connected to
-one fixed address: it keeps calling a dead server.
+Your order service is writing 50 orders a second when the primary's VM vanishes. Even with
+Sentinel monitoring the cluster, failover is not instantaneous: every open TCP socket to
+the dead primary breaks right away, and several seconds pass before a new primary is ready
+to accept writes.
+
+## What happens during a Sentinel failover
+
+When a primary stops responding, three things happen in sequence before writes can resume:
+
+1. **Detection (`down-after-milliseconds`).** Each Sentinel pings the primary; after 1.5 s
+   of silence (in this lab), it marks the primary subjectively down (`SDOWN`).
+2. **Quorum and election.** Once a quorum of Sentinels agrees (`ODOWN`), they elect one
+   Sentinel as leader by majority vote.
+3. **Promotion.** The leader picks the best replica (preferring the one with the highest
+   replication offset), promotes it with `REPLICAOF NO ONE`, and points the remaining
+   replicas at it.
 
 ```text
 14:02:11.120  SET order:181 -> OK            (primary)
-14:02:11.141  SET order:182 -> ConnectionError
-              ... 1.5 s: Sentinels mark the primary down, elect a leader, promote replica-2
-14:02:13.402  SET order:182 -> OK            (replica-2, now the primary)
+14:02:11.141  primary killed
+14:02:11.160  SET order:182 -> ConnectionError
+              ... ~1.5 s: SDOWN -> ODOWN -> promote replica-2
+14:02:13.402  SET order:182 -> OK            (replica-2)
 ```
 
-A Sentinel-aware client asks the Sentinels for the primary's address, and asks again when a
-connection breaks. In redis-py:
+## Retrying through the failover window
+
+`SentinelConnectionPool` automatically queries Sentinel for the new primary address when
+it opens a fresh connection after a failure. What it does **not** do is hide a 2-to-4-second
+outage inside a single `r.set(...)` call.
+
+During the switch, your code will see transient `ConnectionError`, `TimeoutError`, or
+`ReadOnlyError` (if a request hits a demoted node or a replica mid-promotion). Wrap each
+write in a **bounded retry loop** that sleeps briefly and retries the **same** order key
+until either the new primary acknowledges it or a deadline expires:
 
 ```python
-from redis.sentinel import Sentinel
+RETRYABLE = (redis.ConnectionError, redis.TimeoutError, redis.ReadOnlyError)
 
-sentinel = Sentinel(
-    [("10.0.0.5", 26379), ...],
-    sentinel_kwargs={"password": pw},   # the Sentinels' password
-    socket_timeout=0.5,
-)
-r = sentinel.master_for("lab", password=pw, socket_timeout=0.5)
+def write_order(r, key: str, timeout_s: float = 8.0) -> bool:
+    deadline = time.time() + timeout_s
+    while True:
+        try:
+            r.set(key, "paid")
+            return True
+        except RETRYABLE:
+            if time.time() > deadline:
+                return False
+            time.sleep(0.2)
 ```
 
-The pool behind `r` rediscovers the primary on reconnect. Your code still sees errors
-during the switch, and decides what to do with them.
+Retrying the same key (`order:182`) keeps the operation idempotent: if the first attempt
+timed out after the dead primary dropped off, the retry lands cleanly on the new primary
+without creating duplicate orders or leaving gaps.
+
+> [!NOTE]
+> Even with clean retries, compare your `acked` count against the `order:*` keys in Redis
+> afterward. Because replication is asynchronous, a few writes acknowledged in the final
+> milliseconds before the crash may never have reached the promoted replica.
 
 | Environment variable | What it is |
 |---|---|
-| `SENTINELS` | the three Sentinels, `host:port,...` |
-| `SENTINEL_MASTER` | the name they monitor (`lab`) |
-| `REDIS_PASSWORD` | the password for servers and Sentinels |
-| `REDIS_URL` | the primary at the start of the run |
+| `SENTINELS` | comma-separated Sentinel addresses (`host:port,...`) |
+| `SENTINEL_MASTER` | service name the Sentinels monitor (`lab`) |
+| `REDIS_PASSWORD` | password for both the Redis servers and the Sentinels |
+| `REDIS_URL` | the primary at startup (used by the starter only) |
 
-### The task
+## Common traps
 
-`main.py` writes an order every 20 ms for 12 seconds. Two to four seconds in, the lab kills
-the primary. Make the writer survive the failover:
+- **Staying on `REDIS_URL`.** A fixed URL never asks Sentinel where the new primary moved;
+  every retry keeps hitting a dead socket.
+- **Relying on default quick retries.** Three immediate retries finish in milliseconds,
+  long before Sentinel's 1.5 s `down-after-milliseconds` timer even fires.
+- **Counting a write as `acked` before `SET` returns.** Only increment `acked` after
+  `r.set(...)` succeeds, and only increment `failed` if the retry deadline expires.
+- **Retrying forever.** Always bound your retry loop so a genuinely dead cluster fails
+  cleanly instead of hanging worker threads indefinitely.
 
-- connect through Sentinel;
-- retry each write, with the **same** order id, through the failover (a few seconds), then
-  give up on that write;
-- count the writes that were acknowledged, and the ones you gave up on, and print one JSON
-  line with `acked` and `failed`.
+## Try it
 
-### What to notice in the results
+`main.py` writes an order (`order:0`, `order:1`, ...) every 20 ms for 12 seconds. Between
+2 and 4 seconds into the run, the lab kills the primary.
 
-The **Topology** tab shows the killed primary and the replica that took over. In
-**Commands**, the Node column switches from `primary` to a replica part-way through.
-Compare `acked` with the keys in Redis: Redis replication is asynchronous, so a write the
-old primary acknowledged in its last few milliseconds may never have reached the replica.
-Within this lab that loss is a handful of writes at most; in **Split brain** it is much
-larger.
+1. Run the starter first to see it crash as soon as the primary dies.
+2. Replace `redis.Redis.from_url(...)` with `Sentinel(...).master_for(...)` using
+   `SENTINELS`, `SENTINEL_MASTER`, and `REDIS_PASSWORD` (in both `sentinel_kwargs` and
+   `master_for`).
+3. Wrap each `r.set(f"order:{i}", "paid")` in a bounded retry loop (e.g., 8 seconds,
+   sleeping 0.2 s between attempts) catching `ConnectionError`, `TimeoutError`, and
+   `ReadOnlyError`.
+4. Track `acked` and `failed` and print one JSON line: `{"acked": ..., "failed": ...}`.
+
+### What to look for
+
+In the **Topology** tab, you will see the killed `primary` and the replica Sentinel
+promoted. In the **Commands** tab, the **Node** column flips from `primary` to `replica-*`
+part-way through, with a brief burst of errors during the failover window and `failed: 0`
+in your final report. In **Split brain**, you will face a harder failure: a primary that
+stays alive while partitioned from the rest of the cluster.

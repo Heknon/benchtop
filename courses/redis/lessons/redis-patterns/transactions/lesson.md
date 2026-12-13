@@ -59,75 +59,62 @@ hints:
 - "Check `qty` is a positive int and `cents` a non-negative int before building the pipeline; return False without sending anything otherwise."
 ---
 
-A checkout changes four keys: stock goes down, sold goes up, revenue goes up, and the order
-is listed. They must change together. **MULTI/EXEC** looks like the tool for it:
+A ticket checkout updates four keys at once: decrement `stock:gig-7`, increment `sold:gig-7`, add the price to `revenue:gig-7`, and append the order ID to `orders:gig-7`. Wrapping them in `MULTI`/`EXEC` (`r.pipeline(transaction=True)`) looks like a standard database transaction—if anything fails, everything rolls back, right?
 
-```python
-p = r.pipeline(transaction=True)      # sends MULTI ... EXEC
-p.decrby("stock:gig-7", 2)
-p.incrby("sold:gig-7", 2)
-p.incrby("revenue:gig-7", 9800)
-p.rpush("orders:gig-7", "o1")
-p.execute()
-```
+Not in Redis. **Redis `MULTI`/`EXEC` has no rollback.**
 
-A transaction gives you two guarantees. The queued commands run one after another with no
-other client's command in between (**isolation**), and either all of them run or, if the
-connection drops before `EXEC`, none do. It does **not** undo anything. Redis checks each
-command when it is queued only for things like an unknown command name or a wrong number
-of arguments; those abort the whole transaction. A command that fails *while running*
-(`INCRBY` on a value that isn't an integer, an operation against a key of the wrong type)
-returns an error in its slot of the EXEC reply, and every other command keeps its effect:
+### What `MULTI`/`EXEC` actually guarantees (and what it does not)
+
+A Redis transaction gives you two guarantees:
+
+1. **Isolation:** Every command queued between `MULTI` and `EXEC` runs back-to-back with no other client's command interleaved.
+2. **All-or-nothing delivery:** If the client disconnects before `EXEC` arrives, Redis discards the entire queue.
+
+What it does *not* do is undo earlier commands when a later command fails at execution time. Redis separates errors into two phases:
+
+- **Queue-time errors** (unknown command name, wrong number of arguments): Redis rejects the command immediately and aborts the entire `EXEC`.
+- **Execution-time errors** (calling `INCRBY` with `"4900.0"`, or running a list command on a string key): Redis cannot detect these until `EXEC` runs. The failing command returns an error in its slot of the reply array, and **every other command in the transaction still applies**:
 
 ```text
 MULTI
-DECRBY stock:gig-7 1           QUEUED
-INCRBY sold:gig-7 1            QUEUED
-INCRBY revenue:gig-7 4900.0    QUEUED   (fine when queued)
-RPUSH orders:gig-7 o8          QUEUED
-EXEC  -> 1) (integer) 88
-         2) (integer) 12
-         3) ERR value is not an integer or out of range
-         4) (integer) 8
+DECRBY stock:gig-7 1         -> QUEUED
+INCRBY sold:gig-7 1          -> QUEUED
+INCRBY revenue:gig-7 4900.0  -> QUEUED (syntax looks valid!)
+RPUSH  orders:gig-7 o8       -> QUEUED
+EXEC -> 1) 88
+        2) 12
+        3) ERR value is not an integer or out of range
+        4) 8   (stock, sold, and orders STILL changed!)
 ```
 
-Stock and sold changed, revenue didn't, and the order is listed. On this lab, a DECR in the
-same EXEC as a failing INCR stayed applied (`docs/evidence/atomicity.out`). redis-py raises
-the error from `execute()`, after EXEC, when the damage is done. Redis's position is that
-such errors are programming mistakes that should be caught before production; there is no
-rollback to catch them later.
+When `p.execute()` raises `redis.ResponseError` in Python, it is already too late—`stock:gig-7`, `sold:gig-7`, and `orders:gig-7` have already been modified while `revenue:gig-7` stayed untouched. Redis intentionally omits rollback because runtime command errors are treated as application bugs, and avoiding an undo log keeps the server fast and simple.
 
-### What to do instead
+### How to keep state consistent
 
-- **Validate before you queue.** Anything that could fail at run time (types, ranges, a
-  value that came from a form or another service) is checked in your code first. A bad
-  input never reaches `MULTI`.
-- **Values that are wrong but valid** (a negative quantity) don't fail at all. Only your
-  validation stops them.
-- **When the check needs data in Redis** (is there enough stock?), read it and decide in
-  one atomic step: `WATCH` (next lesson) or a Lua script.
+Because Redis will not roll back a bad command—and will happily execute a syntactically valid but nonsensical command like `DECRBY stock:gig-7 -2` (which *adds* stock!)—your application must guard the boundary:
 
-### The task
+- **Validate every input before opening the pipeline.** Check types and ranges in Python first (`isinstance(v, int) and not isinstance(v, bool)`, `qty > 0`, `cents >= 0`). If anything is invalid, return `False` without sending a single command to Redis.
+- **Keep the transaction for valid orders.** Pre-validation does not replace `MULTI`/`EXEC`; valid orders still need all four updates to execute atomically together.
 
-`main.py` runs ten orders through `checkout`. Two are bad: o5 has a negative quantity, and
-o8's price is the string `"4900.0"`. Change `checkout` so that a bad order changes nothing
-and returns False, and the good ones are still applied in one transaction each. Stock starts
-at 100.
+> [!NOTE]
+> What if validity depends on current data *inside* Redis (for example, "is `stock:gig-7 >= qty`?")? `MULTI`/`EXEC` alone cannot branch on values read mid-transaction—that requires `WATCH` optimistic locking (next lesson) or a Lua script.
 
 ## Common traps
 
-- **Catching the error after `execute()`.** The program survives, the data doesn't: three of
-  o8's four commands are applied.
-- **Accepting negative quantities.** No error anywhere, and stock goes up.
-- **Dropping the transaction.** Four separate commands can be interleaved with another
-  checkout's, and a crash between them leaves a half-applied order.
+- **Catching `redis.ResponseError` around `p.execute()` and assuming nothing changed.** Catching the exception keeps the process alive, but three of `o8`'s four writes are already committed in Redis.
+- **Only checking for errors, not business invariants.** Order `o5` passes `qty=-2` and `cents=-9800`; Redis executes `DECRBY stock:gig-7 -2` with zero errors, silently inflating stock and shrinking revenue.
+- **Forgetting that `bool` is a subclass of `int` in Python.** `isinstance(True, int)` is `True`; check `not isinstance(v, bool)` when validating integer inputs.
 
 ## Try it
 
-Run the starter and compare stock, sold and the order list in the Keys tab with the ten
-orders. Then add the validation.
+In `main.py`, ten orders (`o1` through `o10`) are passed to `checkout(order)` with `stock:gig-7` starting at `100`. Two orders are invalid: `o5` has negative `qty` and `cents` (`-2`, `-9800`), and `o8` has a float-formatted string `"4900.0"` for `cents`. Right now, `checkout` queues every order unconditionally into `r.pipeline(transaction=True)`.
+
+Run the starter first and inspect `stock:gig-7`, `sold:gig-7`, `revenue:gig-7`, and `orders:gig-7`. Then update `checkout(order)` (leaving `ORDERS` and the loop below it untouched) so that:
+
+1. Invalid orders (`qty` not a positive integer, or `cents` not a non-negative integer) send no Redis commands and return `False`.
+2. Valid orders still apply all four updates in a single atomic `MULTI`/`EXEC` transaction and return `True`.
+3. At the end of the run, `stock:gig-7` is `80`, `sold:gig-7` is `20`, `revenue:gig-7` is `98000`, `orders:gig-7` has length `8`, and the report shows `accepted: 8, rejected: 2`.
 
 ### What to look for
 
-With the starter, the EXEC for o8 shows an error but stock is 81 and the list has ten ids.
-With validation, o5 and o8 send no commands at all, and stock plus sold is 100.
+In the starter run, look at the `EXEC` for `o8` in the Commands tab: slot 3 errors with `ERR value is not an integer or out of range`, yet `orders:gig-7` ends up with 10 entries and `stock:gig-7` is `81` (corrupted by both `o5` and `o8`). After adding pre-validation, `o5` and `o8` never touch Redis, `stock + sold` equals `100`, and `revenue:gig-7` matches `20 × 4900 = 98000`.

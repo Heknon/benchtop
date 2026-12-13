@@ -69,7 +69,7 @@ hints:
 - "Put the part that identifies the cart, and only that, in braces, in both keys."
 ---
 
-On a single Redis, a cart update is one transaction:
+On a single Redis server, updating a shopping cart is a clean atomic transaction:
 
 ```python
 tx = r.pipeline(transaction=True)      # MULTI
@@ -78,54 +78,79 @@ tx.incrby("cart:42:total", 30)
 tx.execute()                           # EXEC: both or neither
 ```
 
-Run the same code against a cluster and it fails before anything is sent:
+Point that same code at a Redis Cluster and it fails before a single packet leaves Python:
 
 ```text
-CrossSlotTransactionError: All keys involved in a cluster transaction
-must map to the same slot
+CrossSlotTransactionError: All keys involved in a cluster
+transaction must map to the same slot
 ```
 
-A cluster node can only run a multi-key command, a transaction or a script when every key
-is in **one slot**, because the slot is the unit the cluster moves between nodes: two
-slots may live on two machines. The server answers `CROSSSLOT Keys in request don't hash
-to the same slot`; redis-py checks first and raises on the client.
+## Why multi-key operations need one slot
 
-`cart:42:items` and `cart:42:total` hash to different slots (the whole key is hashed). A
-**hash tag** changes what is hashed: if a key contains `{...}` with something between the
-braces, only that part goes into `CRC16(...) mod 16384`.
+In Redis Cluster, the **hash slot** is the unit of data movement: any two different slots
+may live on two different machines today, or be separated during a future reshard. Because
+Redis nodes never coordinate distributed locks or two-phase commits across machines, every
+atomic multi-key operation—`MGET`, `SUNION`, `MULTI`/`EXEC` transactions, and Lua
+scripts—requires **all participating keys to map to the exact same slot**.
+
+If you bypass client checks and send a multi-slot command to a server, Redis rejects it
+with `CROSSSLOT Keys in request don't hash to the same slot`. For transactions, `redis-py`
+catches this locally and raises `CrossSlotTransactionError`.
+
+## Co-locating keys with hash tags
+
+By default, Redis hashes the entire key string (`CRC16(key) mod 16384`), so
+`cart:42:items` and `cart:42:total` land in different slots. A **hash tag** overrides what
+gets hashed: if a key contains `{...}` with at least one character between the first `{`
+and the first `}` after it, Redis hashes **only the substring inside the braces**:
 
 ```text
-CLUSTER KEYSLOT cart:42:items        -> 6635
-CLUSTER KEYSLOT cart:42:total        -> 11155
-CLUSTER KEYSLOT {user:1}:cart        -> 10778
-CLUSTER KEYSLOT {user:1}:profile     -> 10778
-CLUSTER KEYSLOT {}x                  -> 10595   (empty braces: the whole key)
+key                   hashed part       slot
+--------------------  ----------------  -----
+cart:42:items         cart:42:items      6635
+cart:42:total         cart:42:total     11155  (different!)
+cart:{user:42}:items  user:42            3359
+cart:{user:42}:total  user:42            3359  (same slot!)
+cart:{}:42:items      cart:{}:42:items  11181  ({} ignored)
 ```
 
-Only the first `{`, and the first `}` after it, count. Whatever you put in the tag decides
-where the keys live, so it decides two things at once: which keys are kept together, and
-how evenly the keys spread over the shards.
+You can verify that two keys share a slot right in Python using `rc.keyslot(key)`:
 
-### The task
+```python
+assert rc.keyslot("cart:{user:42}:items") == rc.keyslot("cart:{user:42}:total")
+```
 
-`main.py` updates 300 carts, one transaction each: add an item to the cart's hash, add the
-price to its total, set a one-hour TTL on both. Change `cart_keys` so that each cart's
-transaction runs in the cluster and the carts still spread over the three shards. Keep
-`items` and `total` in the key names.
+> [!WARNING]
+> **Watch out for hot shards.** Whatever you put inside `{...}` determines how evenly your
+> data spreads across the cluster. Putting a constant prefix in braces—like
+> `{cart}:42:items`—makes every single cart hash to the same slot on one primary, turning
+> your three-shard cluster into a one-shard bottleneck. Always tag the high-cardinality
+> entity ID (`{user:42}` or `{42}`), never a shared prefix.
 
 ## Common traps
 
-- **One tag for everything** (`{cart}:42:items`). Every transaction works, and every cart
-  is on one node: that shard does all the work and holds all the memory.
-- **Empty braces** (`cart:{}:42:items`). `{}` is not a tag: the whole key is hashed, and the
-  two keys are in different slots again.
+- **Using one global tag (`{cart}:42:items`).** Every transaction succeeds, but all 300
+  carts land on a single primary while the other two primaries sit empty.
+- **Empty braces (`cart:{}:42:items`).** Redis ignores `{}` when nothing is between the
+  braces and falls back to hashing the whole key, triggering `CROSSSLOT` again.
+- **Tagging different substrings on the two keys.** Both keys of a cart must have the
+  exact same text inside their first `{...}` pair.
 
 ## Try it
 
-Run the starter and read the error it prints. Then change the two key names and run it
-again.
+`main.py` runs 300 cart updates (`user` 1 through 300). Each update runs a `MULTI`/`EXEC`
+transaction that increments an item in the cart's hash, adds the price to its total, and
+sets a one-hour TTL on both keys.
+
+1. Run the starter first and read the `CrossSlotTransactionError` it prints.
+2. Update `cart_keys(user)` in `main.py` to add a per-cart hash tag so a user's `items`
+   and `total` keys share a slot, while different users spread across all three shards.
+   Keep `items` and `total` in the key names.
+3. Run it again and check that both slots in the JSON output match and `failed` is `0`.
 
 ### What to look for
 
-In **Commands**, each cart is `MULTI`, `HINCRBY`, `INCRBY`, `EXPIRE`, `EXPIRE`, `EXEC` on a
-single node, and the Node column shows all three primaries, about a hundred carts each.
+In the **Commands** tab, every cart update appears as `MULTI`, `HINCRBY`, `INCRBY`,
+`EXPIRE`, `EXPIRE`, `EXEC` on a single node, with zero `CROSSSLOT` errors. Look at the
+**Node** column: all three primaries (`node-1`, `node-2`, `node-3`) should handle roughly
+100 carts each.
