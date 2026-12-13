@@ -78,73 +78,84 @@ hints:
 - "Compute both from `data`, before it goes through `wire.send`."
 ---
 
-An invoice scanner uploads PDFs. Months later, one opens as garbage. The
-store says the object is fine: it holds exactly the bytes it received. The
-damage happened before that, on the way: a bad network card, a proxy with a
-bug, a flipped bit in RAM. TCP's own checksum is 16 bits and misses some
-corruption; TLS would catch it on the wire, but not in a buggy hop that
-terminates TLS, nor before the bytes reach the socket.
+An invoice scanner uploads PDFs to S3. Months later, one opens as corrupted
+garbage. The object store insists the object is intact—it stored the exact
+bytes it received. The bit flip happened *before* storage: a flaky NIC, a buggy
+proxy terminating TLS, or bad memory along the path. TCP's 16-bit checksum is
+too weak to catch every error, and TLS only protects bytes after they reach the
+socket.
 
-The defence is a checksum computed **at the source**, sent with the bytes,
-and checked by the store before it stores anything:
+The only reliable defence is an **end-to-end checksum**: hash the original
+bytes at the source, attach the hash to the upload, and let the store reject
+anything that does not match before writing it:
 
 ```text
-original bytes ──> MD5 / SHA-256 computed here
+original bytes ──> compute Content-MD5 & SHA-256 here
       │
-  [network, proxies, ...]  ← damage happens here
+  [wire.send / proxies / network]  <-- bit flip happens here
       │
-store: hash of what arrived == hash in the request?
-      no  -> 400 BadDigest, nothing stored
-      yes -> stored
+store: md5(received) == Content-MD5?
+      no  -> 400 BadDigest (nothing stored)
+      yes -> object stored
 ```
 
-S3 offers two ways to send it:
+## Two S3 checksum mechanisms
 
-| Header | Algorithm | Notes |
+| Header | Algorithm | Compatibility |
 |---|---|---|
-| `Content-MD5` | MD5, base64 of the 16-byte digest | the original; supported by every S3 store |
-| `x-amz-checksum-crc32`, `-crc32c`, `-sha1`, `-sha256` | as named, base64 | newer; AWS checks it and keeps it with the object |
+| `Content-MD5` | base64 of the raw 16-byte MD5 digest | universal across AWS S3, Ceph RGW, StorageGRID, MinIO |
+| `x-amz-checksum-crc32`, `-crc32c`, `-sha1`, `-sha256` | base64 of named digest | newer; enforced and stored on AWS, varies on other stores |
 
-Support for the newer headers varies, and this lab shows why you check
-rather than assume. On this gateway (Ceph RGW 19.2), a PutObject whose
-`Content-MD5` did not match the body was refused with `400 BadDigest`. A
-PutObject whose `x-amz-checksum-sha256` or `x-amz-checksum-crc32` did not
-match was **stored anyway**, and HEAD and GET with checksum mode on returned
-no checksum. Send `Content-MD5` when you need the store to refuse damaged
-bytes, until you have seen your store refuse a bad `x-amz-checksum-*`.
+Always verify how your store handles the newer `x-amz-checksum-*` headers
+before trusting them. On this Ceph RGW 19.2 gateway, a mismatched
+`Content-MD5` is immediately rejected with `400 BadDigest`, whereas a
+mismatched `x-amz-checksum-sha256` or `x-amz-checksum-crc32` is silently
+accepted and stored.
 
-### Your SDK already sends one, and it does not help here
+## Why the SDK's automatic checksum is not enough
 
-Recent botocore versions add a CRC32 checksum to every upload by default
-(`request_checksum_calculation = when_supported`). It is computed from the
-bytes **botocore is given**. If they were already damaged, it faithfully
-checksums the damage, and the store accepts it (and, as above, this gateway
-does not check it at all). End to end means computed
-from the original, by your code, as early as possible:
+Recent versions of `botocore` automatically attach a CRC32 checksum to uploads
+(`request_checksum_calculation = when_supported`). That does not protect you
+here for two reasons:
+
+1. `botocore` hashes the bytes *it receives*—if corruption happened earlier in
+   your pipeline (or inside a helper like `wire.send`), the SDK faithfully
+   checksums the already-corrupted bytes.
+2. Not every store validates `x-amz-checksum-crc32`.
+
+Compute both digests from the original bytes yourself before anything touches
+them:
 
 ```python
-data = invoice(5)
-md5 = base64.b64encode(hashlib.md5(data).digest()).decode()
-s3.put_object(Bucket=bucket, Key=key, Body=data, ContentMD5=md5,
-              Metadata={"sha256": hashlib.sha256(data).hexdigest()})
+md5_b64 = base64.b64encode(hashlib.md5(payload).digest()).decode()
+sha256_hex = hashlib.sha256(payload).hexdigest()
+s3.put_object(
+    Bucket=bucket,
+    Key=key,
+    Body=payload,
+    ContentMD5=md5_b64,
+    Metadata={"sha256": sha256_hex},
+)
 ```
 
-### Verifying on the way back
+## Verifying on read
 
-Bytes can also go bad at rest or on the way back, or be overwritten by a buggy
-job. The ETag does not help: it is the MD5 of the content only for single-part
-unencrypted uploads (multipart objects have `-N` ETags, encrypted ones random
-ones). Keeping your own SHA-256 in the object's user metadata (`x-amz-meta-sha256`)
-gives every reader something to verify against, on any store.
+Bytes can also be damaged at rest, in transit back to a reader, or by a buggy
+rewrite. Because an object's ETag is not a reliable content hash (multipart and
+SSE-KMS objects do not use a plain MD5 ETag), storing your own hex SHA-256 in
+user metadata (`x-amz-meta-sha256`) gives every reader a portable way to verify
+integrity on any S3 store.
 
-### The task
+## The task
 
-`wire.py` (read-only, next to your program) is the path from the scanner to
-the store; it damages one byte of invoice 0007. The bucket already holds
-invoices 0003 and 0004, each with a `sha256` in its metadata.
+`wire.py` (read-only, next to your program) simulates the transport from the
+scanner to the store and corrupts one byte of invoice `0007`. The bucket
+already contains invoices `0003` and `0004`, each with a `sha256` metadata
+entry.
 
-1. Upload invoices 0005 to 0008 with a `Content-MD5` the store can check, and
-   their SHA-256 (hex) as user metadata `sha256`, both computed from the
-   original bytes. Report a refused upload with its error code, and carry on.
-2. Read back every object under `invoices/` and print `ok <key>` or
-   `corrupt <key>`, comparing its content with its `sha256` metadata.
+1. Upload invoices `0005` through `0008` with `ContentMD5` (so the store
+   rejects damaged bytes) and `Metadata={"sha256": ...}` (hex SHA-256), both
+   computed from the **original** bytes before `wire.send`. If the store
+   refuses an upload, print the key and error code and continue.
+2. Read back every object under `invoices/`, hash the downloaded bytes, compare
+   against its `sha256` metadata, and print `ok <key>` or `corrupt <key>`.

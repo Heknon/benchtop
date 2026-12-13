@@ -15,6 +15,8 @@
 #     which stops and starts brokers for experiments
 #   S3 course: a single-node Ceph cluster with the object gateway (s3store) and the
 #     docshare document platform (5 services in one process)
+#   Redis course: redislab (real Redis sandboxes, one per run, as child processes)
+#     and the gigtix ticketing site (7 services and its own Sentinel-managed Redis)
 #   Terraform course: a single-node OpenShift (MicroShift, OKD) and terraform-runner,
 #     which runs learners' terraform and oc commands in their workspaces
 #   shared: VictoriaMetrics and Grafana
@@ -159,6 +161,11 @@ services:
       BENCHTOP_S3_SINK_BASE: http://benchtop:8000
       BENCHTOP_S3_AUDITOR_SECRET: ${DOCSHARE_SECRET:-docshare-lab-secret}
       DOCSHARE_URL: http://docshare:8080
+      # Redis course: the lab owns the sandboxes; learner code (in runner) reaches their
+      # taps at redislab's host name, checks read the nodes directly.
+      BENCHTOP_REDISLAB_URL: http://redislab:8090
+      BENCHTOP_REDISLAB_ADMIN_HOST: redislab
+      BENCHTOP_REDIS_GIGTIX_URL: http://gigtix:8095
       # Terraform course: MicroShift's admin kubeconfig is written by ./benchtop up
       BENCHTOP_TERRAFORM_RUNNER_URL: http://terraform-runner:8003
       BENCHTOP_TERRAFORM_ADMIN_KUBECONFIG: /etc/benchtop/terraform/admin.kubeconfig
@@ -492,6 +499,36 @@ services:
       s3store: {condition: service_healthy}
       benchtop: {condition: service_healthy}
 
+  # ---------------------------------------------------------------- Redis course
+  # One sandbox per run: redis-server and redis-sentinel processes started by this
+  # service, a RESP tap in front of each. Taps listen on 21000-23999, nodes on 24000-27999.
+  redislab:
+    <<: *image
+    command: ["redislab"]
+    environment:
+      BENCHTOP_PORT: "8090"
+      BENCHTOP_REDISLAB_HOST: redislab
+      BENCHTOP_REDISLAB_DIR: /data
+    tmpfs: [/data]
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz')"]
+      interval: 10s
+    restart: unless-stopped
+
+  gigtix:
+    <<: *image
+    entrypoint: ["python", "/app/courses/redis/scenarios/gigtix/app.py"]
+    volumes: [./courses/redis/scenarios:/app/courses/redis/scenarios:ro]
+    environment:
+      PORT: "8095"
+      BENCHTOP_SERVER_DIR: /app/server
+      BENCHTOP_REDISLAB_HOST: 127.0.0.1
+      GIGTIX_DIR: /data
+    tmpfs: [/data]
+    mem_limit: 1g
+    restart: unless-stopped
+
   # ---------------------------------------------------------------- shared
   victoriametrics:
     image: ${VICTORIAMETRICS_IMAGE:-victoriametrics/victoria-metrics:v1.106.1}
@@ -501,7 +538,8 @@ services:
       # OTLP names like http.server.request.duration become
       # http_server_request_duration_seconds, as Prometheus users expect.
       - -opentelemetry.usePrometheusNaming
-      # Scrapes the RabbitMQ nodes and the order pipeline, and the S3 course's tap and docshare.
+      # Scrapes the RabbitMQ nodes and the order pipeline, the S3 course's tap and docshare,
+      # and the Redis course's gigtix.
       - -promscrape.config=/etc/vm/scrape.yaml
     ports: ["8428:8428"]
     volumes:
@@ -532,6 +570,7 @@ services:
       - ./courses/rabbitmq/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/RabbitMQ:ro
       - ./courses/s3/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/S3:ro
       - ./courses/kafka/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/Kafka:ro
+      - ./courses/redis/backends/victoriametrics/grafana/dashboards:/var/lib/grafana/dashboards/Redis:ro
     depends_on: [victoriametrics]
     restart: unless-stopped
 

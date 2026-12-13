@@ -1,19 +1,32 @@
 id: redis
 title: Redis
-tagline: Data structures, caching patterns, persistence and replication on a real Redis.
+tagline: Write Python against real Redis servers, replicas, Sentinels, clusters and two sites, and see what your code does when they fail.
 description: >
-  Strings, hashes, lists, sets, sorted sets and streams; caching and expiry;
-  transactions and Lua; persistence; replication, Sentinel and Cluster; memory and
-  eviction; and the incidents caches cause.
-engine: static
-status: planned
+  From your first keys to Redis Cluster and multi-region designs, for the developers and
+  architects who build on Redis rather than run it. Data structures, streams and modules;
+  caching, locks and rate limiters; memory, persistence and client settings; replication,
+  Sentinel and Cluster; multisite trade-offs with a hands-on active-active simulation; and
+  seven incidents on a ticketing site. Grading reads what Redis holds and every command
+  your program sent.
+engine: redis
+status: live
 order: 50
 icon: database
 color: "#dc382d"
-topics: [data structures, caching, streams, persistence, replication, Sentinel, Cluster, eviction]
+level: beginner to advanced
+backends:
+  enabled: [victoriametrics]   # BENCHTOP_REDIS_BACKENDS
+scenarios: [gigtix]
+scenario:
+  default_rps: 30
+  reset_loadgen: true
+  max_rps: 80
+topics: [data structures, caching, locks, streams, persistence, replication, Sentinel, Cluster, multisite, redis-py]
 outline:
-  - {id: data, title: Data structures, summary: "The types and the commands that make them fast."}
-  - {id: patterns, title: Patterns, summary: "Caching, rate limiting, queues and leaderboards."}
-  - {id: durability, title: Durability, summary: "RDB, AOF and what you lose when."}
-  - {id: redis-scale, title: Replication and Cluster, summary: "Replicas, Sentinel failover, hash slots."}
-  - {id: redis-incidents, title: Incidents, summary: "Stampedes, hot keys, evictions and memory blow-ups."}
+  - {id: redis-foundations, title: Redis from zero, summary: "Keys, expiry, SCAN, pipelines and atomic commands from Python."}
+  - {id: redis-data, title: Data structures and messaging, summary: "Hashes, sorted sets, reliable queues, streams with consumer groups, pub/sub, JSON, search and vectors."}
+  - {id: redis-patterns, title: "Caching, coordination and atomicity", summary: "Cache-aside and stampedes, rate limiters, locks with fencing, idempotency, transactions and Lua."}
+  - {id: redis-production, title: "Memory, durability and clients", summary: "Eviction, big keys, persistence, timeouts and retries, pools and ACL users."}
+  - {id: redis-scale, title: "Replication, Sentinel and Cluster", summary: "Stale reads, WAIT, failover, split brain, hash slots and redirects."}
+  - {id: redis-multisite, title: Multisite and architecture, summary: "Cross-region replicas, client-side failover, and what locks and counters do when two sites accept writes."}
+  - {id: redis-incidents, title: Incidents, summary: "Seven incidents on a ticketing site, investigated with Redis's own signals."}

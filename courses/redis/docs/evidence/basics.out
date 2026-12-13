@@ -1,0 +1,24 @@
+TTL after SET EX 100: 100
+TTL after a plain SET on the same key (TTL is cleared): -1
+TTL after SET ... KEEPTTL: 100
+TTL of a key with no expiry: -1
+TTL of a missing key: -2
+TTL after INCR (kept): 100
+TTL after RENAME (moves with the key): 100
+GET on a list: WRONGTYPE Operation against a key holding the wrong kind of value
+INCR on '9.99': value is not an integer or out of range
+GET of a missing key: None
+decode_responses=False returns: bytes
+KEYS user:99999* on 1,000,000 keys: ms: 175
+KEYS matches: 11
+one SCAN call (COUNT 1000): ms: 1.39
+one SCAN call returned (may be 0 even though keys match): 0
+scan_iter total matches: 11
+SLOWLOG top command: [b'KEYS user:99999*']
+200 SETs one at a time with 2 ms RTT: s: 0.586
+200 SETs in one pipeline: s: 0.007
+4 threads x 500 GET+SET increments, final value (2000 expected): 677
+4 threads x 500 INCR, final value: 2000
+connections opened by 50 requests, new client each time: 50
+connections opened by 50 requests, one shared client: 1
+redis-py sends CLIENT SETINFO on connect (records): True

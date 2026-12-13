@@ -69,22 +69,21 @@ gets its own user with keys. One wrong character in that user's policy and a
 customer reads another customer's files, which is the incident that ends
 contracts.
 
-### Prefix per tenant or bucket per tenant
+## Prefix per tenant vs. bucket per tenant
 
-| | Bucket per tenant | Prefix per tenant |
+| Dimension | Bucket per tenant | Prefix per tenant |
 |---|---|---|
-| isolation | a policy per bucket; a mistake affects one bucket | one wrong pattern exposes neighbours |
-| limits | buckets per user or account (1,000 by default on RGW; the lab's account reports `max_buckets: 1000`) | none in practice |
-| lifecycle, versioning, quotas | per tenant, naturally | shared, or filtered by prefix |
-| per-tenant usage | bucket stats | sum the listing, or tag objects |
+| Isolation | separate bucket policy per tenant | one wrong wildcard exposes neighbouring tenants |
+| Limits | capped by buckets per account (1,000 by default on RGW) | virtually unlimited |
+| Lifecycle, versioning, quotas | configured cleanly per tenant | shared, or scoped via prefix filters |
+| Per-tenant usage | direct from bucket stats | requires listing/summing or tagging |
 
-Many platforms start with a prefix per tenant and isolate with **one identity
-policy per tenant user**, as here. Policies attach to the user, so the bucket
-policy does not grow with every tenant (bucket policies are limited in size:
-20 KB on AWS).
+Many platforms start with one shared bucket and isolate customers using **one
+identity policy per tenant user**. Putting policies on each user keeps the
+bucket policy small (AWS caps bucket policies at 20 KB).
 
-A tenant's policy needs three statements: object reads and writes on its
-prefix, and listing narrowed to its prefix:
+A tenant's identity policy needs **two** statements—one for reading and writing
+objects under its prefix, and one for listing narrowed to that prefix:
 
 ```json
 {"Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject"],
@@ -94,33 +93,31 @@ prefix, and listing narrowed to its prefix:
  "Condition": {"StringLike": {"s3:prefix": ["osprey/*"]}}}
 ```
 
-The `/` before the `*` is the isolation. A `*` in a resource or a
-`StringLike` value matches any characters, so `osprey*` matches `osprey/`, and
-also `osprey-labs/` and `ospreyfinance/`: every tenant whose name starts with
-yours. Tenant names are chosen by customers; sooner or later two share a
-beginning.
+That `/` before the `*` is your tenant boundary. Because `*` matches any
+characters, `osprey*` matches `osprey/`, `osprey-labs/`, and `ospreyfinance/`
+alike. Whenever customers choose their own names, two tenants will eventually
+share a prefix.
 
-On AWS, one policy with the variable `${aws:username}` in the resource
-(`<bucket>/${aws:username}/*`) serves every tenant user. Ceph RGW 19.2 refused
-that policy in the lab with `MalformedPolicyDocument` (the resource is "not a
-valid ARN"), so here each tenant gets a policy with its prefix written in.
+(On AWS, a single shared policy can use the `${aws:username}` policy variable.
+Ceph RGW 19.2 rejects `${aws:username}` inside an ARN with
+`MalformedPolicyDocument`, so here each tenant gets a policy with its prefix
+filled in directly.)
 
 ## Common traps
 
-- **A prefix without its trailing slash.** `kestrel*` covers `kestrel-air/`.
-- **Listing without a condition.** Each tenant can read every other tenant's
-  file names, even when it cannot open the files.
-- **Testing only the happy path.** Each tenant reading its own files proves
-  nothing about isolation; try the neighbour's.
+- **Omitting the trailing slash.** `kestrel*` leaks `kestrel-air/`.
+- **Granting `s3:ListBucket` without an `s3:prefix` condition.** Every tenant
+  can list the bucket root and see every other customer's filenames.
+- **Testing only the happy path.** Confirming `kestrel` can read its own files
+  proves nothing about isolation—always test cross-tenant requests too.
 
-### The task
+## The task
 
-The lab created two IAM users in the run's account, `kestrel` and
-`kestrel-air`, with keys in `KESTREL_ACCESS_KEY_ID` and
-`KESTREL_AIR_ACCESS_KEY_ID` (and the matching `_SECRET_ACCESS_KEY`). The
-starter gives each a policy from one template, then tries a few requests as
-each tenant. Run it, read what leaks, and fix the template so each tenant can
-read, write and list its own prefix and nothing of the other's.
+The lab created two IAM users, `kestrel` and `kestrel-air`, with keys in
+`KESTREL_ACCESS_KEY_ID` / `KESTREL_SECRET_ACCESS_KEY` and
+`KESTREL_AIR_ACCESS_KEY_ID` / `KESTREL_AIR_SECRET_ACCESS_KEY`. Run the starter
+to see what leaks across tenants, then fix the policy template so each tenant
+can read, write, and list only its own prefix.
 
-The checker reads, writes and lists as both tenants, in their own prefixes,
-in each other's, and at the bucket root.
+The checker tests reads, writes, and listings for both tenants against their
+own prefix, the other tenant's prefix, and the bucket root.

@@ -1,0 +1,23 @@
+CLUSTER KEYSLOT user:1 / user:2: (10778, 6777)
+CLUSTER KEYSLOT {user:1}:cart / {user:1}:profile: (10778, 10778)
+KEYSLOT of {}x (empty braces do not count as a tag) vs x: (10595, 16287)
+plain SET user:1 on node-1: 10778 127.0.0.1:21001
+plain SET user:2 on node-1: 6777 127.0.0.1:21001
+plain SET user:3 on node-1: OK (slot is on node-1)
+plain SET user:4 on node-1: 15039 127.0.0.1:21002
+MSET across slots on one node: Keys in request don't hash to the same slot
+redis-py RedisCluster mset_nonatomic across slots: [True, True]
+RedisCluster MSET across slots: RedisClusterException: MSET - all keys must map to the same key slot
+MSET with a hash tag: True
+EVAL with keys in two slots: RedisClusterException: EVAL - all keys must map to the same key slot
+transactional pipeline across slots: CrossSlotTransactionError: All keys involved in a cluster transaction must map to the same slot
+30-key non-transactional pipeline: nodes it touched: ['node-1', 'node-2', 'node-3']
+RedisCluster GET user:1 mid-migration: a
+what the client sent for that GET (node, command, error): [('node-2', 'GET', 'ASK 10778 127.0.0.1:21000'), ('node-1', 'ASKING', None), ('node-1', 'GET', None)]
+first GET after the migration finished (MOVED then retry): [('node-2', 'MOVED 10778 127.0.0.1:21000'), ('node-1', None)]
+writes to a slot of the killed primary failed for (s), error kinds: (4.0, ['ConnectionError'])
+meanwhile writes to another primary's slot succeeded: 1
+cluster_state after promotion: ok
+cluster-require-full-coverage no, one shard gone: writes ok / failed out of 100: (67, 33)
+
+[exited with code 0]

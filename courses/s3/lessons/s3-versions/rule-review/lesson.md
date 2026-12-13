@@ -107,7 +107,12 @@ quiz:
     explanation: "NoncurrentDays counts from the moment a version became noncurrent, that is, when the next version or a delete marker was written above it, not from when it was created. That gives you a fixed window to recover an overwrite, however old the object was."
 ---
 
-Six lifecycle configurations, as they might come up in a review. For each,
-decide what the store will actually do with it: which objects the filter
-matches, what each action does in a plain and in a versioned bucket, and what
-happens when a rule names something the store does not have.
+Lifecycle rules are notoriously forgiving when you save them and unforgiving
+when they run: a missing trailing slash, an empty filter, or an unknown storage
+class saves without warning and only shows its effect hours or days later. Code
+review is your main safety net.
+
+Read each of these six proposed rules as a reviewer would. Ask which keys the
+filter actually matches, how the action behaves in a plain versus versioned
+bucket, and what the store does when a rule references something it cannot
+honor.

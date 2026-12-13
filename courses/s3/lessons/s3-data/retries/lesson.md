@@ -40,48 +40,69 @@ checks:
 hints:
 - "`Config(retries={'total_max_attempts': 1})` means one attempt in total: no retries at all."
 - "`Config(retries={'mode': 'standard', 'total_max_attempts': 10})`: up to 10 attempts, with exponential backoff and jitter between them."
-- "`mode: 'adaptive'` also slows the client down when it sees throttling; the throughput lesson in s3-design uses it."
+- "`mode: 'adaptive'` also slows the client down automatically whenever it sees throttling."
 ---
 
-Object stores protect themselves under load. When a gateway (or one index
-shard behind it) has more work than it can take, it answers some requests with
-**503 Slow Down** and expects the client to try again a little later. AWS S3
-does this per prefix when request rates jump; Ceph RGW and StorageGRID do it
-when rate limits or queues are full. It is normal operation, not an outage.
+A batch loader writes 80 records to S3 and reports 25 failures—nearly a third
+of the dataset silently dropped. The gateway did not crash; it answered
+**503 SlowDown** to shed excess load, expecting the client to wait briefly and
+try again. Someone had disabled retries (`total_max_attempts: 1`) to make unit
+tests fail faster, so the loader gave up on the very first 503.
 
-The client's half of the contract is to **retry with backoff**: wait, try
-again, wait longer. botocore does this for you, according to its retry
-configuration:
+## 503 SlowDown is normal load shedding
 
-| Mode | What it does |
+Every object store protects itself when request rates spike: AWS S3 throttles
+per prefix, and Ceph RGW and StorageGRID throttle when queues or rate limits
+fill. A `503 SlowDown` is not an outage—it is an instruction to back off and
+retry.
+
+`botocore` handles retryable errors (`503 SlowDown`, `500 InternalError`,
+connection resets) automatically when configured with a `Config(retries=...)`
+object:
+
+```python
+from botocore.config import Config
+import boto3
+
+s3 = boto3.client(
+    "s3",
+    config=Config(retries={"mode": "standard", "total_max_attempts": 10}),
+)
+```
+
+| Mode | Behavior |
 |---|---|
-| `legacy` (the default in boto3) | up to 5 attempts; retries throttling and some 5xx errors |
-| `standard` | up to `max_attempts` attempts with exponential backoff and jitter; a quota stops retry storms |
-| `adaptive` | `standard` plus a client-side rate limiter that slows down while throttled |
+| `legacy` (boto3 default) | up to 5 attempts; retries throttling and select 5xx errors |
+| `standard` | exponential backoff with random jitter plus a retry quota to prevent retry storms |
+| `adaptive` | everything in `standard`, plus a client-side rate limiter that slows outgoing traffic while throttled |
 
-Two settings name the limit, and they count differently. In botocore's
-`Config`, **`total_max_attempts`** counts every attempt, the first included:
-`1` means never retry. **`max_attempts`** in the same dict counts *retries after
-the first attempt*: `1` means one retry. (In the config file and the
-`AWS_MAX_ATTEMPTS` variable, `max_attempts` means total attempts again.) This
-lesson's loader was set to `total_max_attempts: 1` by someone who wanted errors
-to surface quickly in tests.
+## Watch out: `total_max_attempts` vs. `max_attempts`
 
-### What the lab does
+Two similarly named settings in `Config(retries=...)` count differently:
 
-For this run, the request recorder in front of the store answers a quarter of
-your requests with a real `503 SlowDown` (same status, same XML error body, a
-`Retry-After` header), the way an overloaded gateway does. The checks count the
-503s, and see whether each one was followed by the same request again.
+- **`total_max_attempts`** counts *every* attempt including the initial request,
+  so `1` means **zero retries**.
+- **`max_attempts`** inside `Config` counts *retries after the first attempt*,
+  so `1` means 2 total requests. (Confusingly, the `AWS_MAX_ATTEMPTS`
+  environment variable and `~/.aws/config` use `max_attempts` to mean *total*
+  attempts.)
 
-### The task
+Prefer `total_max_attempts` in Python code so the number is unambiguous.
 
-The starter loads 80 records and counts failures. With retries disabled,
-about a quarter of them are lost (25 of 80 in our runs). Fix the client configuration so every record
-lands: retry throttling with backoff. Don't write your own retry loop around
-`put_object`: the SDK's retry handler already knows which errors are safe to
-retry and how to back off.
+## How this lab tests retries
 
-Watch the request list after your run: each `503` row should be followed by
-the same key again a few milliseconds later, then a little later if it failed
-again.
+For this run, the request recorder in front of the store answers roughly 25% of
+your requests with a real `503 SlowDown` (including the XML error body and a
+`Retry-After` header), mimicking an overloaded gateway.
+
+## The task
+
+The starter loads 80 records with retries disabled and drops roughly a quarter
+of them. Fix the client's `Config` so `botocore` retries throttling with
+backoff and all 80 records land in `records/`. Do not write your own `for` loop
+around `put_object`—let the SDK's retry handler manage backoff and jitter.
+
+### What to look for
+
+After your run, open the request list: each `503` row should be followed a
+short delay later by a retry of the same key until it succeeds with `200`.

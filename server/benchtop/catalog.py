@@ -350,8 +350,11 @@ def load_course(path: Path) -> Course:
         namespace=cid,
     )
     course = Course(id=cid, path=path, manifest=manifest, registry=registry, errors=list(registry.errors))
-    course.paths, errors = load_paths(course)
-    course.errors += errors
+    if course.live or course.registry.packs:
+        course.paths, errors = load_paths(course)
+        course.errors += errors
+    # A planned course without lessons has nothing for its paths to point at yet;
+    # lint_artifacts.py checks them against docs/outline.md until the packs exist.
     return course
 
 

@@ -1,0 +1,25 @@
+id: redis-incidents
+title: Incidents
+description: 'Seven incidents on gigtix, a live ticketing site on Redis: customers logged out, pages
+  that hang every few minutes, a seat sold twice, confirmations that never arrive, site-wide
+  freezes, bookings lost after a failover and double charges. Investigate with metrics in
+  VictoriaMetrics and a read-only Redis console.
+
+  '
+order: 70
+icon: siren
+modules:
+- id: gigtix
+  title: Incidents on gigtix
+  description: Investigate live incidents on the gigtix ticketing site with Redis's own signals and the services' metrics.
+  assumes:
+  - the track lessons each incident names
+  skip_if: 'never: this is the capstone'
+  lessons:
+  - logged-out
+  - stampede
+  - double-booked
+  - stuck-orders
+  - latency-spikes
+  - lost-bookings
+  - double-charged

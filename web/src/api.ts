@@ -6,7 +6,7 @@
 // Lesson calls need no course: lesson ids are unique across the site.
 
 export type Capability = "traces" | "metrics" | "logs";
-export type EngineName = "otel" | "rabbitmq" | "terraform" | "s3" | "kafka" | "static";
+export type EngineName = "otel" | "rabbitmq" | "terraform" | "s3" | "kafka" | "redis" | "static";
 
 export interface BackendLink { id: string; label: string; url: string; description?: string }
 export interface Backend {
@@ -242,7 +242,7 @@ export interface OutputLine { stream: "stdout" | "stderr" | "system" | "command"
 export interface SignalConfirm { state: "pending" | "found" | "missing" | "unsupported"; url?: string | null; after_ms?: number; trace_id?: string; metric?: string }
 export interface RunSummary {
   id: string; lesson: string; created: number; course?: string;
-  status: "queued" | "running" | "collecting" | "done" | "error";
+  status: "queued" | "preparing" | "running" | "collecting" | "done" | "error";
   exit_code: number | null; duration_ms: number | null;
   counts: Record<string, number>;
   checks: CheckResult[];
@@ -375,6 +375,8 @@ export const api = {
   /** S3 incidents: a read-only `aws s3api`-style command, run as the scenario's auditor. */
   s3Console: (lesson: string, line: string) => post<{ ok: boolean; output: string }>(`/api/lessons/${lesson}/console`, { line }),
   kafkaConsole: (lesson: string, line: string) => post<{ ok: boolean; output: string }>(`/api/courses/kafka/lessons/${lesson}/console`, { line }),
+  /** Redis incidents: a read-only redis-cli line on the gigtix scenario's Redis. */
+  redisConsole: (lesson: string, line: string) => post<{ ok: boolean; output: string }>(`/api/lessons/${lesson}/console`, { line }),
   check: (lesson: string) => post<{ checks: CheckResult[] }>(`/api/lessons/${lesson}/check`),
   cluster: () => request<{ nodes: NodeInfo[]; cluster_name: string; version: string; erlang: string; totals: Record<string, number>; object_totals: Record<string, number> }>(c("/cluster")),
   tf: {

@@ -33,6 +33,16 @@
 {{- $scrape = printf "# VictoriaMetrics scrapes the Kafka course's cluster exporter and order platform.\nglobal:\n  scrape_interval: 5s\nscrape_configs:\n%s" $jobs }}
 {{- end }}
 {{- end }}
+{{- if include "benchtop.redisOn" . }}
+{{- $gigtix := "[]" }}
+{{- if .Values.courses.redis.gigtix.enabled }}{{ $gigtix = printf "[%s:8095]" (include "benchtop.componentName" (dict "ctx" $ "component" "gigtix")) }}{{ end }}
+{{- $jobs := .Files.Get "files/victoriametrics/redis-scrape.yaml" | replace "GIGTIX_TARGETS" $gigtix }}
+{{- if $scrape }}
+{{- $scrape = printf "%s\n%s" (trimSuffix "\n" $scrape) $jobs }}
+{{- else }}
+{{- $scrape = printf "# VictoriaMetrics scrapes the Redis course's gigtix site.\nglobal:\n  scrape_interval: 5s\nscrape_configs:\n%s" $jobs }}
+{{- end }}
+{{- end }}
 {{- if $scrape }}
 apiVersion: v1
 kind: ConfigMap
@@ -81,7 +91,7 @@ spec:
             # http_server_request_duration_seconds, as Prometheus users expect.
             - -opentelemetry.usePrometheusNaming
             {{- if $scrape }}
-            # The RabbitMQ and S3 courses: scrape their clusters, request tap and scenario services.
+            # The RabbitMQ, S3 and Redis courses: scrape their clusters, request tap and scenario services.
             - -promscrape.config=/etc/vm/scrape.yaml
             {{- end }}
             {{- with $vm.extraArgs }}

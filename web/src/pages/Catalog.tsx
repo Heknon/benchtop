@@ -102,8 +102,8 @@ export default function Catalog() {
             <div>
               <h1>{site?.title && site.title !== "Benchtop" ? site.title : "Hands-on courses on real infrastructure"}</h1>
               <p>
-                Every exercise runs against the real thing: a real OpenTelemetry Collector and backends, a real three-node RabbitMQ cluster, and more to come.
-                {live.length > 0 && <> {totalLessons} lessons, about {Math.round(totalHours)} hours, graded on what the system actually did.</>}
+                Every exercise runs against a real system and is graded on what that system actually did.
+                {live.length > 0 && <> {totalLessons} lessons in {live.length === 1 ? "one course" : `${live.length} courses`}, about {Math.round(totalHours)} hours.</>}
               </p>
               <p className="subtle">Pick a recommended path for your role, or browse a whole course. Each path says how long it takes.</p>
             </div>

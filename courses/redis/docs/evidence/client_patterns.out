@@ -1,0 +1,21 @@
+redis-py default retry on a new client: ('Retry', 10)
+INCR with socket_timeout 0.2 s during a 0.6 s stall: returned after 0.55 s
+orders:count after that one INCR call (it returned success): 2
+INCR commands the client sent for that one call: 2
+same with retries disabled (the call raised TimeoutError, the INCR still ran): 1
+redis-py ConnectionPool default max_connections: 100
+ConnectionPool(max_connections=2) with both in use: MaxConnectionsError
+BlockingConnectionPool(max_connections=1, timeout=0.5) waited then raised: ('ConnectionError', 0.5)
+maxclients 5: connection that failed: (1, 'MaxClientsReachedError', 'max number of clients reached')
+100 GETs with client-side caching: GETs that reached the server: 1
+after another client changed the key, cached client reads: Night Shift (moved)
+CLIENT TRACKING clients (tracking_clients): 1
+1000 reads of 50 just-expired keys: database calls (50 would be ideal): 686
+TTL of a limiter key whose EXPIRE never ran: -1
+JSON.GET $.seats after NUMINCRBY -2: [118]
+FT.SEARCH @tags:{jazz} @seats:[100 +inf] total: 6
+Bloom filter (1% error, 10k items): false positives in 2000 unseen: 4
+PFCOUNT of 100000 distinct (HyperLogLog, about 0.81% standard error): 100420
+MEMORY USAGE visitors (HLL) vs a 100k set: (14368, 4248664)
+VSIM nearest to gig:1: ['gig:1', 'gig:2']
+HGETALL after HEXPIRE 1 s on one field: {'user': 'ana'}

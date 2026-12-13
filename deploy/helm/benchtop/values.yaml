@@ -7,6 +7,8 @@
 #   rabbitmq ........ a three-node RabbitMQ cluster, the controller that operates
 #                     it (and starts per-learner sandbox clusters), the order pipeline
 #   s3 .............. a single-node Ceph object gateway and the docshare platform
+#   redis ........... redislab (real Redis sandboxes per learner run) and the gigtix
+#                     ticketing site
 #
 # Planned courses (outline only) need nothing. The defaults target OpenShift:
 # no fixed UIDs (the restricted SCC assigns them), a Route with edge TLS, and
@@ -94,7 +96,7 @@ site:
 # Courses
 # ---------------------------------------------------------------------------
 courses:
-  # -- Serve the built-in courses (observability, RabbitMQ, Terraform, S3 and the planned
+  # -- Serve the built-in courses (observability, RabbitMQ, Terraform, S3, Redis and the planned
   # ones). `false` switches every one of them off, with their infrastructure, and serves
   # only your own courses (`courses.extra`). Sets `BENCHTOP_COURSES_DISABLED=builtin`.
   builtIn: true
@@ -107,7 +109,7 @@ courses:
   enabled: []
   # -- Planned (outline-only) built-in courses. Informational; `builtIn: false` or
   # `disabled` switch them off.
-  planned: [kubernetes, redis]
+  planned: [kubernetes]
   # Your own courses, served next to (or instead of) the built-in ones. Either build
   # them into an image derived from Benchtop's (`inImage: true`) or mount a volume.
   extra:
@@ -493,6 +495,63 @@ courses:
     networkPolicy:
       # -- Fence the lab: brokers, Connect and the registry accept traffic only from this release's pods.
       enabled: true
+  redis:
+    # -- Serve the Redis course and deploy its lab: redislab, which starts real redis-server
+    # and redis-sentinel processes for each learner run (in RAM, lost on restart), and the
+    # gigtix ticketing site, the incidents' platform.
+    enabled: true
+    # -- Backends this course uses (`BENCHTOP_REDIS_BACKENDS`). VictoriaMetrics scrapes gigtix.
+    backends: [victoriametrics]
+    # -- Lesson packs to load (`BENCHTOP_REDIS_PACKS`). Empty loads every pack.
+    packs: []
+    # -- Seconds a run's Redis sandbox is kept after it ends, so learners can look at it
+    # (`BENCHTOP_REDIS_KEEP_S`).
+    keepSeconds: 300
+    # redislab: one pod; each run's nodes are child processes behind TCP taps on ports
+    # 21000-23999 (real nodes on 24000-27999). Learner code and the API reach them by the
+    # pod's headless Service.
+    lab:
+      # -- Maximum Redis sandboxes at once (`BENCHTOP_REDISLAB_MAX`).
+      maxSandboxes: 60
+      # -- Maximum sandboxes per learner (`BENCHTOP_REDISLAB_PER_OWNER`).
+      perOwner: 2
+      # -- Seconds an unused sandbox lives before it is removed (`BENCHTOP_REDISLAB_IDLE_S`).
+      idleSeconds: 1200
+      # -- `maxmemory` of each sandbox node (`BENCHTOP_REDISLAB_MAXMEMORY`).
+      maxmemory: 64mb
+      # -- emptyDir medium for the sandboxes' data (/data): `""` (node disk) or `Memory`
+      # (counts against the memory limit).
+      dataMedium: ""
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "2"
+          memory: 4Gi
+      podAnnotations: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
+    # gigtix: the ticketing site (seven services and its own Sentinel-managed Redis in one pod).
+    gigtix:
+      # -- Deploy gigtix.
+      enabled: true
+      # -- Requests per second of the simulated web traffic (`GIGTIX_RPS`).
+      rate: 30
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "1"
+          memory: 1Gi
+      # -- Extra environment variables for gigtix.
+      extraEnv: []
+      podAnnotations: {}
+      nodeSelector: {}
+      tolerations: []
+      affinity: {}
 
 # ---------------------------------------------------------------------------
 # API: UI and API, the only component meant to be exposed

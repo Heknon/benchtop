@@ -71,15 +71,15 @@ hints:
 - "`abort_multipart_upload(Bucket=..., Key=..., UploadId=...)` deletes the parts of one upload."
 ---
 
-A nightly backup job uploads three dumps as multipart uploads. One night the
-source of the `events` dump disappears halfway through: the exception
-propagates, the job logs "failed" and moves on. Nothing looks wrong. The
-bucket listing shows the two good dumps and no partial third one.
+A nightly backup job uploads three database dumps using multipart uploads. One
+night, the source stream for `events.dump` fails halfway through. The job logs
+an error and moves on. Everything looks clean—a listing of the bucket shows the
+two good dumps and no broken third object.
 
-But the store is still holding the part that arrived. A multipart upload has
-three possible ends: **completed** (the parts become an object), **aborted**
-(the parts are deleted), or neither. An upload that is neither stays open
-indefinitely, with every part stored:
+Yet the store is still holding (and billing for) every part that arrived before
+the crash. A multipart upload has three possible endings: **completed** (parts
+become an object), **aborted** (parts are freed), or **abandoned** (parts sit
+in the store indefinitely):
 
 ```text
 CreateMultipartUpload ──> UploadPart 1 ──> (exception)
@@ -90,52 +90,52 @@ CreateMultipartUpload ──> UploadPart 1 ──> (exception)
              ListObjectsV2 never shows it
 ```
 
-`ListObjectsV2` lists objects, and an open upload is not one, so a job that
-checks its bucket by listing it never notices. Run that job every night with
-a flaky source and the hidden bytes pile up. Only two places see them:
+Because an open upload is not yet an object, `ListObjectsV2` never shows it.
+Only two places reveal abandoned uploads:
 
-- `ListMultipartUploads`, which lists open uploads with their `Key`,
-  `UploadId` and `Initiated` time;
-- the store's own accounting. On Ceph RGW, bucket stats count open uploads
-  under `rgw.multimeta`, separately from the objects in `rgw.main`. With the
-  starter, this lab's bucket ends with `rgw.multimeta` at 3, one per
-  abandoned upload.
+- **`ListMultipartUploads`**, which returns each open upload's `Key`,
+  `UploadId`, and `Initiated` timestamp. Note that `Initiated` is a
+  **timezone-aware** UTC `datetime`, so compare it against
+  `datetime.now(timezone.utc)` (a naive `datetime.now()` raises `TypeError`).
+- **Store-level bucket stats.** On Ceph RGW, open multipart uploads are tracked
+  under `rgw.multimeta` separately from normal objects in `rgw.main`. After
+  running the starter, `rgw.multimeta` sits at 3—one for each abandoned upload.
 
-### Two defences
+## Two layers of defence
 
-**Abort on failure.** Whoever creates an upload is responsible for ending it.
-Wrap everything between create and complete, and abort when anything raises:
+1. **Abort on failure in your uploader.** Whatever creates an upload owns
+   closing it. Wrap everything between `create_multipart_upload` and
+   `complete_multipart_upload` so any failure aborts the upload before
+   re-raising:
 
 ```python
 upload_id = s3.create_multipart_upload(Bucket=bucket, Key=key)["UploadId"]
 try:
-    ...  # upload parts, complete
+    ...  # upload parts, then complete
 except BaseException:
     s3.abort_multipart_upload(Bucket=bucket, Key=key, UploadId=upload_id)
     raise
 ```
 
-This does not cover a process that is killed outright, a machine that loses
-power, or code you don't control. So, also:
+2. **Sweep stale uploads.** Client-side `try/except` cannot run if a container
+   is `SIGKILL`ed or a host loses power. Periodically list open uploads with
+   `list_multipart_uploads` and abort any whose `Initiated` age is older than
+   your threshold (hours or a day in production). A bucket lifecycle rule
+   (`AbortIncompleteMultipartUpload`) automates this on the store side, while a
+   code sweep is still useful when you need immediate cleanup or cannot edit
+   bucket configuration.
 
-**Sweep what is left.** List the open uploads and abort the ones started long
-enough ago that nobody can still be working on them. In production that age
-is hours or a day. A lifecycle rule (`AbortIncompleteMultipartUpload`, in the
-versioning and lifecycle track) does the same on the store's side, and is the
-better long-term answer; a sweep in code still helps when you can't change the
-bucket's configuration or need it gone now.
+## The task
 
-### The task
+The bucket starts with one completed dump from `2026-12-10` and two abandoned
+uploads left behind by earlier runs. Fix the job so that:
 
-The bucket starts with one finished dump from 2026-12-10 and two uploads
-earlier runs never finished. Fix the job so that:
+1. `sweep()` lists open uploads and aborts any older than `STALE_AFTER` (the
+   lab sets `STALE_AFTER_S=2`, and the seeded uploads are already a few seconds
+   old when your code runs);
+2. `upload()` aborts its own multipart upload if anything between create and
+   complete raises an error, while still letting the exception propagate.
 
-1. `sweep()` aborts every open upload in the bucket older than `STALE_AFTER`
-   (the lab sets it to 2 seconds through `STALE_AFTER_S`, and the seeded
-   uploads are a few seconds old when your program starts);
-2. `upload()` aborts its own upload when anything between create and complete
-   fails, and still lets the error reach the caller.
-
-Today's `users` and `orders` dumps must still be stored. The checks list the
-bucket's open uploads, read the gateway's bucket stats, and look for the abort
-requests in the request list.
+Today's `users` and `orders` dumps must still complete normally. The checks
+verify that no open uploads remain, `rgw.multimeta` drops to 0, and the
+expected `AbortMultipartUpload` calls appear in the request list.

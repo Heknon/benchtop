@@ -1,0 +1,42 @@
+id: redis-data
+title: Data structures and messaging
+description: 'Hashes, sorted sets and lists for objects, rankings and queues; streams, consumer groups
+  and pub/sub for events; and Redis 8''s JSON documents, search, vector sets and probabilistic
+  structures. Every lesson runs your Python against a real Redis and checks what it holds and every
+  command your program sent.
+
+  '
+order: 20
+icon: layers
+modules:
+- id: structures
+  title: Hashes, sorted sets and lists
+  description: Objects as hashes with per-field expiry, a live leaderboard, and a queue that survives a crash.
+  assumes:
+  - Your first keys
+  skip_if: you model objects as hashes, build leaderboards on sorted sets and run reliable queues with LMOVE
+  lessons:
+  - hashes
+  - leaderboard
+  - reliable-queue
+- id: messaging
+  title: Streams and pub/sub
+  description: Streams with a cap, consumer groups and acknowledgements, recovering stuck entries, and what pub/sub drops.
+  assumes:
+  - Your first keys
+  skip_if: you run consumer groups, claim stuck entries with XAUTOCLAIM and know what pub/sub drops
+  lessons:
+  - streams
+  - consumer-groups
+  - stuck-entries
+  - events
+- id: modules
+  title: Documents, search and approximations
+  description: JSON documents with a search index and vector similarity, HyperLogLog and Bloom filters, and choosing the structure.
+  assumes:
+  - Objects as hashes
+  skip_if: you have used JSON, FT.SEARCH, vector sets and Bloom filters in Redis 8
+  lessons:
+  - json-search
+  - approximate
+  - quiz

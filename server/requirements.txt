@@ -26,6 +26,8 @@ prometheus-client==0.23.1
 # Kafka course: the client learners write against (librdkafka 2.16.0), with Avro and the
 # Schema Registry client; the engine and the order platform use it too.
 confluent-kafka[avro,schemaregistry]==2.16.2
+# Redis course: the client learners write against; the engine, the lab and the gigtix scenario use it too.
+redis[circuit-breaker]==8.2.0
 # The RabbitMQ controller: Docker for local compose, Kubernetes on OpenShift.
 docker==7.1.0
 kubernetes==37.0.3

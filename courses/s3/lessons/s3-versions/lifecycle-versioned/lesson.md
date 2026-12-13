@@ -56,62 +56,81 @@ hints:
 - "`'Expiration': {'ExpiredObjectDeleteMarker': True}` removes markers with no versions below them; this lab refuses it in the same `Expiration` as `Days` (MalformedXML), so give it its own rule."
 ---
 
-The rule from the first lifecycle lesson, `Expiration` after one day on
-`logs/`, does its job in a plain bucket: the logs disappear and the space comes
-back. Put the same rule on a versioned bucket and the logs disappear from
-listings, but the bucket's usage does not drop. Nothing was deleted.
+An `Expiration` rule on `logs/` works as expected in a plain bucket: old logs
+vanish and storage drops. Put the exact same rule on a **versioned** bucket and
+the logs disappear from `ListObjectsV2`, yet your storage bill does not budge.
+Not a single byte was deleted.
 
-In a versioned bucket, **Expiration** acts like a DELETE without a version id:
-it adds a delete marker on top of each current object. The data becomes a
-noncurrent version and stays. Measured on this lab with a one-day rule on
-`tmp/` (`docs/evidence/lifecycle_timing.out`):
+## Why plain `Expiration` frees nothing in a versioned bucket
 
-```text
-t=  0.1s  current: tmp/a tmp/b ...   noncurrent: 2  markers: none
-t= 10.4s  current: (no tmp/)         noncurrent: 4  markers: tmp/a tmp/b
-```
+In a versioned bucket, `Expiration: {"Days": N}` behaves like a `DELETE`
+without a version id: it pushes a **delete marker** on top of each current
+object, turning the real data into a **noncurrent version** that stays stored
+indefinitely.
 
-Freeing the space takes two more actions:
+Actually reclaiming space takes a three-stage cleanup:
 
 | Action | What it does |
 |---|---|
-| `Expiration: {Days: N}` | adds a delete marker to current objects N days old (versioned bucket) |
-| `NoncurrentVersionExpiration: {NoncurrentDays: N}` | permanently deletes versions N days after they became noncurrent |
-| `Expiration: {ExpiredObjectDeleteMarker: true}` | removes a delete marker that has no versions left below it |
+| `Expiration: {"Days": N}` | adds a delete marker on top of current objects after `N` days |
+| `NoncurrentVersionExpiration: {"NoncurrentDays": N}` | permanently deletes versions `N` days after they became noncurrent |
+| `Expiration: {"ExpiredObjectDeleteMarker": true}` | removes delete markers once no versions remain underneath them |
 
-Each runs on a lifecycle pass, so a log goes in steps. Measured on this lab
-with these three actions on `logs/` (one lab day is ten seconds):
+Here is how a single log object moves through all three stages (with 1-day
+thresholds):
 
 ```text
-t= 0 s   3 current
-t=17 s   3 delete markers (current), 3 noncurrent versions
-t=33 s   noncurrent versions deleted
-t=34 s   markers removed: nothing left under logs/
+Day 0:  v1 (current)
+Day 1:  delete marker (current)  +  v1 (noncurrent)   <- Expiration
+Day 2:  delete marker (current)  +  (v1 deleted!)     <- NoncurrentVersionExpiration
+Day 3:  (delete marker removed; key completely gone)  <- ExpiredObjectDeleteMarker
 ```
 
-The noncurrent versions and the leftover markers went in the same pass: the
-marker rule acts once the versions below a marker are gone.
+Because `Days` and `ExpiredObjectDeleteMarker` cannot appear inside the same
+`Expiration` block (the store rejects that with `MalformedXML`), split them
+into two rules targeting the same prefix:
 
-A leftover marker holds no data, but every one is an entry that listings of
-versions page through and that the store keeps in its index. A bucket that
-expires millions of objects a day without removing markers slows down its own
-version listings.
+```json
+[
+  {
+    "ID": "expire-staging",
+    "Status": "Enabled",
+    "Filter": {"Prefix": "staging/"},
+    "Expiration": {"Days": 7},
+    "NoncurrentVersionExpiration": {"NoncurrentDays": 7}
+  },
+  {
+    "ID": "cleanup-staging-markers",
+    "Status": "Enabled",
+    "Filter": {"Prefix": "staging/"},
+    "Expiration": {"ExpiredObjectDeleteMarker": true}
+  }
+]
+```
 
-### Common traps
+Why bother removing leftover delete markers if they hold zero bytes? Every
+expired marker is still an entry in the bucket's index. A bucket that expires
+millions of objects a day without cleaning up markers accumulates millions of
+empty tombstones, slowing down `ListObjectVersions` and growing index overhead.
 
-- **A noncurrent rule with no filter.** It deletes old versions everywhere,
-  including history someone needs. Give it the same prefix as the expiration.
-- **Expecting suspension to clean up.** Suspending versioning stops new
-  versions; it deletes none of the old ones.
-- **Days and ExpiredObjectDeleteMarker in one Expiration.** The schema allows
-  one or the other; this lab answers `MalformedXML`.
+## Common traps
 
-### The task
+- **Omitting the prefix on `NoncurrentVersionExpiration`.** A noncurrent rule
+  with an empty filter wipes old versions across the *entire* bucket—including
+  audit prefixes like `reports/`.
+- **Assuming suspending versioning cleans up.** Suspending stops new versions;
+  existing noncurrent versions stay stored forever until deleted or expired.
+- **Combining `Days` and `ExpiredObjectDeleteMarker` in one `Expiration`.**
+  The S3 schema forbids both in one block and fails with `MalformedXML`; give
+  `ExpiredObjectDeleteMarker` its own rule.
+
+## The task
 
 The `data` bucket is versioned. `logs/` holds seven logs (one with an older
-version); `reports/` holds two reports with five versions in all, kept for
-audits. The starter adds the one-day expiration on `logs/`. Extend the
-configuration so that, after the wait, nothing of `logs/` is stored: no
-versions and no delete markers. `reports/` keeps every version.
+version), while `reports/` holds two reports with five versions kept for
+audits. The starter only adds a 1-day `Expiration` on `logs/`. Extend the
+lifecycle configuration so that, after the wait, nothing remains under `logs/`
+(zero versions and zero delete markers), while `reports/` keeps all five
+versions intact.
 
-The checker waits up to six lab days and stops as soon as every check passes.
+The checker waits up to six lab days and finishes as soon as all checks pass.

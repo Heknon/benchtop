@@ -20,7 +20,7 @@ def catalog():
 def test_real_courses_load_without_errors(catalog):
     assert catalog.errors == []
     live = [c.id for c in catalog.ordered() if c.live]
-    assert live == ["observability", "rabbitmq", "kafka", "terraform", "s3"]
+    assert live == ["observability", "rabbitmq", "kafka", "terraform", "redis", "s3"]
     assert {"terraform", "kubernetes", "redis", "s3"} <= set(catalog.courses)
 
 

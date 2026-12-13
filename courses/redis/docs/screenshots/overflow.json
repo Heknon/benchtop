@@ -1,0 +1,202 @@
+[
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "catalog",
+    "url": "http://localhost:8012/",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/catalog-1440-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 390,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-390-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 390,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-390-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 768,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-768-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 768,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-768-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 1024,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-1024-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 1024,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-1024-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 1280,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-1280-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 1280,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-1280-light.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 1440,
+    "height": 900,
+    "theme": "dark",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-1440-dark.png",
+    "overflow": 0
+  },
+  {
+    "name": "incident",
+    "url": "http://localhost:8012/learn/redis-incidents/logged-out",
+    "width": 1440,
+    "height": 900,
+    "theme": "light",
+    "wait": 1500,
+    "path": "courses/redis/docs/screenshots/incident-1440-light.png",
+    "overflow": 0
+  }
+]

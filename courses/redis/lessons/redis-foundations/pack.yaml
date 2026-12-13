@@ -1,0 +1,34 @@
+id: redis-foundations
+title: Redis from zero
+description: 'Keys, values and expiry; finding keys without stopping the server; and the client habits
+  that decide whether your code is correct and fast: one shared client, pipelines, atomic commands. Every
+  lesson runs your Python (redis-py) against a real Redis started for your run and checks what Redis holds
+  and every command your program sent.
+
+  '
+order: 10
+icon: key
+modules:
+- id: first-steps
+  title: Keys, values and expiry
+  description: Strings, counters, TTLs, types, and finding keys with SCAN.
+  assumes:
+  - Python basics
+  skip_if: you use SET with EX, know what TTL −1 and −2 mean, and never call KEYS in production
+  lessons:
+  - first-keys
+  - expiry
+  - lost-ttl
+  - types
+  - finding-keys
+- id: client
+  title: Talking to Redis from Python
+  description: One shared client, pipelines for round trips, and atomic commands instead of read-modify-write.
+  assumes:
+  - Your first keys
+  skip_if: your services share one client per process, pipeline batch work and use INCR instead of read-modify-write
+  lessons:
+  - shared-client
+  - round-trips
+  - race
+  - quiz

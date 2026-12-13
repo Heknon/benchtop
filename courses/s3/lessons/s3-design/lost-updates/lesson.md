@@ -47,13 +47,13 @@ the next number, a worker reads `counter.json`, adds one and writes it back.
 Run the starter. Every worker reports success: 400 events recorded, no errors.
 The bucket holds about a hundred. The rest were overwritten without a trace.
 
-### Last writer wins, silently
+## Last writer wins, silently
 
-An object store has no locks and no transactions. Each PUT replaces the whole
-object atomically, reads after a PUT see it (AWS S3, Ceph RGW and StorageGRID
-all give read-after-write consistency for new writes), and when two PUTs race,
-the one that finishes last is the object. Measured on this store: eight
-concurrent PUTs to one key all succeed, and one body survives.
+An object store has no locks and no transactions. Each `PUT` replaces the whole
+object atomically with read-after-write consistency (AWS S3, Ceph RGW, and
+StorageGRID all guarantee this for new writes). When two `PUT`s race on the
+same key, both return `200` and whichever finishes last silently overwrites the
+other:
 
 ```text
 worker A: GET counter -> 7          PUT counter 8   PUT events/7 (A)
@@ -61,43 +61,38 @@ worker B:     GET counter -> 7          PUT counter 8   PUT events/7 (B)
 result:   counter 8, events/7 holds B's event, A's event is gone
 ```
 
-Any read-modify-write of a shared object loses updates this way: a counter,
-a JSON index, a "latest" pointer.
+Any read-modify-write loop on a shared object—a counter, a JSON index, a
+"latest" pointer—loses updates the same way.
 
-### Conditional writes, and where they differ
+## Conditional writes and store differences
 
-HTTP has preconditions for this. `If-None-Match: *` on a PUT means "only if
-the key does not exist yet" (create-only). `If-Match: <etag>` means "only if
-the object is still the version I read" (compare-and-swap). When the
-condition fails, the store answers `412 Precondition Failed` and writes
-nothing.
+HTTP preconditions let the store arbitrate races atomically:
 
-Support is not uniform. AWS S3 documents both on PUT. On this lab's Ceph RGW
-(19.2.3), `If-None-Match: *` works, and `If-Match` on a PUT answers 412
-**whether or not the ETag matches**, so a compare-and-swap loop built on it
-never succeeds here. StorageGRID and other stores have their own
-answers; test yours before you depend on either (the last lesson of this
-track builds such a test).
+- `If-None-Match: *` on `PUT` (**create-only**): write only if no object exists
+  at this key; otherwise return `412 Precondition Failed`.
+- `If-Match: <etag>` on `PUT` (**compare-and-swap**): write only if the object
+  still has this exact ETag; otherwise return `412`.
 
-So here you can't safely update a shared counter. You can design so that no
-object is ever written by two workers:
+AWS S3 supports both. On this Ceph RGW 19.2 gateway, `If-None-Match: *` works,
+whereas `If-Match` on `PUT` returns `412` even when the ETag matches—so a
+compare-and-swap counter loop will never make progress here.
 
-- **create-only claims**: each event is a new object, and the PUT carries
-  `If-None-Match: *`. If another worker already took that number, the store
-  refuses with 412 and the worker tries the next number. No write is ever
-  replaced.
-- **partitioned keys**: give each worker a share of the key space no one else
-  can write, such as numbers `w + 1, w + 5, w + 9, ...` for worker `w` of
-  four, or a prefix per worker.
+Instead of updating a shared counter, design writes so no two workers ever
+overwrite the same key:
 
-Create-only claims cost extra requests when workers contend for the same
-numbers; partitioned keys cost nothing, but need a fixed set of workers.
-Note that a `threading.Lock` would pass this lab, where the workers are
-threads of one program, and fix nothing in production, where they run on
-different machines.
+- **Create-only claims (`IfNoneMatch="*"`).** Each worker tries to claim the
+  next event key with `IfNoneMatch="*"`. On `412 PreconditionFailed`, it
+  advances to the next number and retries. No write is ever clobbered.
+- **Partitioned keys.** Assign each worker a disjoint slice of numbers (such as
+  `w + 1, w + 5, w + 9, ...` for worker `w` of four). Zero contention, though
+  it requires knowing the worker count up front.
 
-### The task
+(Do not rely on `threading.Lock`—it hides the race inside a single Python
+process and breaks completely once workers run across multiple containers.)
 
-Change `record()` so that four workers record their 400 events as
-`events/000001.json` to `events/000400.json`, with no number missing and no
-event overwritten. Keep the event body. The shared counter can go.
+## The task
+
+Update `record()` so all four workers write 400 events at `events/000001.json`
+through `events/000400.json` with zero gaps and zero lost updates. Keep the
+existing JSON event body (`{"worker": w, "n": n}`). You can remove the shared
+counter entirely.

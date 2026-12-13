@@ -92,41 +92,47 @@ anywhere wins, otherwise any `Allow` from either kind grants the request,
 otherwise it is denied. A user with no policies can do nothing, even in a
 bucket its own account owns.
 
-### Users, accounts and the IAM API
+## Users, accounts, and the IAM API
 
-IAM users live in an **account**. On AWS every bucket already belongs to one.
-Ceph RGW added accounts in 19.2 (Squid): an account's **root** user creates IAM
-users, their access keys and their policies through the IAM API, which RGW
-serves at the same endpoint as S3. StorageGRID has tenant accounts with users
-and groups, managed through its own tenant API rather than IAM.
+IAM users live inside an **account**. On AWS, every bucket already belongs to
+an account. Ceph RGW added accounts in 19.2 (Squid): an account's **root** user
+creates IAM users, access keys, and policies through the standard IAM API,
+served at the same endpoint as S3. (StorageGRID uses tenant accounts managed
+through its own tenant API.)
 
-For this run the lab created an account. Your keys are its root's, and it
-created one IAM user for you, `ingest`, with an access key
-(`iam.create_access_key`) in `INGEST_ACCESS_KEY_ID` and
-`INGEST_SECRET_ACCESS_KEY`. It has no policy yet, so it can do nothing.
+For this run, the lab created an account (your keys are the root's) and an IAM
+user named `ingest`, whose credentials are in `INGEST_ACCESS_KEY_ID` and
+`INGEST_SECRET_ACCESS_KEY`. Because `ingest` has no policies attached yet,
+every request it sends is denied.
 
 ```python
-iam = boto3.client("iam")      # same endpoint and keys as S3
-iam.put_user_policy(UserName="ingest", PolicyName="...", PolicyDocument=json.dumps(policy))
+iam = boto3.client("iam")  # uses the same endpoint and root keys as S3
+iam.put_user_policy(
+    UserName="ingest",
+    PolicyName="ingest-write-only",
+    PolicyDocument=json.dumps(policy),
+)
 ```
 
-A user can hold several inline policies, each under its own name; putting a
-policy under an existing name replaces it.
+A user can have multiple inline policies under different names; calling
+`put_user_policy` with an existing `PolicyName` replaces that policy.
 
 ## Common traps
 
-- **A wildcard action.** `s3:*` on `incoming/*` lets the service read back and
-  delete every file it was given; `s3:*Object` does too. Name the action.
-- **The whole bucket.** `arn:aws:s3:::<bucket>/*` is every key: the service
-  could overwrite `config/pricing.json`.
-- **Write-only feels wrong, and is right.** An ingest service never needs to read
-  what it dropped off. If a file must be checked, a different user does it.
+- **Using a wildcard action.** `s3:*` or `s3:*Object` on `incoming/*` grants
+  reads and deletes as well as writes. Name `s3:PutObject` explicitly.
+- **Scoping to the whole bucket.** `arn:aws:s3:::<bucket>/*` lets the ingest
+  service overwrite `config/pricing.json` or `reports/daily.csv`.
+- **Granting reads "just in case."** Write-only feels unusual at first, but an
+  ingest uploader has no reason to read back files—if another step needs to
+  validate them, give that step its own user.
 
-### The task
+## The task
 
-Attach an identity policy to `ingest` that lets it write new objects under
-`incoming/` and do nothing else: no reads, no listing, no deletes, no other
-prefix. Then, as `ingest`, upload a file and try to read one back.
+Attach an inline identity policy to `ingest` that lets it write objects under
+`incoming/` and do nothing else: no reads, no listing, no deletes, and no
+access to other prefixes. Then, using the `ingest` credentials, upload a file
+to `incoming/` and attempt to read one back to verify the restriction.
 
-After your program ends, the checker uses the `ingest` keys to write, read,
-list and delete in several prefixes, and reads as the account root.
+The checker tests writes, reads, listings, and deletes as `ingest` across
+multiple prefixes, and confirms the account root still has full access.

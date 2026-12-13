@@ -58,63 +58,72 @@ hints:
 - "A boto3 client is safe to share between threads; give it `Config(max_pool_connections=...)` at least as large as your thread count."
 ---
 
-One GET of a large object runs over one TCP connection, and one connection
-rarely uses the whole path between you and the store: its window, the
-latency, or the server's per-connection throughput caps it. Downloading a
-32 MiB object that way takes as long as one connection takes.
+A video worker downloads 32 MiB clips from a remote bucket, and even on a
+gigabit link each download crawls. The bottleneck is not your bandwidth—it is
+that a single `GetObject` runs over a single TCP connection, capped by TCP
+window scaling, round-trip latency, or the gateway's per-connection throughput.
 
-Ranges let you split the object and fetch the pieces over several
-connections at once, then put them back together. It is what `aws s3 cp`,
-`download_file` and most download accelerators do:
+HTTP `Range` requests let you split one large download across several TCP
+connections in parallel and stitch the slices back together. This is the exact
+technique used by `aws s3 cp`, `boto3`'s `download_file`, and download
+accelerators:
 
 ```text
-object: 32 MiB
-├ bytes=0-4194303         ─┐
-├ bytes=4194304-8388607    │  eight GETs,
-├ ...                      │  several in flight
-└ bytes=29360128-33554431 ─┘  at the same time
-          │
-   written back at their offsets, in order
+1. HEAD object -> ContentLength = 33,554,432 bytes (32 MiB)
+
+2. Eight ranged GETs in flight concurrently:
+   ├ bytes=0-4194303          ─┐
+   ├ bytes=4194304-8388607     │  ThreadPoolExecutor
+   ├ ...                       │  fetching in parallel
+   └ bytes=29360128-33554431  ─┘
+             │
+3. Copy each slice into buf[start:end + 1] and verify SHA-256
 ```
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
+
+head = s3.head_object(Bucket=bucket, Key=key)
+size = head["ContentLength"]
+buf = bytearray(size)
 
 with ThreadPoolExecutor(max_workers=8) as pool:
     for (start, end), data in zip(ranges, pool.map(fetch, ranges)):
         buf[start:end + 1] = data
 ```
 
-### What to get right
+## Four details to get right
 
-- **Order.** Ranges finish in any order. Put each one back at its own offset
-  (or use `pool.map`, which returns results in the order of its input). A file
-  with two ranges swapped is the right size and wrong.
-- **Connections.** Threads share one boto3 client, which is safe, but the
-  client has a connection pool of 10 by default (`max_pool_connections`).
-  More threads than connections queue for a connection, and urllib3 logs
-  `Connection pool is full, discarding connection`.
-- **Verify.** Many pieces mean many chances to get one wrong. The ETag cannot
-  check the result: for a multipart object it is not the MD5 of the content. A
-  hash stored when the object was written can. This object carries its SHA-256
-  in its user metadata (`x-amz-meta-sha256`), which `head_object` returns in
-  `Metadata`.
-- **Memory.** Here the pieces are assembled in a 32 MiB buffer. For larger
-  objects, write each range to its offset in a file opened once
-  (`f.seek(start); f.write(data)`) instead.
+- **Reassembly order.** Parallel requests finish in unpredictable order. Place
+  each chunk at its exact `(start, end)` offset—or use `pool.map`, which yields
+  results in input order. Swapping two chunks produces a file with the right
+  byte count and silently corrupted content.
+- **Connection pool size.** Sharing one `boto3` client across threads is safe,
+  but its default pool holds only 10 connections (`max_pool_connections=10`).
+  If you spawn more workers than pooled connections, threads queue and
+  `urllib3` logs `Connection pool is full, discarding connection`.
+- **Integrity verification.** Splitting and reassembling bytes introduces more
+  chances for off-by-one bugs. Do not rely on the ETag to verify the result
+  (multipart objects do not use a plain MD5 ETag). Instead, compare the
+  reassembled bytes against a hash stored in user metadata—here,
+  `head["Metadata"]["sha256"]`.
+- **Memory.** A 32 MiB `bytearray` fits comfortably in RAM. For multi-gigabyte
+  objects, write each slice directly to its offset on disk (`f.seek(start);
+  f.write(data)`) instead of buffering in memory.
 
-How much faster it is depends on where the limit is. On this lab the store
-and your program share one machine, and there is no gain: one GET of the
-32 MiB object took 90 to 140 ms, eight parallel ranges 120 to 140 ms. Across a
-WAN to a remote store, where one connection is limited by latency, several
-connections are usually much faster than one. Measure on your own path before
-picking a number.
+> [!NOTE]
+> Speedup depends on where the bottleneck lives. In this lab, your script and
+> Ceph RGW run on the same host, so one GET (~90–140 ms) and eight parallel
+> ranges (~120–140 ms) take roughly the same time. Across a real network or
+> WAN where per-connection latency dominates, parallel ranges are dramatically
+> faster. Always measure on your actual network path before tuning.
 
-### The task
+## The task
 
-The starter reads `video/launch-keynote.mp4` (32 MiB) with one GET. Download
-it instead in `CHUNK`-sized ranges (4 MiB), `WORKERS` (8) at a time, reassemble
-the file, and print its SHA-256 and whether it matches the `sha256` metadata.
+The starter downloads `video/launch-keynote.mp4` (32 MiB) in one `GetObject`.
+Change it to fetch the file in `CHUNK`-sized (4 MiB) ranges across `WORKERS`
+(8) concurrent threads, reassemble the bytes in order, and print both the
+computed SHA-256 and whether it matches the object's `sha256` metadata.
 
-The checks look for the hash in your output, count the ranged GETs, and
-measure how many overlapped in time.
+The checks look for the matching SHA-256 in your output, count your ranged
+`GetObject` calls, and verify that at least four ran concurrently.

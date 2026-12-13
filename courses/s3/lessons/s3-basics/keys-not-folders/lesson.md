@@ -58,76 +58,87 @@ hints:
 - "Without `Delimiter`, a listing returns every key under the prefix, at any depth. Skip keys that end in `/`."
 ---
 
-Your code needs the files in the `reports/2026` folder. You call
-`head_object(Key="reports/2026/")` to check the folder exists, and get 404,
-although the console shows the folder full of files. You list with the prefix
-`reports/2026` and get files from `reports/2026-old/` as well. You count the
-results and the count includes "folders". Each surprise has the same cause:
-**there are no folders**.
+Your code needs the files inside `reports/2026`. You call
+`head_object(Key="reports/2026/")` to check that the folder exists and get a
+404—even though the web console shows it full of files. Next, you list with
+`Prefix="reports/2026"` and accidentally pull in files from `reports/2026-old/`.
+Finally, you read `KeyCount` and the number does not match the files you see.
 
-### A flat namespace
+Every one of those surprises has the same root cause: **S3 has no folders**.
 
-A bucket is a flat map from keys to objects. `reports/2026/01/sales.csv` is one
-key, a string that happens to contain slashes. No object called `reports/` or
-`reports/2026/` has to exist for it. Measured in this lab, a HEAD on a "folder"
-with nothing stored under exactly that key answered **404**, even with
-hundreds of objects below it.
+## A flat namespace
 
-Folders are drawn by the *listing*, from two parameters of `ListObjectsV2`:
+A bucket is a flat key-value map from strings to objects.
+`reports/2026/01/sales.csv` is just a single string key that happens to contain
+`/` characters. No parent objects named `reports/` or `reports/2026/` need to
+exist for it. Calling `HEAD` on `reports/2026/` returns **404** unless someone
+explicitly stored an object under that exact key.
 
-- **`Prefix`**: return only keys that start with this string. It is a plain
-  string comparison, not a path: `reports/2026` matches `reports/2026/01/x`
-  and `reports/2026-old/x` alike.
-- **`Delimiter`**: for each key, cut what follows the prefix at the first
-  delimiter, and return everything that shares the cut as one **common
-  prefix** instead of the keys.
+The illusion of folders is created on the fly when you call `ListObjectsV2`
+with two parameters:
+
+- **`Prefix`**: filter to keys that start with this exact string. It is a
+  character-by-character match, not a path lookup, so `reports/2026` matches
+  both `reports/2026/01/sales.csv` and `reports/2026-old/sales.csv`.
+- **`Delimiter`**: take the part of each matching key *after* the prefix, cut
+  at the first delimiter (usually `/`), and collapse all keys sharing that cut
+  into a single **common prefix** instead of listing them individually.
 
 ```text
-keys                            Prefix="reports/2026/", Delimiter="/"
-reports/2026/summary.pdf    ->  Contents:       reports/2026/summary.pdf
-reports/2026/01/sales.csv   ->  CommonPrefixes: reports/2026/01/
-reports/2026/01/costs.csv   ->                  (same)
-reports/2026/02/sales.csv   ->  CommonPrefixes: reports/2026/02/
+Bucket keys                 Prefix="reports/2026/", Delimiter="/"
+--------------------------  -------------------------------------
+reports/2026/               -> Contents:       reports/2026/   (marker!)
+reports/2026/summary.pdf    -> Contents:       reports/2026/summary.pdf
+reports/2026/01/sales.csv   -> CommonPrefixes: reports/2026/01/
+reports/2026/01/costs.csv   ->   (rolled into reports/2026/01/)
+reports/2026/02/sales.csv   -> CommonPrefixes: reports/2026/02/
+reports/2026/03/            -> CommonPrefixes: reports/2026/03/ (empty!)
+reports/2026-old/sales.csv  -> (excluded by the trailing "/" in Prefix)
 ```
 
-`Contents` are the "files" at this level; `CommonPrefixes` are the
-"subfolders". Without a delimiter you get every key under the prefix, at any
-depth: that is how you walk a whole subtree.
+Think of `Contents` as the objects directly at this level and `CommonPrefixes`
+as the "subfolders". If you omit `Delimiter`, the store returns every key under
+the prefix at *any* depth—which is how you walk an entire subtree.
 
-### Folder markers
+## Folder markers and `KeyCount`
 
-Consoles and some tools create a "folder" by writing a zero-byte object
-whose key ends in `/`, such as `reports/2026/03/`. That is the only way an
-*empty* folder can exist. It is an ordinary object: it is stored, listed and
-counted, and a HEAD on it answers 200. In the lab's evidence run, listing
-`tenants/t00/empty-folder/` with itself as the prefix returned the marker
-itself.
+Because empty folders cannot exist in a flat map, web consoles and some tools
+fake them by writing a zero-byte object whose key ends in `/`, like
+`reports/2026/` or `reports/2026/03/`.
 
-One more counter to be careful with: **`KeyCount`** in a `ListObjectsV2`
-response counts every entry in that response, keys and common prefixes
-together. Listing `tenants/` with a delimiter over 10 tenants returned
-`KeyCount: 10` and no keys at all.
+A folder marker is still an ordinary object: it is stored, counted, returns
+`200` on `HEAD`, and shows up in `Contents` when you list its own prefix (as
+`reports/2026/` does in the diagram above). If you only want real data files,
+skip keys that end with `/`.
 
-### The task
+Also watch out for **`KeyCount`** in a `ListObjectsV2` response: it counts
+every entry returned in that response—real objects, folder markers, and
+`CommonPrefixes` combined. Listing a prefix that contains 10 subfolders and 0
+direct files returns `KeyCount: 10`, even if those 10 subfolders hold thousands
+of objects inside them.
 
-The bucket holds a small report tree, with the neighbour `reports/2026-old/`
-and two folder markers in it. The starter's three functions are each wrong in
-a different way. Fix them so that, for the folder `reports/2026`:
+## The task
 
-- `subfolders` returns the folders directly inside it (as the listing returns
-  them, ending in `/`, in the store's order),
-- `files` returns the objects directly inside it, without folder markers,
-- `count_objects` returns how many objects are under it at any depth,
-  without folder markers.
+The bucket holds a small report tree, including a neighbouring
+`reports/2026-old/` prefix and two zero-byte folder markers. The starter's
+three functions each fall into one of the traps above. Fix them so that for
+`reports/2026`:
 
-The program prints the three results as one JSON line. The checks compare it
-with what the bucket holds.
+- `subfolders` returns the folders directly inside it (ending in `/`, in the
+  order the store returns them),
+- `files` returns the real objects directly inside it, excluding folder
+  markers,
+- `count_objects` returns the total number of real objects anywhere under it at
+  any depth, excluding folder markers.
 
-### Common traps
+The program prints the three results as one JSON line, and the checks compare
+them against the bucket.
 
-- **A prefix without the trailing slash.** `reports/2026` takes in
-  `reports/2026-old/` and anything else that starts with those characters.
-- **Counting `KeyCount`.** It counts common prefixes as entries, and markers
-  as objects.
-- **Counting markers as files.** A key that ends in `/` is the console's
-  drawing of a folder, not data.
+## Common traps
+
+- **Omitting the trailing slash on `Prefix`.** `reports/2026` also matches
+  `reports/2026-old/` and any other key starting with those characters.
+- **Using `KeyCount` as an object count.** It counts `CommonPrefixes` as single
+  entries and includes folder markers.
+- **Treating folder markers as real files.** A zero-byte key ending in `/` is
+  only a console's placeholder for a folder, not application data.

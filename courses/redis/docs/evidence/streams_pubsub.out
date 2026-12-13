@@ -1,0 +1,15 @@
+worker-1 read: 5
+XPENDING summary after worker-1 died: {'pending': 5, 'consumers': [{'name': 'worker-1', 'pending': 5}]}
+worker-2 reading '>' gets only never-delivered entries: 5
+XAUTOCLAIM by worker-2 (min-idle 100 ms) claimed (worker-1's 5 and its own 5, all idle > 100 ms): 10
+delivery counts after the claim: [2]
+pending after XACK: 0
+XLEN after 2000 XADD MAXLEN ~ 1000 (approximate trim keeps more): 1000
+XLEN with exact MAXLEN 1000: 1000
+PUBLISH with no subscribers returns: 0
+PUBLISH with one subscriber returns: 1
+subscriber got: hello again
+client_output_buffer_limit_disconnections before / after: (0, 1)
+slow subscriber: still connected
+notify-keyspace-events default: {'notify-keyspace-events': ''}
+expired event for a 200 ms key arrived after ms: 298

@@ -93,27 +93,23 @@ quiz:
     explanation: "A leaked key does what its user is allowed to do. Five services on one key means a leak in the least careful one exposes everything the admin tool can do, and revoking it stops all five at once. Separate users with least-privilege policies limit what one leak exposes and let you revoke one service's key without stopping the rest. Rotation and secrets managers are good too, but they shorten or hide the exposure; they do not shrink it."
 ---
 
-Access keys leak: committed to repositories, printed in CI logs, copied into
-tickets, left on laptops. What happens next depends on three things: how fast
-the key is revoked, what the key was allowed to do, and what else was signed
-with it.
+Access keys leak—committed to Git, printed in CI logs, pasted into tickets, or
+left on developer laptops. How much damage a leak causes comes down to four
+things:
 
-**Revoking.** An access key is a pair, the key ID and its secret. You cannot
-change the secret of a key; you create a new key, move the service to it, and
-deactivate and then delete the old one. Each refusal from the store has its
-own error code, and reading it tells you which of those steps a failing
-client missed.
-
-**What the key could do.** A key acts with its user's permissions: every
-identity policy attached to the user, plus every bucket policy that names it.
-That is the **blast radius** of a leak. Grants that do not name the key at
-all, such as a bucket policy for `*` or an object ACL for all users, are
-exposed with or without a leak.
-
-**What was signed with it.** Presigned URLs and POST forms carry a signature
-made with the key's secret.
-
-**Temporary credentials** shrink the window. Instead of a key that lives until
-someone deletes it, a client asks a token service (STS, `AssumeRole`) for
-credentials that expire on their own, typically after an hour. The response
-carries more than a key and a secret; the questions ask what.
+- **Revocation.** An access key ID and its secret are an immutable pair: you
+  cannot change a key's secret in place. Rotation means creating a new key,
+  rolling services over, and deactivating then deleting the old one. Each
+  authentication error code (`InvalidAccessKeyId`, `SignatureDoesNotMatch`,
+  `AccessDenied`, `RequestTimeTooSkewed`) points to a different failure.
+- **Blast radius.** A leaked key can do everything its user's identity policies
+  and any matching bucket policies allow. Public grants (`Principal: "*"` or
+  public object ACLs) do not even require a key.
+- **Presigned URLs.** Presigned links are signed with the key's secret and
+  evaluated against that key's live status and permissions whenever someone
+  uses them.
+- **Temporary credentials (STS).** Instead of storing long-lived access keys in
+  CI or workloads, services call the Security Token Service (`AssumeRole`) to
+  mint short-lived credentials that expire automatically (typically within an
+  hour). Temporary credentials work like regular keys, except they carry an
+  extra piece of state alongside the access key ID and secret.

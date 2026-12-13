@@ -1,0 +1,13 @@
+run 1: from_url client, with the fault: 
+  program exit / last line: (1, 'redis.exceptions.TimeoutError: Timeout reading from 127.0.0.1:21000')
+  INCR commands in the tap (observable 1): 1
+  orders:count in Redis (observable 2): 1
+run 2: Redis() client, with the fault: 
+  program exit / last line: (0, 'orders:count -> 2')
+  INCR commands in the tap (observable 1): 2
+  orders:count in Redis (observable 2): 2
+reset (sandbox destroyed); run 3: Redis() client, no fault: 
+  program exit / last line: (0, 'orders:count -> 1')
+  INCR commands in the tap (observable 1): 1
+  orders:count in Redis (observable 2): 1
+connection retries, Redis() / Redis.from_url(): (10, 0)

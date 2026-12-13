@@ -31,7 +31,7 @@ quiz:
     - {id: rules, label: "Lifecycle: all of a user's buckets together hold at most 1,000 rules"}
     - {id: none, label: "Nothing: bucket count is unlimited, only the bytes stored count"}
     answer: buckets
-    explanation: "`rgw_user_max_buckets` is 1,000 here: a user's 1,001st CreateBucket is refused, about four months after launch. An operator can raise it per user, and AWS S3 has an account-wide bucket quota you can ask to raise. Either way, a design that needs one bucket per customer depends on a limit someone else controls."
+    explanation: "`rgw_user_max_buckets` is 1,000 here: starting from 800 customers and adding 50 a week, the service user hits its 1,001st CreateBucket in just four weeks. An operator can raise it per user, and AWS S3 has an account-wide bucket quota you can ask to raise. Either way, a design that needs one bucket per customer depends on a limit someone else controls."
   - id: isolation
     prompt: |
       The service moves to one shared bucket, with every customer's objects
@@ -85,30 +85,18 @@ hints:
 - Bucket-level things are limited in number; prefix-level things are limited to what a key's start can express.
 ---
 
-A platform that stores files for many customers has to decide early: one
-bucket per customer, or one bucket with a prefix per customer. Both work for
-a demo. They differ in what the store does for you, and in which limits you
-meet as you grow.
+Choosing between **one bucket per customer** and **one shared bucket with a
+prefix per customer** is one of the hardest S3 decisions to undo later. Both
+work fine with ten customers; the trade-offs show up at hundreds or thousands:
 
-Things the store attaches to a **bucket**:
+| Capability | Bucket-level | Prefix-level |
+|---|---|---|
+| Settings (versioning, Object Lock, CORS, default encryption) | per bucket | shared across the bucket |
+| Access isolation | separate bucket policy | object ARN + `s3:prefix` condition |
+| Lifecycle & notifications | whole bucket | scoped by prefix (up to rule limit) |
+| Deletion & offboarding | `DeleteBucket` still requires an empty bucket first | delete every key/version under the prefix |
+| Storage usage & billing | tracked natively per bucket | requires listing, inventory, or app tracking |
 
-- configuration: versioning, object lock, lifecycle rules, CORS, the bucket
-  policy, notifications, default encryption;
-- a name, in a namespace that is global on AWS S3 and per tenant on RGW.
-
-Things the store can scope to a **prefix**, inside one bucket:
-
-- policy resources (`arn:aws:s3:::bucket/tenants/c042/*`) and the
-  `s3:prefix` condition on listings;
-- lifecycle rule filters;
-- notification filters;
-- listing, which only ever returns keys that start with a given string.
-
-So a layout question is a question about which of these you need per
-customer, how many customers there will be, and what each limit is on your
-store. The gateway's settings and the vendor's documented limits are where
-to look: some count buckets, some count rules inside one bucket's
-configuration, and some count keys in one response.
-
-Many platforms end up in between: a bucket per environment or per region or
-per data class, and prefixes per customer inside it.
+Many production platforms land in the middle: a bucket per environment, region,
+or data sensitivity tier, with customer prefixes inside. Use that model to
+work through these five design scenarios.

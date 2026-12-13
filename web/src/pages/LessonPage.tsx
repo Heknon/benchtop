@@ -14,6 +14,8 @@ import S3CodeWorkbench from "../engines/s3/CodeWorkbench";
 import S3Console from "../engines/s3/S3Console";
 import KafkaCodeWorkbench from "../engines/kafka/CodeWorkbench";
 import KafkaConsole from "../engines/kafka/KafkaConsole";
+import RedisCodeWorkbench from "../engines/redis/CodeWorkbench";
+import RedisConsole from "../engines/redis/RedisConsole";
 import { pathProgress } from "../lib/paths";
 import QueryWorkbench from "../components/QueryWorkbench";
 import { QuizWorkbench, TaskWorkbench, ToolLinks } from "../components/QuizWorkbench";
@@ -158,7 +160,7 @@ export default function LessonPage() {
   // screen (dimmed) until the new ones arrive, instead of blanking the goals.
   const [checking, setChecking] = useState(false);
   const onChecks = useCallback((c: CheckResult[], run?: RunSummary | null) => {
-    const active = !!run && (run.status === "queued" || run.status === "running");
+    const active = !!run && (run.status === "queued" || run.status === "preparing" || run.status === "running");
     setChecking(active && c.length === 0);
     if (!active || c.length > 0) setResults(c);
   }, []);
@@ -288,6 +290,12 @@ export default function LessonPage() {
       // Kafka incidents are investigated with metrics and a read-only console on the lab cluster.
       const quiz = <QuizWorkbench lesson={l} onChecks={onChecks} header={<ActivityPanel lesson={l} />} />;
       workbench = l.console ? <Split id="incident-v" vertical initial={0.55} min={0.25} max={0.85} first={quiz} second={<KafkaConsole lesson={l} />} /> : quiz;
+    }
+    else if (l.engine === "redis" && (l.kind === "code" || l.kind === "config")) workbench = <RedisCodeWorkbench lesson={l} onChecks={onChecks} />;
+    else if (l.engine === "redis" && l.kind === "incident") {
+      // Redis incidents: gigtix's metrics in Grafana and a read-only redis-cli on its Redis.
+      const quiz = <QuizWorkbench lesson={l} onChecks={onChecks} header={<ActivityPanel lesson={l} />} />;
+      workbench = l.console ? <Split id="incident-v" vertical initial={0.55} min={0.25} max={0.85} first={quiz} second={<RedisConsole lesson={l} />} /> : quiz;
     }
     else if (l.kind === "code" || l.kind === "collector" || l.kind === "config") workbench = rabbit ? <RabbitCodeWorkbench lesson={l} onChecks={onChecks} /> : <OtelCodeWorkbench lesson={l} onChecks={onChecks} />;
     else if (l.kind === "query" && l.query) workbench = <QueryWorkbench lesson={l} onChecks={onChecks} />;

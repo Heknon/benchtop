@@ -1,0 +1,14 @@
+site-b immediately after a write in site-a: None
+site-b 400 ms later: captured
+site-b master_link_status / lag: ('up', 0)
+payments site-a acknowledged: 200; present on promoted site-b: 1
+SET NX on site-a / site-b within a few ms of each other: (True, True)
+after the WAN delay, the lock holds on site-a / site-b: ('client-in-site-b', 'client-in-site-b')
+sync agent conflicts: 4
+site-b SET NX 50 ms after site-a took the lock: True
+site-b SET NX 600 ms after (lock had arrived): None
+counters: merge — 300 INCR on each site, final value on a / b: ('600', '600')
+counters: lww — 300 INCR on each site, final value on a / b: ('300', '300')
+profile:9 on a / b after concurrent edits: ('name=Ana;tier=gold', 'name=Ana;tier=gold')
+during a WAN cut, stock on a / b: ('10', '4')
+after healing, stock on a / b: ('4', '4')

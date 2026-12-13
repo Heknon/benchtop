@@ -78,7 +78,18 @@ quiz:
     explanation: "Compliance retention can be extended but never shortened or bypassed, by anyone, including the account root. Changing the bucket's default affects new versions only. On AWS the only way out is closing the account. Test with GOVERNANCE first, and switch to compliance only when the period is right."
 ---
 
-Five situations in which data is deleted or overwritten by mistake, by a
-bug, or by someone who should not have the keys. For each, decide what is left
-afterwards and what would have protected it: versioning, replication, Object
-Lock retention in either mode, or a legal hold.
+Accidental scripts, application bugs, and stolen credentials defeat completely
+different defences. A tool that saves you from one can do nothing against
+another:
+
+- **Versioning** keeps previous versions when a key is overwritten or deleted
+  without a version id.
+- **Replication** asynchronously copies every new version written to a bucket
+  over to a second bucket (often in another region or site) to survive losing
+  the primary site—it requires versioning on both buckets and copies bad writes
+  just as faithfully as good ones.
+- **Object Lock** (`GOVERNANCE` or `COMPLIANCE` retention, plus **legal
+  holds**) prevents even version-id deletes while the lock is active.
+
+Work through these five failure scenarios and decide what survives and which
+control would have stopped the damage.

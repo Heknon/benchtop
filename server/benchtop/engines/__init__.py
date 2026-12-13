@@ -39,11 +39,15 @@ def engine_class(name: str) -> type[Engine]:
         from .kafka import KafkaEngine
 
         return KafkaEngine
+    if name == "redis":
+        from .redis import RedisEngine
+
+        return RedisEngine
     if name == "static":
         from .base import StaticEngine
 
         return StaticEngine
-    raise ValueError(f"unknown engine {name!r} (known: otel, rabbitmq, terraform, s3, kafka, static)")
+    raise ValueError(f"unknown engine {name!r} (known: otel, rabbitmq, terraform, s3, kafka, redis, static)")
 
 
-ENGINES = ("otel", "rabbitmq", "s3", "kafka", "terraform", "static")
+ENGINES = ("otel", "rabbitmq", "s3", "kafka", "redis", "terraform", "static")

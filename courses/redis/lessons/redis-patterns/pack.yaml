@@ -1,0 +1,47 @@
+id: redis-patterns
+title: Caching, coordination and atomicity
+description: 'Caches that survive expiry and updates, rate limiters, locks that stay safe when
+  their holder stalls, writes that are safe to repeat, and multi-step updates with MULTI, WATCH
+  and Lua. Every lesson runs your Python (redis-py) against a real Redis, often with many
+  threads at once or a fault the lab injects, and checks what Redis holds and every command
+  your program sent.
+
+  '
+order: 30
+icon: blocks
+modules:
+- id: caching
+  title: Caching
+  description: Cache-aside, stampedes at expiry, stale data after updates, and client-side caching.
+  assumes:
+  - Keys that expire
+  skip_if: you have handled stampedes, invalidation races and client-side caching in production
+  lessons:
+  - cache-aside
+  - stampede
+  - invalidation
+  - client-cache
+- id: coordination
+  title: Rate limits, locks and idempotency
+  description: Limiters that always expire, seat holds with owner tokens, fencing, and orders placed once.
+  assumes:
+  - Keys that expire
+  - The counter that lost updates
+  skip_if: your locks carry owner tokens and fencing, and your writes are idempotent
+  lessons:
+  - seat-lock
+  - rate-limiter
+  - expired-lock
+  - idempotent
+- id: atomicity
+  title: Transactions and scripts
+  description: What MULTI/EXEC guarantees and what it doesn't, WATCH retry loops, scripts that survive a flushed cache, and scripts that block everyone.
+  assumes:
+  - The counter that lost updates
+  skip_if: you know MULTI has no rollback, use WATCH loops and keep Lua scripts short and cluster-safe
+  lessons:
+  - transactions
+  - optimistic
+  - lua
+  - busy-script
+  - quiz

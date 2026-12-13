@@ -1,0 +1,31 @@
+import json
+import os
+import time
+
+import redis
+
+# The order service gives up on Redis after 0.5 s; its callers retry a request that failed.
+r = redis.Redis.from_url(os.environ["REDIS_URL"], decode_responses=True, socket_timeout=0.5)
+
+
+def place_order(request_id: str, seat: str, buyer: str) -> str:
+    """Append the order to `orders`; returns its id. Called again with the same request_id on a retry."""
+    # TODO: a retry of a request whose first attempt reached Redis places the order again.
+    return r.xadd("orders", {"request": request_id, "seat": seat, "buyer": buyer})
+
+
+# ---- the traffic (no need to change anything below) ----
+placed, retries = 0, 0
+for i in range(20):
+    request_id = f"req-{i:03d}"  # the caller makes one id per order and reuses it on retries
+    for attempt in range(4):
+        try:
+            order_id = place_order(request_id, f"A{i + 1}", f"fan{i}")
+            placed += 1
+            break
+        except (redis.TimeoutError, redis.ConnectionError) as e:
+            retries += 1
+            print(f"{request_id}: {type(e).__name__}, retrying")
+            time.sleep(0.2)
+print(f"orders in the stream: {r.xlen('orders')}")
+print(json.dumps({"placed": placed, "retries": retries}))

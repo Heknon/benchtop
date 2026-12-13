@@ -63,83 +63,112 @@ hints:
 ---
 
 A service reads `config/app.json` on every request. The file changes twice a
-week, so nearly every download is the same bytes again: wasted bandwidth and
-latency. And two copies of a nightly job start at the same moment and both
-write `locks/nightly-report.lock`; the second write silently replaces the
-first, and both jobs believe they own the report. Both problems are solved by
-the same tool: a request that carries a **condition** the store checks
-before doing anything.
+week, so almost every download pulls down the exact same bytes—wasting
+bandwidth and latency. Meanwhile, two copies of a nightly job start at the same
+moment and both write `locks/nightly-report.lock`: the second write silently
+overwrites the first, and both jobs think they own the lock.
 
-### The ETag
+Both problems have the same solution: attach a **condition** to the request so
+the store checks state atomically before returning bytes or accepting a write.
 
-Every object has an **ETag**, a quoted string the store returns on every GET,
-HEAD and PUT. It changes when the content changes and stays the same when it
-doesn't. For an object uploaded in one PUT without server-side encryption it
-is the MD5 of the bytes: measured here, `"bb6cb5c68df4652941caf652a366f2d8"`
-for `{"a":1}`, equal to `md5(b'{"a":1}')`. For a multipart upload it is not:
-it looks like `"daebcb5e72f14b690c18018c9f92af05-2"`, a hash of the parts' hashes
-and the number of parts. On AWS, objects encrypted with SSE-KMS also get an
-ETag that is not their MD5.
+## What an ETag actually is
 
-So treat the ETag as an opaque version identifier: compare it with another
-ETag, never with a checksum you computed. Comparing it with a local MD5 is the
-classic bug that starts failing the day uploads switch to multipart.
+Every object has an **ETag**, a quoted string returned on every `GET`, `HEAD`,
+and `PUT`. Whenever an object's bytes change, its ETag changes.
 
-### Conditions
+For a small object uploaded in a single `PUT` without server-side encryption,
+the ETag happens to be the MD5 hash of the bytes (such as
+`"bb6cb5c68df4652941caf652a366f2d8"`). For a multipart upload it is *not* the
+file's MD5—it is a hash of the parts' hashes followed by the part count, like
+`"daebcb5e72f14b690c18018c9f92af05-2"`. On AWS, objects encrypted with SSE-KMS
+also have non-MD5 ETags.
+
+Treat the ETag as an **opaque version token**: compare it with another ETag
+from the store, never with an MD5 you computed locally. Comparing ETags to local
+MD5 hashes is a classic bug that works in tests and breaks the day uploads grow
+large enough to use multipart.
+
+## Conditional reads and writes
 
 | Header | On GET or HEAD | On PUT |
 |---|---|---|
-| `If-None-Match: <etag>` | send the body only if the ETag differs, else **304 Not Modified** | |
-| `If-None-Match: *` | | write only if **no object** exists under the key, else **412** |
-| `If-Match: <etag>` | send the body only if the ETag is this one, else **412** | write only if the current ETag is this one (compare-and-swap) |
+| `If-None-Match: <etag>` | return the body only if the ETag differs; otherwise **304 Not Modified** | *(not used)* |
+| `If-None-Match: *` | *(not used)* | write only if **no object** exists at this key; otherwise **412 Precondition Failed** |
+| `If-Match: <etag>` | return the body only if the ETag matches; otherwise **412** | write only if the current ETag matches (compare-and-swap) |
 
-boto3 exposes them as parameters: `IfNoneMatch=`, `IfMatch=`. A 304 is not an
-error in HTTP, but boto3 raises `ClientError` for it, with the code `"304"`:
+### Caching reads with `If-None-Match`
+
+```text
+1st read:  GET config/app.json                       -> 200 + body + ETag "a1.."
+2nd read:  GET config/app.json  If-None-Match: "a1.." -> 304 (no body!)
+```
+
+A `304 Not Modified` carries no body, so revalidating a multi-megabyte object
+costs just one round trip and a few hundred bytes of headers. Even though 304 is
+not an error in HTTP, `boto3` raises `ClientError` for it:
 
 ```python
 try:
     r = s3.get_object(Bucket=bucket, Key=key, IfNoneMatch=etag)
 except ClientError as e:
     if e.response["ResponseMetadata"]["HTTPStatusCode"] == 304:
-        ...  # unchanged: use what you have
+        return cached_body
+    raise
 ```
 
-A 304 carries no body, so revalidating a large object costs one round trip
-and a few hundred bytes.
+### Atomic create-only writes with `If-None-Match: *`
 
-### Conditional writes differ between stores
+Checking with `HEAD` and then calling `PUT` has a race condition: two workers
+can both see `404` and both proceed to `PUT`. Sending `If-None-Match: *` moves
+the check inside the store so the decision is atomic:
 
-`If-None-Match: *` on PUT turns a write into **create only**: of two writers,
-exactly one succeeds, and the store decides atomically. There is no window
-between "check" and "write" for the other writer to slip into.
+```text
+worker-a:  PUT lock  If-None-Match: *  -> 200 OK  (lock claimed)
+worker-b:  PUT lock  If-None-Match: *  -> 412 PreconditionFailed
+```
 
-Compare-and-swap with `If-Match` on PUT is newer and less portable. AWS added
-conditional writes in 2024. On this store, Ceph RGW 19.2, `If-Match` on PUT
-answered **412 every time**, with the current ETag as well as with a stale
-one, while `If-None-Match: *` worked (`docs/evidence/semantics.out`). Before
-you build on a conditional write, test it on the store you run on: a feature
-that always refuses is as broken as one that always accepts.
+In `boto3`, catch `ClientError` and check specifically for
+`PreconditionFailed`:
 
-### The task
+```python
+try:
+    s3.put_object(Bucket=bucket, Key=key, Body=owner, IfNoneMatch="*")
+    return True
+except ClientError as e:
+    if e.response["Error"]["Code"] == "PreconditionFailed":
+        return False
+    raise
+```
 
-1. Make `read()` a cached reader. The first call downloads
-   `config/app.json` and keeps the ETag and body; later calls send the ETag
-   back and use the cached body when the store answers 304. The program reads
-   three times.
-2. Make `claim()` a create-only write of `locks/nightly-report.lock`: it
-   returns `True` if this worker created the lock, and `False` if the store
-   refused because the lock already exists. `worker-a` claims first, then
-   `worker-b`.
+## Conditional write support varies by store
 
-The checker reads the requests your program made, and the lock's body.
+Create-only writes (`If-None-Match: *`) work reliably on this Ceph RGW store
+and on AWS S3. Compare-and-swap (`If-Match: <etag>` on `PUT`) is newer and less
+portable: AWS added it in 2024, while on this Ceph RGW 19.2 gateway, `If-Match`
+on `PUT` returns `412` even when you pass the current ETag. Always test
+conditional writes against your target store before relying on them.
 
-### Common traps
+## The task
 
-- **Checking with HEAD, then writing.** Between the 404 and the PUT another
-  writer can create the object, and your PUT replaces it. In this run the two
-  calls are sequential, so the check sees no 412 from the store.
+1. Update `read()` to cache `config/app.json`. The first call downloads the
+   object and saves both its ETag and body; subsequent calls send `IfNoneMatch`
+   and reuse the cached body when the store answers `304`. The starter calls
+   `read()` three times.
+2. Update `claim()` to perform an atomic create-only write on
+   `locks/nightly-report.lock`. Return `True` if this worker created the lock,
+   and `False` if the store refused with `PreconditionFailed`. `worker-a`
+   claims first, then `worker-b`.
+
+The checker inspects the requests your program sent and the final body of the
+lock object.
+
+## Common traps
+
+- **Checking with `HEAD` before calling `PUT`.** Another writer can slip into
+  the gap between the `404` and the `PUT`, and your program will never trigger
+  a `412` from the store.
 - **Catching every `ClientError` as "already claimed".** Only
-  `PreconditionFailed` means another writer won; an `AccessDenied` or a 503
-  means you don't know.
-- **Comparing the ETag with your own MD5.** It holds for small single-part
-  uploads and fails for multipart ones.
+  `PreconditionFailed` means another writer won; re-raise `AccessDenied`,
+  `503`, and other errors so real failures stay visible.
+- **Comparing ETags with a local MD5.** That breaks as soon as an object is
+  uploaded via multipart or encrypted with SSE-KMS.

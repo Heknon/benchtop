@@ -43,55 +43,69 @@ checks:
   title: The program finished without an error
 hints:
 - "`s3.put_bucket_lifecycle_configuration(Bucket=..., LifecycleConfiguration={'Rules': [...]})` replaces the bucket's whole lifecycle configuration."
-- "A rule: `{'ID': 'expire-tmp', 'Status': 'Enabled', 'Filter': {'Prefix': 'tmp/'}, 'Expiration': {'Days': 1}}`."
+- "Each rule dict has `ID`, `Status` (`'Enabled'`), `Filter` (`{'Prefix': ...}`), and `Expiration` (`{'Days': ...}`)."
 - "Read it back with `get_bucket_lifecycle_configuration` and print it: what the store stored is what will run."
 ---
 
-Lifecycle rules, often called ILM (information lifecycle management), let the
-store delete or move objects for you as they age. You attach a **lifecycle
-configuration** to a bucket: a list of rules, each with a **filter** (which
-objects) and **actions** (what happens to them, and after how long).
+Every upload pipeline leaves scratch files behind—temporary parts, staging
+exports, short-lived caches. Writing a cron job to list and delete them works
+until the cron job silently breaks, hits rate limits, or runs with the wrong
+prefix. **Lifecycle rules** (also called ILM, information lifecycle management)
+hand that cleanup to the object store itself.
+
+You attach a **lifecycle configuration** to a bucket: a list of rules, each
+pairing a **filter** (which objects to match) with one or more **actions**
+(expire or transition, and after how many days):
 
 ```json
 {"Rules": [{
-  "ID": "expire-tmp",
+  "ID": "expire-staging",
   "Status": "Enabled",
-  "Filter": {"Prefix": "tmp/"},
-  "Expiration": {"Days": 1}
+  "Filter": {"Prefix": "staging/"},
+  "Expiration": {"Days": 7}
 }]}
 ```
 
-Nothing happens when you save the rule. The store runs lifecycle in the
-background, on its own schedule (once a day on most stores), and acts on
-objects whose age has passed the threshold. On AWS, an object becomes eligible
-at midnight UTC after it reaches the age. On Ceph RGW a worker walks the buckets
-with rules in a daily window. Either way you are not told when it ran: you see
-objects disappear.
+Saving a rule does not delete anything immediately. Lifecycle runs
+asynchronously in the background—typically once a day (midnight UTC eligibility
+on AWS, or a periodic worker pass on Ceph RGW). You do not get a callback when
+it finishes; objects simply disappear on the next pass after reaching the
+configured age.
 
-### Lab days
+## How "days" work in this lab
 
-Waiting days for a lesson is not practical, so the lab's gateway runs with
-`rgw_lc_debug_interval = 10`: one lifecycle "day" lasts **ten seconds**. A rule
-with `Days: 1` acts on objects older than ten seconds, on the next worker pass.
-After your program ends, the checker waits up to three lab days (and a little
-more for the worker) and then looks at what is left.
+Waiting 24 hours for a lesson would be painful, so this lab's gateway runs with
+accelerated lifecycle time (`rgw_lc_debug_interval = 10`): **one lab day equals
+10 seconds**. A rule with `Days: 1` expires objects once they are 10 seconds
+old on the next worker pass. After your program finishes, the checker waits up
+to three lab days and inspects what remains.
 
-### Prefixes match the start of a key, character by character
+## Prefixes are string matches, not folders
 
-A filter's `Prefix` is not a folder. `tmp` matches `tmp/a`, `tmp-reports/x`
-and `tmpfile`. `tmp/` matches only keys that start with those four characters.
-It never matches the middle of a key: `reports/tmp/notes.txt` is safe from a
-`tmp/` rule.
+Just like `ListObjectsV2`, a lifecycle `Filter.Prefix` matches the start of a
+key character by character:
+
+```text
+Key                     Prefix="tmp"    Prefix="tmp/"
+----------------------  --------------  -------------
+tmp/upload-001.part     MATCH           MATCH
+tmp-reports/weekly.csv  MATCH (oops!)   no match
+reports/tmp/notes.txt   no match        no match
+```
 
 An empty filter (`{}` or `{"Prefix": ""}`) matches **every object in the
-bucket**. A typo there is the classic lifecycle accident: the rule saves fine
-and, a day later, the bucket empties.
+bucket**. Forgetting a prefix is the classic lifecycle outage: the rule saves
+without error and, a day later, the entire bucket is empty.
 
-### The task
+## The task
 
-The `data` bucket holds upload scratch files under `tmp/`, and reports and a
-README elsewhere. Add a rule that expires objects under `tmp/` one day after
-they were written, and nothing else.
+The `data` bucket holds scratch files under `tmp/`, alongside
+`tmp-reports/weekly.csv`, `reports/tmp/notes.txt`, `reports/2026-11.csv`, and
+`README.txt`. Add a lifecycle rule that expires objects under `tmp/` after
+1 day while leaving every other object untouched.
 
-`put_bucket_lifecycle_configuration` replaces the whole configuration: if a
-bucket already has rules, read them first and send them back with yours.
+> [!NOTE]
+> `put_bucket_lifecycle_configuration` replaces the bucket's **entire**
+> lifecycle configuration. On a bucket that already has rules, always fetch
+> them with `get_bucket_lifecycle_configuration` first and send them back
+> alongside your additions.

@@ -4,6 +4,7 @@
 {{- $rabbit := include "benchtop.rabbitOn" . }}
 {{- $s3 := include "benchtop.s3On" . }}
 {{- $kafka := include "benchtop.kafkaOn" . }}
+{{- $redis := include "benchtop.redisOn" . }}
 {{- $confDir := include "benchtop.apiCollectorConfDir" . }}
 {{- $configs := list }}
 {{- range splitList "," (include "benchtop.collectorConfigFiles" .) }}
@@ -363,6 +364,33 @@ spec:
             {{- if $k.orders.enabled }}
             - name: KAFKA_ORDERS_URL
               value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "kafka-orders" "port" 8090) | quote }}
+            {{- end }}
+            {{- end }}
+            {{- /* ---------------------------------------------- Redis course */}}
+            {{- if $redis }}
+            {{- $rd := $c.redis }}
+            {{- $redislab := include "benchtop.componentName" (dict "ctx" $ "component" "redislab") }}
+            - name: BENCHTOP_REDIS_BACKENDS
+              value: {{ join "," ($rd.backends | default list) | quote }}
+            {{- with $rd.packs }}
+            - name: BENCHTOP_REDIS_PACKS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: BENCHTOP_REDIS_SCENARIOS
+              value: {{ ternary "gigtix" "" $rd.gigtix.enabled | quote }}
+            # redislab's headless Service: the API drives it on 8090 and reads the real nodes
+            # (24000-27999) on the pod's address; learner code gets the taps (21000-23999).
+            - name: BENCHTOP_REDISLAB_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "redislab" "port" 8090) | quote }}
+            - name: BENCHTOP_REDISLAB_ADMIN_HOST
+              value: {{ $redislab | quote }}
+            - name: BENCHTOP_REDIS_KEEP_S
+              value: {{ $rd.keepSeconds | toString | quote }}
+            - name: BENCHTOP_REDIS_GRAFANA_URL
+              value: {{ include "benchtop.publicUrl" (dict "ctx" $ "override" .Values.backends.victoriametrics.grafana.publicUrl "host" "grafana" "port" 3000) | quote }}
+            {{- if $rd.gigtix.enabled }}
+            - name: BENCHTOP_REDIS_GIGTIX_URL
+              value: {{ include "benchtop.svcUrl" (dict "ctx" $ "component" "gigtix" "port" 8095) | quote }}
             {{- end }}
             {{- end }}
             {{- /* ---------------------------------------------- backends (shared) */}}

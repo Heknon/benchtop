@@ -69,3 +69,9 @@ scrape_configs:
     scrape_interval: 5s
     static_configs:
       - targets: [kafka-orders:8090]
+  # Redis course: gigtix's own counters and histograms (gigtix_*) and its exporter, which
+  # reads INFO, SLOWLOG and the order stream's group from every node (redis_*).
+  - job_name: gigtix
+    scrape_interval: 15s
+    static_configs:
+      - targets: [gigtix:8095]

@@ -1,0 +1,26 @@
+id: redis-multisite
+title: Multisite and architecture
+description: 'Two sites, one primary; losing a region; active-active and what it does to
+  locks and counters; choosing a topology. Cross-site replication is real; active-active
+  is a lab simulation, and the lessons say what Redis Enterprise does differently.
+
+  '
+order: 60
+icon: globe
+modules:
+- id: sites
+  title: Two sites
+  description: A replica in another region, losing a region, failing over from the client, and
+    what locks and counters do when both sites take writes.
+  assumes:
+  - Stale reads from a replica
+  - Holding a seat with a lock
+  skip_if: you have designed a cross-region Redis and know what each site loses
+  lessons:
+  - two-sites
+  - lose-a-region
+  - client-failover
+  - active-locks
+  - counters
+  - redlock
+  - topology

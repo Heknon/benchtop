@@ -1,0 +1,7 @@
+  # Redis course: gigtix's own counters and histograms (gigtix_*) and its exporter, which
+  # reads INFO, SLOWLOG and the order stream's group from every node (redis_*).
+  # The chart fills in the target.
+  - job_name: gigtix
+    scrape_interval: 15s
+    static_configs:
+      - targets: GIGTIX_TARGETS

@@ -5,6 +5,8 @@
 #   controller      operates the RabbitMQ nodes (Docker locally, Kubernetes on OpenShift)
 #   kafka-controller  stops and starts the Kafka brokers for experiments
 #   terraform-runner  runs learners' terraform and oc commands in their workspaces
+#   redislab        real Redis sandboxes for the Redis course (redis-server and
+#                   redis-sentinel child processes, one set per run)
 #   scenario apps   the shop and the order pipeline run from courses/<id>/scenarios
 # Runs as any UID (OpenShift's restricted SCC): files are group-0 owned and
 # group-writable where needed, and nothing depends on the user existing.
@@ -55,6 +57,9 @@ RUN --mount=type=secret,id=ca_bundle,required=false \
 # Java and CLI runs, the order platform's Streams services and the engine's quota steps.
 FROM eclipse-temurin:21-jre AS jre
 FROM apache/kafka:4.3.2 AS kafka
+# Redis 8.2 and its modules (JSON, search, probabilistic, time series) for the Redis
+# course's lab and the gigtix scenario: the same build as the official image.
+FROM redis:8.2.13 AS redis
 
 FROM python:3.13-slim
 ENV PYTHONUNBUFFERED=1 \
@@ -62,7 +67,8 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 # git, jq and less for the Terraform course's consoles.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq less && rm -rf /var/lib/apt/lists/*
+# libstdc++6 for redis-server and its modules (libssl3 comes with the Python image).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git jq less libstdc++6 && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY server/requirements.txt server/requirements.txt
 RUN --mount=type=secret,id=ca_bundle,required=false \
@@ -74,6 +80,9 @@ COPY --from=web /web/dist web/dist
 COPY --from=collector /build/dist/otelcol-lab /usr/local/bin/otelcol-lab
 COPY --from=tools /out/terraform /out/oc /usr/local/bin/
 RUN ln -s oc /usr/local/bin/kubectl
+COPY --from=redis /usr/local/bin/redis-server /usr/local/bin/redis-cli /usr/local/bin/
+COPY --from=redis /usr/local/lib/redis/modules/ /usr/local/lib/redis/modules/
+RUN ln -s redis-server /usr/local/bin/redis-sentinel && redis-server --version
 COPY --from=tools /opt/tf-mirror /opt/tf-mirror
 COPY --from=jre /opt/java/openjdk /opt/java/openjdk
 COPY --from=kafka /opt/kafka /opt/kafka

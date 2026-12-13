@@ -1,0 +1,13 @@
+gigtix-web SET cache:home: True
+gigtix-web GET orders:1 (key outside its pattern): NoPermissionError: No permissions to access a key
+gigtix-web FLUSHALL: NoPermissionError: User gigtix-web has no permissions to run the 'flushall' command
+wrong password: AuthenticationError: invalid username-password pair or user is disabled.
+no password at all: AuthenticationError: HELLO must be called with the client already authenticated, otherwise the HELLO <proto> AUTH <user> <pass> option can be used to authenticate the client and select the RESP protocol version at the same time
+after RPOP and a crash: jobs / processing: (['email:1'], [])
+after LMOVE and a crash: jobs / processing (the job can be recovered): ([], ['email:1'])
+MultiDBClient writes before the outage go to: {'port': '24001'}
+errors the application saw after site-a died (client already switched to site-b): ['ReadOnlyError']
+site-b promoted at, seconds: 3.04
+first successful write after site-a died, seconds: 3.04
+site-b role at the end: master
+orders written before the outage present on site-b: 100

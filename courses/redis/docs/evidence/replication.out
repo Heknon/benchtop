@@ -1,0 +1,16 @@
+replica read right after a write on the primary (200 ms link): None
+replica read 500 ms later: 3 items
+write to a replica: You can't write against a read only replica.
+WAIT 1 2000 after a write: replicas acked / ms: (1, 402)
+replica read after WAIT returned 1: 1 item
+WAIT 1 500 with the replica cut off returns: (0, 555)
+write with min-replicas-to-write 1 and the replica cut off: NOREPLICAS Not enough good replicas to write.
+SENTINEL get-master-addr-by-name: ('127.0.0.1', 21002)
+primary's tap port: 21002
+errors the client saw during failover (kinds): ['ConnectionError', 'MasterNotFoundError']
+writes failed for about (s): 2.7
+new primary: ('127.0.0.1', 21003)
+writes acknowledged by the old primary while isolated: 53
+Sentinel promoted: ('127.0.0.1', 21010)
+old primary's role after healing / seconds until Sentinel demoted it: ('slave', 11.1)
+booking:count after healing (writes during the split are gone): 0

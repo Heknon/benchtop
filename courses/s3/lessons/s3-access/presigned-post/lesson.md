@@ -58,88 +58,100 @@ checks:
   type: exit
   title: The program finished without an error
 hints:
-- "`s3.generate_presigned_post(Bucket=..., Key='uploads/${filename}', Conditions=[...], ExpiresIn=...)`; print `json.dumps(post)`."
-- "Conditions are a list: `['content-length-range', min, max]`, `['starts-with', '$key', 'uploads/']`, `['starts-with', '$Content-Type', 'image/']`."
-- "`s3.put_bucket_cors(Bucket=..., CORSConfiguration={'CORSRules': [{'AllowedOrigins': [...], 'AllowedMethods': ['POST'], 'AllowedHeaders': ['*']}]})`."
+- "`s3.generate_presigned_post(Bucket=..., Key='uploads/${filename}', Conditions=[...], ExpiresIn=...)`; print `json.dumps(post)` on one line."
+- "Use `['content-length-range', min_bytes, max_bytes]` for size bounds and `['starts-with', '$<field>', '<prefix>']` for both `$key` and `$Content-Type`."
+- "Attach CORS with `s3.put_bucket_cors(Bucket=..., CORSConfiguration={'CORSRules': [...]})` allowing only `https://app.docshare.test` and method `POST`."
 ---
 
-The web app lets users attach photos. A presigned PUT (last lesson) needs your
-server to sign one URL per file and the browser to send a raw PUT. Browsers
-are built for HTML forms instead, and S3 has a form upload: a `POST` to the
-bucket with `multipart/form-data` fields and the file. To keep strangers from
-using your bucket as free storage, the form carries a signed **POST policy**:
-a JSON document listing what an upload may look like.
+A web app lets users upload photos straight from their browser to object
+storage. Unlike a presigned `PUT` (which cannot enforce a size range cleanly),
+S3 supports **`multipart/form-data` POST uploads** governed by a signed **POST
+policy**—a JSON document that lets you constrain file size, key prefix, and
+`Content-Type` all at once:
+
+```text
+1. Browser --get form-----> App server (signs POST policy)
+2. Browser --OPTIONS------> Object store (checks CORS)
+3. Browser --POST + file--> Object store (checks policy)
+```
+
+## Signing a POST policy
 
 ```python
 post = s3.generate_presigned_post(
     Bucket=bucket,
     Key="invoices/${filename}",
-    Conditions=[["content-length-range", 1, 5_000_000]],
+    Conditions=[
+        ["content-length-range", 1, 5_000_000],
+        ["starts-with", "$Content-Type", "application/pdf"],
+    ],
     ExpiresIn=300,
 )
-# {'url': 'http://store/<bucket>',
-#  'fields': {'key': 'invoices/${filename}', 'x-amz-algorithm': 'AWS4-HMAC-SHA256',
-#             'x-amz-credential': ..., 'x-amz-date': ..., 'policy': <base64>, 'x-amz-signature': ...}}
 ```
 
-Your server sends `url` and `fields` to the page; the page builds a form with
-every field, adds its own (`Content-Type`, and `file` last), and posts it
-straight to the store. The store checks the signature over `policy`, then
-checks every field and the file against the policy's conditions:
+`generate_presigned_post` returns `{"url": ..., "fields": {...}}`. Your server
+hands that JSON to the browser, which builds a `multipart/form-data` form with
+every signed field plus `Content-Type` and `file` (last) and posts directly to
+`url`. The store verifies the signature and checks every condition:
 
-| Condition | Means |
+| Condition | Meaning |
 |---|---|
-| `{"key": "invoices/a.pdf"}` or `["eq", "$key", ...]` | the field must have exactly this value |
-| `["starts-with", "$key", "invoices/"]` | the field must start with this (`""`: any value) |
-| `["content-length-range", 1, 5000000]` | the file must be 1 to 5,000,000 bytes |
+| `{"key": "invoices/a.pdf"}` or `["eq", "$key", ...]` | field must match this exact value |
+| `["starts-with", "$key", "invoices/"]` | field must start with this prefix (`""` allows any value) |
+| `["content-length-range", 1, 5000000]` | uploaded file must be between 1 and 5,000,000 bytes |
 
-`${filename}` in the key is replaced by the name of the file the browser sends;
-boto3 turns a key ending in `${filename}` into a `starts-with` condition on the
-part before it. The rule that catches people out: **every field the form sends
-must be covered by a condition**. In the lab, a form whose policy said nothing
-about `Content-Type` was refused with `403 AccessDenied` as soon as the browser
-sent that field. The quick fix, `["starts-with", "$Content-Type", ""]`, accepts
-any type at all.
+Two details catch almost everyone:
 
-Measured on this store: an upload over the size range answered `400`, a key
-outside the prefix and a type outside the condition `403`.
+- `${filename}` is a placeholder replaced by the browser's filename; `boto3`
+  automatically adds a `starts-with` condition for the prefix before it.
+- **Every form field the browser sends must be covered by a condition.** If the
+  browser sends `Content-Type` and your policy omits it, the store rejects the
+  upload with `403 AccessDenied`. (Oversized files fail with `400`.)
 
-### CORS
+## Allowing the browser with CORS
 
-The page is served from `https://app.docshare.test`; the store is another
-origin. Before a script on that page may send the POST, the browser asks the
-store with a **preflight** request:
+Because the web page runs on `https://app.docshare.test` while the object store
+is on a different origin, the browser sends a **CORS preflight** (`OPTIONS`)
+before posting the form. Configure a CORS rule on the bucket so the store
+permits `POST` from your app's origin and rejects other sites:
 
-```text
-OPTIONS /<bucket>/uploads/photo.jpg
-Origin: https://app.docshare.test
-Access-Control-Request-Method: POST
+```python
+s3.put_bucket_cors(
+    Bucket=bucket,
+    CORSConfiguration={
+        "CORSRules": [{
+            "AllowedOrigins": ["https://app.example.test"],
+            "AllowedMethods": ["POST"],
+            "AllowedHeaders": ["*"],
+        }]
+    },
+)
 ```
 
-The store answers from the bucket's **CORS configuration**, a list of rules of
-allowed origins, methods and request headers. No matching rule, no
-`Access-Control-Allow-Origin` in the answer, and the browser never sends the
-upload (the store refused it with `403` in the lab). CORS protects users of
-browsers, not the bucket: a script outside a browser ignores it, which is why
-the POST policy has to hold on its own.
+Remember: CORS only governs browsers—a script using `curl` ignores CORS
+headers completely. That is why the signed POST policy must enforce all
+security rules on its own.
 
 ## Common traps
 
-- **No `content-length-range`.** The form accepts a 2 GB upload as happily as a
-  20 KB one.
-- **`starts-with` with an empty value.** It covers the field, and allows every
-  value.
-- **`AllowedOrigins: ["*"]`.** Any web page can drive uploads through your
-  users' browsers.
+- **Omitting `content-length-range`.** Without it, the form happily accepts a
+  multi-gigabyte upload.
+- **Using `["starts-with", "$Content-Type", ""]`.** An empty string satisfies
+  the "field must be covered" rule while letting anyone upload `text/html`.
+- **Setting `AllowedOrigins: ["*"]`.** Any website on the internet can then
+  submit cross-origin forms against your bucket.
 
-### The task
+## The task
 
-The starter prints a form that worked in the demo. Tighten it: files of 1 byte
-to 1 MiB, keys under `uploads/`, and a `Content-Type` that starts with
-`image/`. Then add a CORS rule that lets the web app's origin, and only it,
-POST to the bucket from a browser.
+The starter prints a permissive demo POST form. Tighten it so that:
 
-Print the dict `generate_presigned_post` returns as JSON on one line. The
-checker fills in the form like a browser: a small JPEG, a 2 MB one, one outside
-`uploads/` and an HTML page, and sends preflights from the app's origin and
-another one.
+1. Files must be between **1 byte and 1 MiB** (`1_048_576` bytes).
+2. Keys must live under `uploads/`.
+3. `Content-Type` must start with `image/`.
+4. The bucket's CORS configuration allows `POST` from
+   `https://app.docshare.test` and no other origin.
+
+Print the dict returned by `generate_presigned_post` as JSON on one line. The
+checker simulates browser uploads (a valid JPEG, a 2 MB file, a key outside
+`uploads/`, an HTML file) and sends CORS preflights from both allowed and
+disallowed origins.

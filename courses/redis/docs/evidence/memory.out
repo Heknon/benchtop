@@ -1,0 +1,21 @@
+volatile-lru, keys without TTL: first failure at key: (21100, "command not allowed when used memory > 'maxmemory'.")
+reads still work after OOM: True
+DEL still works after OOM: 1
+allkeys-lru: sessions still present out of 200 after cache filled memory: 0
+evicted_keys: 39704
+volatile-lru: sessions (no TTL) still present out of 200: 200
+evicted_keys: 42529
+hash with 512 fields: encoding / MEMORY USAGE: ('listpack', 5152)
+hash with 513 fields: encoding / MEMORY USAGE: ('hashtable', 28800)
+hash with one 65-byte value: encoding: hashtable
+config hash-max-listpack-entries / value: ({'hash-max-listpack-entries': '512'}, {'hash-max-listpack-value': '64'})
+HLEN big:1: 1000000
+DEL of a 1M-field hash: ms: 182.1
+UNLINK of a 1M-field hash: ms: 0.94
+server time of HGETALL on a 100k-field hash (SLOWLOG, microseconds): 13858
+lazyfree-lazy-user-del default: {'lazyfree-lazy-user-del': 'no'}
+keys after kill -9 and restart (no persistence): 0
+keys after kill -9 and restart (appendonly yes, everysec): 1000
+keys after kill -9 and restart (appendonly yes, always): 1000
+keys after SAVE at 1000, 500 more writes, then kill -9 (RDB only): 1000
+WAITAOF 1 0 1000 (local fsynced, replicas): [1, 0]

@@ -47,58 +47,60 @@ hints:
 - "`s3.get_paginator('list_object_versions')` follows `NextKeyMarker` and `NextVersionIdMarker` for you."
 ---
 
-A versioned bucket never forgets. Every overwrite keeps the previous version,
-every delete keeps all of them and adds a marker, and each kept version is
-stored, replicated and billed like a live object. None of it shows up where
-people look: `ListObjectsV2`, the console's default view and most "bucket size"
-scripts count current objects only.
+A versioned bucket never forgets. Every overwrite keeps the previous copy,
+every delete keeps all previous copies behind a delete marker, and every single
+version is stored, replicated, and billed like a live object. Yet none of that
+hidden storage shows up in `ListObjectsV2`, the default console view, or most
+"bucket size" scripts—they only count current objects.
 
-The usual surprise is a small object rewritten often. An index file updated
-once a minute adds 1,440 versions a day. If each is 100 KB, the bucket keeps
-144 MB a day for a file whose current size is 100 KB.
+The classic surprise is a small file that gets rewritten frequently. A 100 KB
+index file updated once a minute produces 1,440 versions a day—**144 MB/day**
+of storage for a file whose visible size is still 100 KB:
 
 ```text
 key                  current      noncurrent
-state/index.json     1 x 108 B    49 versions
+state/index.json     1 x 108 B    49 older versions
 images/photo-0.jpg   (deleted)    1 version, 200,000 B
 ```
 
-### Counting what is stored
+## Counting every stored byte
 
-`ListObjectVersions` returns every version, with `Size` and `IsLatest`, plus a
-separate list of `DeleteMarkers` (no size). Sum the sizes of entries with
-`IsLatest` true for the current bytes, the rest for noncurrent. A deleted
-object has no current version: all of its data is noncurrent, behind a marker.
+`ListObjectVersions` returns every real version under `Versions` (each with
+`Size` and `IsLatest`) and tombstones under `DeleteMarkers` (which hold no
+bytes). To separate visible storage from hidden history:
 
-Like every listing, it returns at most 1,000 entries per page. A response with
-`IsTruncated` true carries `NextKeyMarker` and `NextVersionIdMarker` for the
-next request; the paginator follows them.
+- If `IsLatest` is `True`, add `Size` to **current** bytes.
+- If `IsLatest` is `False`, add `Size` to **noncurrent** bytes.
+- A deleted object has a delete marker on top, so *all* of its real versions
+  have `IsLatest: False` and count as noncurrent.
 
-Stores also keep totals per bucket. On this lab, the admin API's bucket stats
-(`rgw.main`) count every version: five 1,000-byte writes of one key and a
-delete show as `num_objects: 5`, `size: 5000`, while a listing shows nothing.
-AWS reports noncurrent bytes in S3 Storage Lens. Neither says which prefix the
-bytes belong to; a report like this one does.
+Like `ListObjectsV2`, `ListObjectVersions` returns at most 1,000 entries per
+page. Use `s3.get_paginator("list_object_versions")` so `boto3` follows
+`NextKeyMarker` and `NextVersionIdMarker` across every page automatically.
 
-### What to do about it
+Bucket-level dashboards and storage reports (such as AWS S3 Storage Lens or
+gateway bucket stats) show total stored bytes across all versions, but they
+cannot tell you *which prefix* is leaking space. Scanning `ListObjectVersions`
+by prefix pinpoints the culprit.
 
-Versioning is worth its cost where a bad overwrite or delete would hurt:
-documents, configuration, anything users edit. For data that is rewritten
-constantly and can be rebuilt (indexes, caches, state files), keep it in an
-unversioned bucket, or add a lifecycle rule that expires noncurrent versions
-after a few days (the lifecycle module shows how). Suspending versioning stops
-new versions but deletes none of the old ones.
+## Keeping versioned storage under control
 
-### The task
+Versioning is worth its cost for human-edited documents and configuration where
+accidental overwrites hurt. For frequently rewritten machine data (indexes,
+caches, state files), either store it in an unversioned bucket or add a
+lifecycle rule to expire noncurrent versions after a few days. Remember that
+suspending versioning only stops *new* versions—it never deletes existing ones.
 
-The `data` bucket holds logs, photos (three of them deleted) and a state file
-rewritten 50 times. Print, for each top-level prefix, the bytes in current
-versions and the bytes in noncurrent versions. The last line of output must be
-JSON:
+## The task
+
+The `data` bucket holds logs, photos (three of which were deleted), and a state
+file rewritten 50 times. Group every stored version by its **top-level prefix**
+(everything up to and including the first `/`, such as `"logs/"`, `"images/"`,
+`"state/"`) and print one JSON object on the last line with the current and
+noncurrent byte totals for each prefix:
 
 ```json
 {"logs/": {"current": 0, "noncurrent": 0}, "images/": {...}, "state/": {...}}
 ```
 
-The checks compare your figures with the store's, byte for byte: the seeded
-data is the same on every run, so there is one right answer.
+The checks compare your JSON totals byte-for-byte against the store.

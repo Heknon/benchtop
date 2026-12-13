@@ -39,57 +39,44 @@ hints:
 - "Or bound the pressure yourself: the request list shows how many PUTs were in flight when the 503s started."
 ---
 
-The previous lessons made a loader retry 503 SlowDown and run many uploads
-at once. Put the two together at scale and a new failure appears: 64 threads
-push, the gateway sheds load, every thread backs off on its own, and they all
-come back at once. Retries keep each request alive; they don't make the
-client send less. Run the starter and look at the request list: hundreds of
-503 rows, and a few records lost when their last attempt was refused too.
+You already know how to retry `503 SlowDown` and how to upload in parallel. Put
+both together at high concurrency and a new failure emerges: 64 threads push
+simultaneously, the gateway starts shedding load with 503s, each thread backs
+off independently, and the entire herd slams right back into the gateway.
+Per-request retries keep individual requests alive, but they do not reduce the
+client's total pressure.
 
-### Why stores throttle, and where
+Run the starter and inspect the request list: hundreds of `503` responses, and
+dropped records once `botocore`'s retry quota runs dry.
 
-A 503 SlowDown says "this part of the store has more requests than it can
-take right now". Which part differs by store:
+## Why per-request backoff is not enough
 
-- **AWS S3** scales request capacity per key prefix (its documentation gives
-  at least 3,500 writes and 5,500 reads per second per prefix) and throttles a
-  prefix whose load jumps faster than it splits. Keys that all start with the
-  same date or counter put all the load on one prefix; spreading writes
-  across prefixes spreads it.
-- **Ceph RGW** places keys on bucket index shards by a hash of the key, so a
-  common prefix does not concentrate load on one shard. It throttles when an
-  operator sets rate limits, and gateways or load balancers in front of it
-  may shed load too.
-- **StorageGRID** and other stores have their own limits; whatever sends it,
-  a 503 means the same thing to your client.
+In `standard` retry mode, each thread sleeps `rand(0, 1) * min(2^attempt, 20)`
+seconds only for *its own* failed request—while the other 63 threads keep firing
+at full speed:
 
-This lab's request recorder plays the overloaded gateway: it answers 503
-SlowDown whenever your client has more than a fixed number of requests in
-flight at once.
+```text
+standard (per-request):   64 threads -> 503 storm -> each retries -> 503 storm
+adaptive / bounded pool:  client caps send rate   -> gateway stays below limit
+```
 
-### Backoff per request, rate per client
+This lab's request recorder simulates an overloaded gateway by returning
+`503 SlowDown` whenever your client exceeds a fixed number of concurrent
+in-flight requests. Two approaches fix the root cause by lowering client-wide
+pressure:
 
-botocore's `standard` mode retries a throttled request after
-`rand(0, 1) * min(2^attempt, 20)` seconds. That spreads one request's
-attempts out, but 64 threads each doing it still send 64 requests the moment
-their timers fire. Two things reduce the pressure itself:
+| Approach | How it works | When to use |
+|---|---|---|
+| `adaptive` retry mode | `standard` plus a shared client-wide token bucket: every 503 cuts the allowed send rate to 70%, then probes back up along a cubic curve as successes return | when the store's limit is unknown or shifts over time |
+| Bounded concurrency | cap threads (or wrap calls in a semaphore) below the store's concurrency threshold | when you know the gateway's steady limit (faster: ~2 s vs. 9–45 s for `adaptive` here) |
 
-| Approach | How |
-|---|---|
-| `adaptive` retry mode | `standard` plus a token bucket shared by every thread using the client: each throttling error lowers the allowed send rate (to 70% of the rate measured, then a cubic curve back up), each success raises it |
-| fewer requests in flight | a smaller thread pool (or a semaphore around calls), sized from what the store accepts |
+In production, teams often combine both: a sensible concurrency cap *and*
+`adaptive` retries so the client slows down gracefully if the store ever gets
+busy.
 
-Adaptive mode needs no knowledge of the limit, but it learns by being
-throttled and then probes upward again, so it gives up some throughput: on
-this lab it loaded the 600 records in 9 to 45 seconds, against about 2
-seconds for a pool sized below the limit. A known, stable limit is better
-met with a bounded pool; an unknown or shifting one, with adaptive mode.
-Both together are common.
+## The task
 
-### The task
-
-The starter loads 600 records with 64 threads and `standard` retries,
-three attempts each. It lost records on every run measured for this lesson
-(5 in the best run, 447 in the worst, when botocore's retry quota ran out
-and it stopped retrying), and 25% to 80% of all answers were 503. Change the
-loader so that every record is stored and fewer than one answer in five is a 503.
+The starter runs 64 threads with `standard` retries and 3 attempts, losing
+records and seeing 25%–80% `503 SlowDown` responses. Update the loader so that
+**all 600 records** land under `records/` and **fewer than 1 in 5** requests
+(at most 149) receives a `503`.

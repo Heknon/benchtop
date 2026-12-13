@@ -8,9 +8,11 @@ assumes: [Your first lifecycle rule, Presigned downloads]
 tools: [victoriametrics:dashboards, victoriametrics:explore]
 console:
   examples:
+  - bucket-stats --bucket docshare-docs
   - list-objects-v2 --bucket docshare-docs --prefix docs/fernwood/ --max-keys 5
   - get-bucket-lifecycle-configuration --bucket docshare-docs
-  - bucket-stats --bucket docshare-docs
+  - get-bucket-policy --bucket docshare-docs
+  - get-bucket-versioning --bucket docshare-docs
 incident:
   duration_s: 900
   timeline:
@@ -21,9 +23,9 @@ incident:
     set:
       retention: {lifecycle_everything: true, days: 2}
 hints:
-- A presigned URL that expired answers 403 with `Request has expired`. What answers 404?
-- Count the documents in `docshare-docs` over the whole incident, not only now.
-- Read the bucket's lifecycle configuration and look closely at the rule's filter.
+- Compare what an expired presigned URL returns versus what `links` is getting back now.
+- Watch `s3_bucket_objects` for `docshare-docs` across the whole incident, not just at one moment.
+- Inspect the bucket's configuration (lifecycle, policy, versioning) to see what could remove objects automatically.
 quiz:
   questions:
   - id: start
@@ -83,29 +85,29 @@ sources:
 **#support, 10:12**: *"Customers say download links to older documents give
 'NoSuchKey'. New uploads download fine. Did someone shorten the link expiry?"*
 
-The links team says they haven't deployed anything this week. The links service
-signs a URL and hands it out. If the URL were expired, the customer would see a
-different error. Something else has changed.
+The links team says they have not deployed anything this week. Before assuming
+presigned URLs are expiring early, check what status codes `links` is seeing
+and what is happening to the bucket itself.
 
 ## How to investigate
 
-- **What do the failing requests look like?** In **Grafana**, the *docshare on
-  S3* dashboard splits requests by service and status code. **Explore** lets you
-  query `s3tap_requests_total` yourself.
+- **What do the failing requests look like?** The *docshare on S3* dashboard
+  splits requests by service and status code. In **Explore**, you can query
+  `s3tap_requests_total` directly.
 - **Are the documents still there?** `s3_bucket_objects{bucket="docshare-docs"}`
-  counts current objects. The console's `list-objects-v2` and `bucket-stats`
-  show the bucket right now.
-- **What changed on the bucket?** The console reads the bucket's lifecycle
-  configuration, policy and versioning as the read-only auditor.
+  tracks current object count over time, and `list-objects-v2` / `bucket-stats`
+  in the console show the bucket's live state.
+- **What changed on the bucket?** Use the console to inspect the bucket's
+  lifecycle configuration, policy, and versioning.
 
 ## Your job
 
-1. Press **Start incident**. docshare runs normally for a few minutes, then
-   something changes. The incident runs for 15 minutes.
-2. Find **when** documents started to disappear, **what** removes them and
+1. Press **Start incident**. docshare runs normally for a few minutes before
+   the fault triggers. The incident runs for 15 minutes.
+2. Find **when** documents started to disappear, **what** is removing them, and
    **why** the links answer 404.
 3. Prove it with a MetricsQL query in **Explore**.
 
 > [!TIP]
-> A 404 from a presigned URL means the signature was fine. Look at what the
-> URL points to, not at the URL.
+> Distinguish an authentication/expiry failure from a missing object before
+> blaming the signing service.
