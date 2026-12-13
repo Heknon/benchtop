@@ -18,7 +18,7 @@
 | Lessons | `RESULTS=… python3 courses/kafka/scripts/test_lessons.py` | 106/106 PASS: 72/72 solutions of code, config and task lessons pass every check, and 72/72 starters fail at least one; 15/15 quizzes and the static questions of 12 experiments and 7 incidents accept their keys through the API. |
 | Mistakes | `python3 courses/kafka/scripts/test_mistakes.py` | 66/68 mistakes fail with a message naming them; 4/4 alternatives pass. The 2 that pass are listed under Not verified. |
 | Quiz facts | checked by the authors against the lab while writing (notes per question below) | every number in a question or explanation was measured on this lab; see "Measured facts" |
-| Incidents | `python3 courses/kafka/scripts/test_incidents.py` | {{INCIDENTS}} |
+| Incidents | `python3 courses/kafka/scripts/test_incidents.py` | 7/7 PASS after the fixes listed under Failures found and fixed (first run 3/7: one harness gap and three lab defects). Details under Incidents. |
 | Experiments | `python3 courses/kafka/scripts/test_experiments.py` | 12/12 PASS after two fixes to cooperative-rebalancing: 3 full passes, the same outcome and the same band for every value in every run; cooperative-rebalancing then passed 4/4 more runs. Details under Experiments. |
 | Multi-user | `BENCHTOP_AUTH=accounts python3 courses/kafka/scripts/test_multiuser.py` | {{MULTIUSER}} |
 | Platform tests | `cd server && python3 -m pytest -q` | 126 passed |
@@ -186,7 +186,19 @@ Three full passes of the suite (12 experiments each), then the fixed experiment 
 
 ## Incidents
 
-{{INCIDENT_ROWS}}
+Each incident: reset, the non-fault timeline, wait until earlier faults leave the query window, then the reference evidence query must FAIL (baseline); apply the fault, wait, and it must PASS; every mistake pattern and known-wrong query must be refused during the fault; the cause and mechanism keys must pass and every other option fail. The `time` questions need a real drill (random fault time) and were checked by hand while writing.
+
+| Incident | Run 1 | Rerun after fixes | Baseline / during / wrong refused |
+|---|---|---|---|
+| frozen-dashboard | PASS (463 s) | not needed | False / True / 2 of 2 |
+| double-charges | PASS (613 s) | not needed | False / True / 2 of 2 |
+| one-tenant-behind | PASS (463 s) | PASS (428 s) | False / True / 2 of 2 |
+| missing-orders | FAIL: harness had no query for the `notifications-v2` pattern | PASS (426 s) | False / True / 3 of 3 |
+| stuck-partition | FAIL: the query already passed before the fault (leftover bulk import) | PASS (429 s) | False / True / 2 of 2 |
+| partner-orders-stuck | FAIL: HTTP 500 on a `+Inf` answer | PASS (577 s) | False / True / 2 of 2 |
+| silent-sink | FAIL: the query read −78,500 (sink frozen since 18:33, caught up mid-window) | PASS (579 s) | False / True / 2 of 2 |
+
+The rerun covered the five incidents that ran after one-tenant-behind's fault or that hit a fixed defect; frozen-dashboard and double-charges ran before any of the defects could reach them. After the rerun: the bulk import stopped within 25 s of a reset, and the warehouse sink was RUNNING after silent-sink's reset.
 
 ## Failures found and fixed
 
