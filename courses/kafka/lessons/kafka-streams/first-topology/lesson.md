@@ -57,80 +57,112 @@ checks:
     title: The app shuts down cleanly
 ---
 
-Your team owns `order-updates`: every change to an order, as JSON, keyed by order id.
-The finance team wants a topic of paid orders only, and they must not receive the card
-digits that the payment step adds to every update. You could write a consumer that
-polls, filters, produces and commits. Kafka Streams lets you describe that pipeline
-instead, and runs the polling, producing and committing for you.
+Your team owns `order-updates`: every status change to an order lands there as JSON,
+keyed by `order_id`. The finance team wants a clean topic of paid orders only, and for
+compliance reasons the `card_last4` field added during payment must never leave your
+boundary.
+
+You could write a plain Kafka consumer that polls records, parses JSON, filters,
+produces to `paid-orders`, and carefully commits offsets. **Kafka Streams** replaces
+that boilerplate with a declarative pipeline. It is not a separate processing cluster
+you have to deploy and manage—it is a regular Java library embedded inside your own
+application process. You describe *what* transformations to run, and the library
+handles the consumer loop, partition assignment, producing, and offset commits for you.
 
 ```text
-order-updates            filter    mapValues
-o-1 {status:paid,...} --> keep --> {order_id,tenant,amount}
-o-2 {status:created}  --> drop                |
-                                              v
-                                   paid-orders: o-1 {...}
+order-updates          filter   mapValues
+o-1 {status:paid,...} -> keep -> {order_id,tenant,amount}
+o-2 {status:created}  -> drop              |
+                                           v
+                                paid-orders: o-1 {...}
 ```
 
-## A topology
+## Building a topology
 
-A **topology** is the graph of processing steps between input and output topics. You
-build it with a `StreamsBuilder`: `builder.stream(topic)` gives a `KStream`, an
-unbounded sequence of key-value records, and each operation on it returns a new
-`KStream`:
-
-- `filter(predicate)` keeps the records for which the predicate is true.
-- `mapValues(mapper)` replaces each value and keeps the key as it is.
-- `map(mapper)` and `selectKey(mapper)` can change the key too. A new key means the
-  record may belong on another partition, which matters as soon as you group or join.
-- `to(topic)` writes the stream to a topic.
+A **topology** is the directed graph of processing nodes between your input topics and
+output topics. You declare it with a `StreamsBuilder`:
 
 ```java
 StreamsBuilder builder = new StreamsBuilder();
-builder.stream(System.getenv("TOPIC_ORDER_UPDATES"), Consumed.with(Serdes.String(), Serdes.String()))
-       .filter((orderId, value) -> ...)
-       .mapValues(value -> ...)
-       .to(System.getenv("TOPIC_PAID_ORDERS"), Produced.with(Serdes.String(), Serdes.String()));
+builder.stream(
+        System.getenv("TOPIC_ORDER_UPDATES"),
+        Consumed.with(Serdes.String(), Serdes.String()))
+    .filter((orderId, value) -> ...)
+    .mapValues(value -> ...)
+    .to(
+        System.getenv("TOPIC_PAID_ORDERS"),
+        Produced.with(Serdes.String(), Serdes.String()));
 ```
 
-`Consumed.with` and `Produced.with` name the **serdes**: the serializer and
-deserializer pair for keys and values. Here both are plain strings; the program
-parses the JSON itself with Jackson.
+`builder.stream(...)` creates a `KStream`—an unbounded sequence of independent
+key-value events where every record is a fact that happened. Each operator returns a
+new `KStream` wired downstream of the previous one:
 
-## Running it
+- `filter((key, value) -> ...)` keeps only records where the predicate returns `true`
+  and silently drops the rest.
+- `mapValues(value -> ...)` transforms the value while guaranteeing the record's key
+  stays untouched. Because the key does not change, the record stays on its current
+  partition.
+- `map(...)` and `selectKey(...)` allow changing the key. Changing a key means the
+  record may now belong to a different partition—which triggers extra network traffic
+  as soon as you group or join later. Prefer `mapValues` whenever the key stays the
+  same.
+- `to(topic, Produced.with(...))` writes the resulting stream to a Kafka topic.
 
-`new KafkaStreams(builder.build(), props)` turns the topology into a running
-application. Two settings are required:
+`Consumed.with` and `Produced.with` specify the **serdes** (serializer + deserializer
+pairs) used to turn raw bytes from Kafka into Java objects and back. Here both keys
+and values are plain strings, and the app parses JSON using Jackson.
 
-- `application.id` names the application. It is the consumer group id and the prefix
-  of every internal topic the app creates. On this lab it must start with your run's
-  prefix: `System.getenv("KAFKA_PREFIX") + "app"`.
-- `bootstrap.servers`, which comes from `client.properties` with your run's
-  credentials.
+> [!NOTE]
+> Kafka Streams scales horizontally the same way plain consumer groups do: start a
+> second copy of your Java app with the same `application.id`, and Kafka automatically
+> splits the input partitions between both instances.
 
-`state.dir` is where local state lives; the starter points it at the run's working
-directory. `start()` returns at once and the work happens on stream threads. A real
-service runs until it is stopped; this one sleeps 15 seconds and then calls `close()`,
-which commits what it processed and leaves the group. The state listener prints each
-transition, from `CREATED` through `REBALANCING` to `RUNNING`.
+## Turning a topology into a running app
+
+Calling `builder.build()` freezes your graph into an immutable `Topology`. Passing it
+to `new KafkaStreams(topology, props)` wires it to your cluster. Two settings are
+mandatory:
+
+- `application.id` uniquely identifies the app. Kafka Streams uses it as the consumer
+  group ID and as the prefix for any internal topics it creates. In this lab it must
+  start with your run prefix: `System.getenv("KAFKA_PREFIX") + "app"`.
+- `bootstrap.servers` (loaded from `client.properties` alongside your credentials)
+  tells the client where to find the cluster.
+
+`state.dir` sets the local directory for any on-disk state; the starter points it at a
+`state` folder in the working directory. Calling `app.start()` returns immediately and
+spawns background **stream threads** that do the actual polling and processing. A
+production service runs until a shutdown hook fires; here the program sleeps for 15
+seconds and calls `app.close(...)`, which flushes pending records, commits offsets,
+and leaves the group cleanly. The state listener logs every lifecycle transition
+(`CREATED` -> `REBALANCING` -> `RUNNING` -> `PENDING_SHUTDOWN` -> `NOT_RUNNING`).
 
 ## Common traps
 
-- Matching on the raw JSON text. `value.contains("paid")` is also true for
-  `"status":"unpaid"`.
-- Rebuilding the record with `map` and a new or null key. The consumers of
-  `paid-orders` expect the order id as the key, as on the input.
-- Copying the whole update and removing fields one by one. A field added upstream next
-  month then leaks. Build the output from the fields you mean to publish.
+- **Matching on raw JSON text.** Checking `value.contains("paid")` also matches
+  `"status":"unpaid"`, silently leaking unpaid orders into finance's topic. Always
+  parse the JSON and compare the `status` field directly (the starter provides a
+  `status(value)` helper).
+- **Changing or dropping the key with `map`.** Downstream readers of `paid-orders`
+  expect records keyed by `order_id` so updates for the same order land on the same
+  partition. Using `mapValues` preserves the key automatically.
+- **Denylisting fields instead of allowlisting.** Copying the input JSON and deleting
+  `card_last4` works today, but if an upstream service adds `billing_zip` or
+  `card_token` next month, it leaks straight to finance. Construct a fresh object with
+  only the fields you intend to publish (as `publicView(value)` does).
 
 ## Try it
 
-`order-updates` holds 40 updates. Replace the `TODO` in the starter: keep the updates
-whose `status` is `paid`, and turn each into `publicView(value)` before it goes to
-`paid-orders`.
+`order-updates` is pre-seeded with 40 updates. Replace the `TODO` in `App.java`: keep
+only updates whose `status` is `"paid"`, transform each value with `publicView(value)`,
+and write the result to `paid-orders` with the original `order_id` key intact.
 
 ### What to look for
 
-The four state transitions in the output, and 15 records on `paid-orders` in the run's
-cluster view, spread over its three partitions by key. Startup takes a few seconds
-of the run: the JVM compiles `App.java` and the app joins its group before the first
-record moves.
+Watch the state transitions in stdout (`CREATED` through `RUNNING` and clean shutdown)
+and inspect `paid-orders` in the cluster view: you should see 15 paid orders, spread
+across all three partitions by `order_id`, with no `card_last4` field on any record.
+Startup takes a few seconds while Java compiles `App.java` and the app joins its
+consumer group before the first record flows.
+

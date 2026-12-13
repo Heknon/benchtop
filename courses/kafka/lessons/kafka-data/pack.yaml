@@ -1,23 +1,23 @@
 id: kafka-data
 title: Data contracts and integration
-description: Serialization and the bytes on the wire, Avro through a schema registry and how to evolve it, compacted topics and event design, and Kafka Connect for moving data in and out.
+description: Serialization and the bytes on the wire, Avro through Schema Registry and safe evolution, compacted topics and tombstones, and Kafka Connect.
 order: 50
 modules:
   - id: formats
     title: Serialization and Schema Registry
-    description: What a serializer puts on the wire, Avro framed with a schema id, reading it back, and changing a schema without breaking the consumers.
+    description: What a serializer puts on the wire, Avro framed with a schema id, and changing a schema without breaking consumers.
     assumes: [Your first records, Schema Registry (lab-provided)]
     skip_if: you produce with a registry serializer and have evolved a schema without breaking a consumer
-    lessons: [bytes-on-the-wire, avro-with-registry, reading-registry-records, evolving-a-schema, compatibility-modes]
+    lessons: [bytes-on-the-wire, avro-with-registry, evolving-a-schema]
   - id: compaction
-    title: Compacted topics and event design
-    description: Topics that keep the latest value per key, deletes with tombstones, and keys that keep an entity's events in order.
+    title: Compacted topics
+    description: Topics that keep the latest value per key, and deletes with tombstones.
     assumes: [Creating topics from code]
     skip_if: you have rebuilt state from a compacted topic, deletes included
-    lessons: [compacted-topics, tombstones, entity-order, designing-events]
+    lessons: [compacted-topics, tombstones]
   - id: connect
     title: Kafka Connect for developers
     description: Connector configs as JSON, converters and their envelopes, single message transforms, and what happens to records a sink cannot write.
     assumes: [Your first records, A Connect worker (lab-provided)]
     skip_if: you have written connector configs with converters, transforms and a DLQ
-    lessons: [first-connector, converters, transforms, connect-errors, cdc-or-outbox]
+    lessons: [first-connector, converters, transforms, connect-errors]

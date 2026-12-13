@@ -36,59 +36,84 @@ checks:
     pass: "Your producer sent under 260 KB to the brokers (zstd measured about 190 KB here, against 1.77 MB uncompressed)."
 ---
 
-An order service publishes a full snapshot of each order on every change. The
-JSON is verbose and repetitive: the same field names, the same currency and
-address, a few hundred bytes per record. At peak the producers saturate the
-network link to the cluster, and the brokers' disks fill faster than planned.
+An order service publishes a full JSON snapshot of each order on every status
+change. Every record repeats the same field names (`order_id`, `price_cents`,
+`shipping_address`) and common values (`EUR`, `NL`, `Utrecht`) over and over.
+At peak traffic, producers saturate the network link to the cluster, follower
+replication lags, and broker disks fill far faster than planned.
 
-A producer can compress what it sends. `compression.type` takes `none` (the
-default), `gzip`, `snappy`, `lz4` or `zstd`. As `ProducerConfig` puts it,
-"compression is of full batches of data": the producer compresses each batch
-of records for one partition as a unit, so repeated field names across records
-compress away. The broker stores the batch as it arrived, still compressed,
-and consumers decompress it; neither needs to be told the codec, which is
-written in the batch header.
+Kafka solves this with **batch-level compression**. Instead of compressing one
+record at a time, the producer compresses an entire sealed batch for a
+partition as a single block. Because dozens of similar JSON records sit side
+by side inside the same batch, repeated keys and strings collapse into tiny
+back-references.
 
 ```text
-producer: [r1 ... r40] --zstd--> one small batch --> disk
-consumer: fetches the batch, decompresses, gets r1 ... r40
+Producer: [r1, r2 ... r40] --zstd--> [hdr|small batch]
+                                           |
+Broker:   writes compressed batch straight to disk & replicas
+                                           |
+Consumer: fetches batch, reads hdr, decompresses -> r1..r40
 ```
 
-Bigger batches compress better, so compression and `linger.ms` work together.
-The codecs differ in ratio and CPU: `zstd` and `gzip` compress most, `lz4` and
-`snappy` are faster with less gain. On this lab, 5000 snapshots cost these
-bytes on the wire:
+Crucially, the compression travels end to end without extra setup:
+
+- **Broker:** stores the compressed batch as received (by default, brokers do
+  not decompress and recompress it), saving disk I/O, page cache, and
+  replication bandwidth.
+- **Consumer:** reads the codec tag stored in the batch header and decompresses
+  transparently. Consumers never need a `compression.type` setting.
+
+Set `compression.type` on the producer to one of `none` (the default), `lz4`,
+`snappy`, `zstd`, or `gzip`:
+
+- **`lz4` / `snappy`**: lowest CPU cost, moderate compression ratio.
+- **`zstd`**: strong compression ratio with fast decompression—often the best
+  default for JSON and text payloads.
+- **`gzip`**: high compression ratio, but noticeably higher CPU usage.
+
+On this lab's 5,000 order snapshots with `linger.ms=20`, the total wire bytes
+sent to all brokers (`brokers.<id>.txbytes` in librdkafka's statistics) compare
+like this:
 
 | `compression.type` | bytes sent |
 |---|---|
-| `none` | about 1 770 000 |
-| `lz4` | about 330 000 |
-| `zstd` | about 190 000 |
-
-To check what is on disk, `kafka-dump-log.sh --files <segment>.log` on a broker
-prints each batch with its `compresscodec`. Here the producer's own statistics
-report it: `brokers.<id>.txbytes` is what it sent to each broker.
+| `none` | ~1,770,000 |
+| `lz4` | ~330,000 |
+| `zstd` | ~190,000 |
 
 ```python
 Producer(kafkalab.client_config(compression_type="zstd", linger_ms=20))
 ```
 
+On a broker, you can also verify what is stored on disk with
+`kafka-dump-log.sh --files <segment>.log`, which prints each batch's
+`compresscodec`.
+
+> [!TIP]
+> Compression and `linger.ms` amplify each other. A batch of 40 similar JSON
+> records compresses far better than 40 single-record batches because the
+> compressor can deduplicate shared field names across the whole batch.
+
 ## Common traps
 
-- **Compressing tiny batches.** With no linger and low traffic each batch holds
-  one record, and compression barely helps; the gain comes from many similar
-  records per batch.
-- **Compressing already-compressed data.** Images, encrypted payloads or
-  gzipped files gain nothing and cost CPU.
-- **Expecting consumers to configure it.** They don't; the codec travels with
-  each batch. Only very old clients lacked support for `zstd`.
+- **Turning on compression with tiny batches.** With `linger.ms=0` on a
+  low-traffic topic, each batch holds one or two records; compression pays CPU
+  overhead for little size reduction.
+- **Compressing already-compressed bytes.** JPEG images, encrypted blobs, or
+  pre-gzipped payloads have almost no redundancy left—compressing them burns
+  producer CPU while sometimes making batches slightly larger.
+- **Configuring compression on consumers.** Consumers detect the codec from
+  the batch header automatically. Only very old clients lacked `zstd` support.
 
 ## Try it
 
-The starter publishes 5000 order snapshots with `linger.ms=20` and reports its
-statistics. Compress its batches with `zstd`.
+The starter publishes 5,000 order snapshots with `linger.ms=20` and reports
+client statistics. Enable `zstd` compression on the producer so the batches
+shrink on the wire.
 
 ### What to look for
 
-The same 5000 records on the topic, and the run's statistics showing roughly a
-ninth of the bytes the starter sent.
+All 5,000 snapshots still arrive as valid JSON on `order-snapshots`, and the
+run's `brokers.*.txbytes` statistic drops from ~1.77 MB to under 260 KB
+(roughly a ninth of the uncompressed traffic).

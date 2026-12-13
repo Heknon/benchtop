@@ -35,25 +35,43 @@ checks:
     title: The program exits cleanly
 ---
 
-A Kafka topic is a log: an append-only sequence of records that the cluster keeps
-whether or not anyone has read them yet. A producer appends records and a consumer
-reads them by position, so writing and reading are separate programs that never
-talk to each other.
+Imagine a checkout service that needs to tell other services whenever an event
+happens — a new user signed up, a payment cleared, or here, a simple greeting
+arrived. If the checkout service calls each downstream service directly over
+HTTP, one slow or crashed receiver blocks the sender, and any events sent while
+a receiver is down are lost unless you build your own retry queue.
+
+Kafka solves this by placing a durable, append-only **log** between the sender
+and the receiver. A **broker** is a Kafka server (and a **cluster** is a group
+of brokers working together). Inside the cluster, events are organized into
+named logs called **topics**. A program that appends records to a topic is a
+**producer**; a program that reads them back is a **consumer**. Because they
+communicate only through the log, they never need to be online at the same time.
 
 ```text
-producer --append--> greetings --read--> consumer
-                     [0][1][2][3]...
-            offsets:  0  1  2  3
+producer --> [local queue] --batch--> topic: greetings
+                                      [0][1][2][3]...
+                                      offset 0, 1, 2, 3
+                                          |
+                                    read by offset
+                                          v
+                                      consumer
 ```
 
-Every record has a key (optional), a value (bytes) and, once written, an **offset**:
-its position in the log. Reading does not remove anything. A consumer remembers
-how far it got, and another consumer can start again from the beginning.
+Every **record** you write carries an optional **key**, a **value** (raw bytes),
+and — once the broker stores it — an **offset**: its sequential slot number in
+the log (`0`, `1`, `2`, and so on). Reading a record does not delete it. A
+consumer simply tracks which offset it wants next, so another consumer can read
+the exact same records independently from the start.
 
-The Python client, `confluent-kafka`, wraps librdkafka. `Producer.produce()` does
-not send anything by itself: it puts the record in a local queue that a background
-thread sends in batches. `flush()` waits until every queued record has been
-acknowledged by the broker.
+Under the hood, a topic is split into one or more ordered lanes called
+**partitions**. Each partition has its own offset sequence starting at 0. Your
+`greetings` topic in this lab has 3 partitions, which means Kafka keeps records
+in order *within* each partition, not across the whole topic.
+
+### Writing records with a producer
+
+In Python, `confluent-kafka` wraps Kafka's C client (`librdkafka`):
 
 ```python
 from confluent_kafka import Producer
@@ -64,31 +82,76 @@ producer.produce(kafkalab.topic("greetings"), key="1", value="hello")
 producer.flush(10)
 ```
 
-`kafkalab.client_config()` returns the lab's bootstrap servers and your run's
-credentials; `kafkalab.topic("greetings")` is your run's copy of the topic. A
-consumer joins a **consumer group** (`group.id`) and subscribes to topics;
-`poll()` returns one record at a time, or `None` when nothing arrived in time.
+Walking through each line:
+
+- `kafkalab.client_config()` returns a settings dict with the cluster's
+  **bootstrap servers** (the initial broker addresses the client connects to)
+  and your run's credentials.
+- `kafkalab.topic("greetings")` returns the topic name scoped to your lab run.
+- `producer.produce(...)` does **not** wait for the network. It copies the
+  record into a local in-memory queue so a background thread can group records
+  into batches and send them efficiently.
+- `producer.flush(10)` blocks for up to 10 seconds until every queued record
+  has been sent and acknowledged by the broker.
+
+> [!NOTE]
+> `produce()` is asynchronous by design: returning from `produce()` only means
+> the record entered the local queue, never that the broker received it. Always
+> `flush()` before exiting a short-lived script.
+
+### Reading records with a consumer
+
+Look at the consumer already written in `starter.py`:
+
+```python
+consumer = Consumer(kafkalab.client_config(
+    group_id=kafkalab.group("reader"),
+    auto_offset_reset="earliest",
+))
+consumer.subscribe([TOPIC])
+```
+
+- `group_id` places this consumer in a named **consumer group** (`reader`).
+  Kafka tracks read progress per group, so if this consumer restarts later, it
+  knows where it left off.
+- `auto_offset_reset="earliest"` tells a brand-new group (one with no saved
+  position yet) to start from the oldest record in each partition.
+- `consumer.subscribe([TOPIC])` registers interest in `greetings`. Joining the
+  group and getting assigned partitions happens when you start calling
+  `consumer.poll(1.0)`.
+- `poll(1.0)` waits up to 1 second for the next record and returns either a
+  message object (whose bytes you decode with `msg.value().decode()`) or `None`
+  if nothing arrived in that second.
+- `consumer.close()` leaves the group cleanly so the broker does not wait for a
+  timeout.
 
 ## Common traps
 
-- **Exiting before the records leave.** `produce()` returns as soon as the record
-  is in the local queue. A script that ends right after it can exit with every
-  record still queued; the topic then holds nothing, with no error printed.
-- **A new group that starts at the end.** A consumer group with no committed
-  position starts at `auto.offset.reset`, which is `latest` by default: it waits
-  for records written after it joined and prints none of the twenty already
-  there. The starter sets `earliest` for that reason.
-- **Reading one record and stopping.** `poll()` returns one record or `None`. A
-  loop that stops at the first `None` can quit while the group is still being
-  joined; poll until you have what you expect or a deadline passes.
+- **Exiting before records leave the queue.** Because `produce()` only buffers
+  locally, a script that finishes without calling `flush()` can exit cleanly
+  while every record is still sitting in memory — leaving the topic empty with
+  no error raised.
+- **Starting a new group at the end of the log.** By default,
+  `auto.offset.reset` is `latest`. A brand-new group with `latest` ignores
+  records that were already written before it joined and waits forever for new
+  ones. The starter sets `earliest` so it reads the records you just produced.
+- **Breaking out of the poll loop on the first `None`.** Joining a consumer
+  group and receiving a partition assignment can take a second or two, during
+  which `poll()` returns `None`. Stopping on the first `None` quits before
+  reading a single record; keep polling until you have the records you expect
+  or a deadline expires.
 
 ## Try it
 
-The starter's consumer is complete. Make the producer write twenty records,
-`greeting 0` to `greeting 19`, so that the consumer prints all of them.
+The starter's consumer is already complete and waits for 20 records. Update the
+producer section so it writes twenty records — `greeting 0` through
+`greeting 19` — and ensures all twenty reach the broker before the consumer
+reads them.
 
 ### What to look for
 
-Twenty lines of `greeting N` in the output, possibly in a different order than you
-wrote them: your topic has three partitions, and order is only kept within one.
-The run's panel shows the topic's offsets per partition.
+You should see twenty lines of `greeting 0` through `greeting 19` in the
+output. Notice that they may not print in strict `0..19` order: `greetings` has
+3 partitions, and Kafka only guarantees order within a single partition. Open
+the run's panel to see how your 20 records were distributed across the three
+partitions and what each partition's end offset is.

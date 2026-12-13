@@ -19,7 +19,7 @@ runtime:
 hints:
   - Open the topic in the run's panel and find two records with the same `seq`. Did the program ever produce that `seq` twice?
   - A request that times out on the client may still have been stored by the broker. What would the broker need to know to recognise the second copy?
-  - "librdkafka has one setting for this, and it is off by default (see `docs/evidence`)."
+  - "librdkafka has one setting for this, and it is off by default."
 checks:
   - id: once
     type: records
@@ -48,66 +48,95 @@ checks:
     hint: A record reported as failed may still be on the topic; the producer must not give up on it.
 ---
 
-A payments producer runs on a congested network. Its requests sometimes time
-out, the client retries them, and the ledger downstream finds the same
-payment twice. The producer called `produce()` once per payment; the second
-copies came from the client itself.
+A payments service publishes to Kafka across a congested network. Now and then
+a request times out, the producer retries automatically, and the downstream
+ledger sees the exact same payment twice. The application only called
+`produce()` once per payment—the duplicate was created by the producer client's
+own retry loop.
 
-What happens on a timeout:
+Why does a retry create a duplicate? Because from the client's perspective,
+"the request never reached the broker" and "the broker wrote the batch, but
+its acknowledgement arrived too late" look identical:
 
 ```text
-producer                     broker (leader)
-  |-- ProduceRequest [seq 41] -->|  stores 41
-  |      (response is late)      |
-  | timeout: send it again       |
-  |-- ProduceRequest [seq 41] -->|  stores 41 again
+producer                       broker (leader)
+  |-- ProduceRequest [seq 41] -->|  appends 41 to log
+  |    (ack delayed / lost)      |
+  | timeout -> retry!            |
+  |-- ProduceRequest [seq 41] -->|  appends 41 AGAIN!
 ```
 
-The client cannot tell "never arrived" from "arrived, answer lost", so it
-retries, and the broker has no way to know the batch is a repeat.
+Without extra metadata, the broker has no way to tell that the second request
+is a repeat of the first, so it appends the batch a second time.
 
-An **idempotent producer** fixes that. At start-up it gets a producer id
-(PID) and epoch from the cluster, and numbers every batch per partition. The
-broker keeps, per partition, the last sequence numbers it stored for each
-PID (the *producer state*). A retried batch with a sequence it already has
-is acknowledged and not written again; a gap in the sequence is an error.
-It also keeps each partition's records in order across retries.
+An **idempotent producer** solves this by making retries recognizable to the
+broker:
 
-The Java client is idempotent by default since Kafka 3.0. librdkafka, and
-with it confluent-kafka, is **not** (`docs/evidence/client_failure_modes.py`
-shows the producer state appearing only with the setting on):
+1. **Producer ID (PID) and epoch:** at startup, the producer requests a unique
+   PID and epoch from the cluster.
+2. **Per-partition sequence numbers:** the producer stamps every batch for a
+   partition with a monotonically increasing sequence number (`0, 1, 2, ...`).
+3. **Broker-side deduplication:** each partition leader tracks the most recent
+   sequence numbers committed for each PID (its *producer state*).
+
+When a retried batch arrives with a sequence number the broker already
+committed, the broker **acknowledges it without writing a second copy**. And
+if a batch arrives with a sequence number that skips ahead (a gap), the broker
+rejects it until the earlier batch lands—preserving strict per-partition order
+even when multiple requests are in flight.
+
+```text
+producer (PID=7)               broker (tracks PID=7: last=41)
+  |-- [PID=7, seq=41] --------->|  already stored!
+  |<-------- ACK (no-op) -------|  discards duplicate
+```
+
+There is one major trap between clients: the Java Kafka producer enables
+idempotence **by default** (since Kafka 3.0), whereas librdkafka—and therefore
+`confluent-kafka`—leaves it **off by default**. Turn it on explicitly:
 
 ```python
 producer = Producer(kafkalab.client_config(enable_idempotence=True))
 ```
 
-It requires `acks=all` and limits in-flight requests to 5 per connection;
-librdkafka sets both for you and refuses conflicting values. You can see the
-producer state of a partition with
+Idempotence requires `acks=all` and at most `5` in-flight requests per
+connection; librdkafka configures both automatically and rejects conflicting
+settings. You can inspect a partition's tracked PIDs and sequence numbers with
 `kafka-transactions.sh describe-producers --topic <t> --partition 0`.
 
-In this lab, `REQUEST_TIMEOUT_MS` is 10, standing in for the congested
-network. Leave it as it is.
+In this lab, `REQUEST_TIMEOUT_MS` is set to `10` to simulate a congested
+network that forces frequent retries. Leave it unchanged.
+
+> [!WARNING]
+> Idempotence protects **one running producer session** against network
+> retries. If the process crashes, restarts, and re-reads the same upstream
+> input, the new process receives a fresh PID—so those re-sent records are
+> brand-new to Kafka. Preventing cross-restart duplicates requires consumer
+> deduplication keys or Kafka transactions.
 
 ## Common traps
 
-- **Assuming the Java default.** Code ported from the Java client loses
-  idempotence silently on librdkafka.
-- **Turning off retries.** `retries=0` reports timed-out records as failed,
-  but the broker may have stored them anyway: the topic then holds records
-  your program believes were lost.
-- **One request in flight.** `max.in.flight.requests.per.connection=1`
-  keeps order, but a timed-out request is still sent twice.
-- **Expecting end-to-end exactly once.** Idempotence covers one producer
-  session and its retries. A process that restarts and re-sends from its own
-  input makes new records; that needs keys the consumer can deduplicate on,
-  or transactions.
+- **Assuming Java defaults in Python.** Code ported from Java silently loses
+  idempotence on `confluent-kafka` unless `enable_idempotence=True` is set.
+- **Disabling retries (`retries=0`) to avoid duplicates.** Turning off retries
+  does not prevent ambiguous timeouts: the broker may have stored the batch
+  before the timeout fired, leaving records on the topic that your application
+  believes failed.
+- **Setting `max.in.flight.requests.per.connection=1` instead.** One request
+  in flight preserves order, but a timed-out batch whose ack was lost is still
+  retried and written twice.
+- **Expecting idempotence to deduplicate application bugs.** Calling
+  `produce()` twice for the same payment assigns two different sequence
+  numbers; the broker happily stores both.
 
 ## Try it
 
-Run the starter and look for repeated `seq` values on `payments`. Then make
-the broker discard retried copies, without changing the request timeout.
+Run the starter first and inspect `payments` in the run's panel to see
+repeated `seq` values. Then enable idempotence on the producer without changing
+`REQUEST_TIMEOUT_MS`, so the broker discards every retried copy.
 
 ### What to look for
 
-300 records with no repeats, in order per account, and no failed deliveries.
+Exactly 300 records on `payments` (`seq` 0 to 299) with zero duplicates, every
+account's events in strictly increasing `seq` order, and exit code `0` with
+zero failed deliveries.

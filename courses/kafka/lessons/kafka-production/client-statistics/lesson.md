@@ -53,61 +53,103 @@ checks:
     pass: "The average broker round trip is printed in milliseconds (about 3.3 ms here)."
 ---
 
-The order service's producer is "slow" according to a dashboard, and nobody can say
-whether the time goes to the network, to the brokers, or to records waiting in the
-client. The client knows: librdkafka keeps counters for every broker connection and every
-partition, and hands them out on request.
+A dashboard flags the order service's producer as "slow," and the usual blame game
+begins: network latency, overloaded brokers, or a sluggish application loop. You do not
+have to guess. librdkafka already tracks queue depths, request round-trip times, and
+delivery counts for every broker connection and partition — you just have to ask it to
+emit them.
 
-## Statistics from librdkafka
+## Turning on librdkafka statistics
 
-Set `statistics.interval.ms` and a `stats_cb`, and every interval librdkafka calls the
-callback with one JSON document. Like delivery reports, the callback runs inside `poll()`
-or `flush()`, so a client that never polls never sees one. Three fields answer the
-dashboard's question:
+Set `statistics.interval.ms` and pass a `stats_cb` function in the client config. On
+every interval, librdkafka formats its internal counters into a single JSON string and
+enqueues it for your callback.
 
-- `msg_cnt`: records in the client's queue, produced but not yet delivered. A queue that
-  grows means the brokers, or the network, cannot keep up.
-- `txmsgs`: records sent to brokers since the client started.
-- `brokers.<name>.rtt`: round-trip time of requests to that broker over the last
-  interval, in microseconds, as `min`, `max`, `avg`, `p99` and `cnt` (samples). Entries
-  with `nodeid` -1 are bootstrap connections; a window with `cnt` 0 had no requests.
-
-```python
-def on_stats(stats_json):
-    kafkalab.report_stats(stats_json)
-    s = json.loads(stats_json)
-    live = [b["rtt"]["avg"] / 1000 for b in s["brokers"].values()
-            if b["nodeid"] >= 0 and b["rtt"]["cnt"] > 0]
-    ...
-
-producer = Producer(kafkalab.client_config(statistics_interval_ms=500, stats_cb=on_stats))
+```text
+produce() -> [ client queue ] -> [ broker socket ] -> broker
+                 msg_cnt           brokers.*.rtt      txmsgs
 ```
 
-`kafkalab.report_stats` forwards the document to the lab, which keeps the last one per
-client; in production you would send the same numbers to your metrics system.
+Just like delivery reports, `stats_cb` is invoked on your application thread inside
+`poll()` or `flush()`. A producer that calls `produce()` in a tight loop without polling
+will never see a statistics callback fire.
 
-Java clients expose the same kind of numbers through JMX. Since Kafka 3.7 a client can also
-push them to the brokers (`enable.metrics.push`, on by default) when an operator has
-created a subscription with `kafka-client-metrics.sh`, so the cluster side sees client
-metrics without access to each application.
+Three fields in the JSON snapshot answer where time is going:
+
+- **`msg_cnt`** — records currently sitting in the client's in-memory queue, produced by
+  your code but not yet acknowledged by a broker. A climbing `msg_cnt` means the client is
+  generating records faster than the network or brokers can absorb them.
+- **`txmsgs`** — total records transmitted to brokers since the client started. Comparing
+  `txmsgs` across intervals shows your actual send rate.
+- **`brokers.<name>.rtt`** — request round-trip time to each broker over the last
+  interval, reported in **microseconds** with `min`, `max`, `avg`, `p99`, and `cnt`
+  (sample count).
+
+Two details in `brokers` trip up almost every first implementation:
+
+1. Bootstrap connections appear in `brokers` with `nodeid == -1` and never carry produce
+   or fetch traffic.
+2. An idle broker during a quiet interval reports `cnt == 0` and `avg == 0`.
+
+Filtering both out gives you the real round-trip time of active brokers in milliseconds:
+
+```python
+def on_stats(stats_json: str) -> None:
+    kafkalab.report_stats(stats_json)
+    s = json.loads(stats_json)
+    live = [
+        b["rtt"]["avg"] / 1000
+        for b in s["brokers"].values()
+        if b["nodeid"] >= 0 and b["rtt"]["cnt"] > 0
+    ]
+    ...
+
+producer = Producer(
+    kafkalab.client_config(statistics_interval_ms=500, stats_cb=on_stats)
+)
+```
+
+In this lab, `kafkalab.report_stats(stats_json)` forwards each snapshot so the checker
+can verify your numbers against the raw report. In production, `on_stats` is where you
+update Prometheus gauges or emit StatsD metrics.
+
+Java clients expose equivalent metrics through JMX. Modern Kafka clusters also support
+client metrics push (`enable.metrics.push`, enabled by default): when an operator creates
+a subscription with `kafka-client-metrics.sh`, clients periodically push telemetry to the
+brokers so platform teams can inspect client health without instrumenting every app.
+
+> [!NOTE]
+> `producer.poll(timeout)` returns as soon as it serves **one** queued event (a delivery
+> report or a stats callback), not when `timeout` elapses. Calling `poll(0.4)` in a loop
+> while traffic is flowing does not pause for 0.4 s — use a wall-clock deadline around
+> short `poll()` calls when you want a timed window.
 
 ## Common traps
 
-- Printing `rtt.avg` as milliseconds. It is microseconds: 3300 means 3.3 ms.
-- Averaging over every entry in `brokers`. Bootstrap entries and idle windows report 0
-  and pull the average down.
-- Waiting on `poll(0.4)` as a timer. It returns as soon as it has served one callback, so
-  a loop of them barely waits at all while deliveries are flowing.
+- **Treating `rtt.avg` as milliseconds.** librdkafka reports `rtt` in microseconds. A
+  value of `3300` is `3.3 ms`, not 3.3 seconds — forgetting to divide by 1,000 makes a
+  healthy cluster look catastrophically slow.
+- **Averaging across every entry in `brokers`.** Including bootstrap entries
+  (`nodeid == -1`) or quiet windows (`cnt == 0`) mixes zeros into the average and hides
+  real broker latency spikes.
+- **Never polling after the final `flush()`.** Because statistics fire on a timer, a
+  program that exits the instant `flush()` finishes may miss the final snapshot showing
+  `msg_cnt == 0` and the complete `txmsgs` total.
 
 ## Try it
 
-The producer sends 20,000 orders in bursts of 2,000 every 0.4 s, with statistics every
-500 ms. Fill in `on_stats`: forward each report to the lab, print one `stats:` line per
-report, and keep the round-trip times for the average printed at the end.
+The starter sends 20,000 orders in ten bursts of 2,000 every 0.4 s, with
+`statistics.interval.ms` set to 500 ms. Implement `on_stats` to:
+
+1. Forward the raw JSON string to `kafkalab.report_stats`.
+2. Parse the snapshot, extract `msg_cnt`, `txmsgs`, and the active-broker average RTT in
+   milliseconds (use `0.0` when no active broker had samples in that window).
+3. Print `stats: queue=<msg_cnt> rtt_ms=<ms> sent=<txmsgs>` on each callback, and record
+   non-zero sample averages in `rtts` for the final summary line.
 
 ### What to look for
 
-About ten `stats:` lines, `sent` climbing by 2,000 to 4,000 per report up to 20000, then
-a few reports with `rtt_ms=0.00` after the last delivery (no requests in that window).
-The queue read 0 at every report here: each burst was delivered within 0.4 s. The average
-round trip came out at 3.32 ms.
+Roughly ten `stats:` lines as `sent` climbs in steps of 2,000–4,000 up to `20000`,
+followed by a couple of quiet-window reports with `rtt_ms=0.00` after the last delivery
+completes. On this lab, `queue` stays at `0` between bursts and the overall average RTT
+lands in the low single-digit milliseconds.

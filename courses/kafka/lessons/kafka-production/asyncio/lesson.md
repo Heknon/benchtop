@@ -44,93 +44,138 @@ checks:
     pass: "The median request was answered within 50 ms of arriving."
 ---
 
-The order API is an asyncio service. Each request publishes an order event and answers
-only once Kafka has it, using `producer.flush()`. Under load, latency of every endpoint,
-including the health check, climbs, though the CPU is mostly idle.
+The order API is an `asyncio` web service. Every incoming HTTP request publishes an order
+event to Kafka and returns `201` only after the broker confirms delivery, using
+`producer.flush()`. Under moderate traffic, latency climbs across *every* endpoint — even
+a simple `/healthz` check — while CPU utilization stays nearly idle.
 
-## One thread, one loop
+## Why blocking calls stall an asyncio service
 
-An **asyncio** service runs every request on one thread, taking turns at each `await`. A
-call that blocks without awaiting, such as `Producer.flush()`, holds the thread until it
-returns, and every other request waits. The delay before a waiting task gets its turn is
-the **event-loop lag**; the program measures it by timing how late a 10 ms
-`asyncio.sleep` wakes up.
+An `asyncio` service multiplexes all concurrent requests onto a **single event-loop
+thread**. Tasks cooperate by yielding control whenever they hit an `await`.
+
+A synchronous C call like `Producer.flush()` does not yield: it blocks the entire OS
+thread until Kafka responds. While one request waits for its network round trip, every
+other coroutine — other API requests, timers, and health checks — freezes in place:
 
 ```text
-request 1: produce, flush ......... (loop blocked) ... answer
-request 2:          waiting         waiting         produce, flush ...
-health check:       waiting         waiting         waiting
+Event loop thread (blocking Producer.flush):
+  req 1: produce -> [==== flush() BLOCKS LOOP ====] -> reply
+  req 2:            [... frozen waiting ...]        -> produce
+  /healthz:         [... frozen waiting ...]        -> reply
 ```
 
-## AIOProducer
+The extra time a scheduled task waits past its intended wake-up is **event-loop lag**.
+The starter measures it by repeatedly running `asyncio.sleep(0.01)` and recording how
+late each wake-up actually arrives.
 
-`confluent_kafka.aio.AIOProducer` wraps the producer for asyncio. Its methods are
-coroutines; the blocking work runs on a thread pool, so the loop keeps serving other
-requests. `produce()` collects records into a batch, hands the batch to librdkafka when
-it holds `batch_size` records or has waited `buffer_timeout` seconds, and returns an
-`asyncio.Future` for the record's delivery:
+## Offloading to AIOProducer
 
-```python
-producer = AIOProducer(kafkalab.client_config(linger_ms=5), batch_size=1, buffer_timeout=0.05)
+`confluent_kafka.aio.AIOProducer` wraps librdkafka for `asyncio`. Its async methods
+offload blocking C calls onto a background thread pool so the event loop stays free to
+serve other requests:
 
-delivery = await producer.produce(TOPIC, key=order["order_id"], value=json.dumps(order))
-msg = await delivery   # the delivered message, or an exception if it failed
+```text
+Event loop thread              Worker thread pool
+  req 1: await produce()  --->   enqueue in librdkafka
+  /healthz: runs now!            broker ack arrives
+  req 1: await delivery   <---   resolves Future
+  req 1: replies 201
 ```
 
-Two awaits: the first queues the record, the second waits for this record's delivery
-report. `await producer.flush()` and `await producer.close()` at shutdown send whatever is
-still buffered. Headers are not supported in its batch mode: `produce()` raises
-`NotImplementedError` if you pass them.
-
-## Who serves the delivery reports
-
-The future resolves inside a delivery callback, and librdkafka runs callbacks only from
-`poll()` or `flush()`. AIOProducer calls `poll(0)` once, right after it hands a batch
-over: too early for that batch's own acks. Otherwise a request learns its fate when the
-*next* batch goes out, or when AIOProducer's idle timer calls `flush(0)`, which it checks
-every 0.1 s or more. A small task that keeps polling serves reports as soon as the broker
-answers; `await producer.poll(0.05)` waits on the thread
-pool, not on the loop:
+Publishing and confirming a single record takes **two `await`s**:
 
 ```python
-async def serve_deliveries(producer, stop):
+producer = AIOProducer(
+    kafkalab.client_config(linger_ms=5),
+    batch_size=1,
+    buffer_timeout=0.05,
+)
+
+delivery = await producer.produce(
+    TOPIC, key=order["order_id"], value=json.dumps(order)
+)
+msg = await delivery   # resolves to delivered Message, or raises on error
+```
+
+1. `await producer.produce(...)` queues the record into `AIOProducer`'s internal batch
+   buffer (flushing it to librdkafka once it reaches `batch_size` records or
+   `buffer_timeout` seconds) and returns an `asyncio.Future`.
+2. `await delivery` suspends *only this coroutine* until librdkafka invokes the delivery
+   callback for this specific record, returning the delivered `Message` or raising a
+   `KafkaException`.
+
+At shutdown, call `await producer.flush()` and `await producer.close()` to drain any
+remaining buffered records cleanly. (Note: headers are not supported in `AIOProducer`'s
+batch mode; passing `headers=...` raises `NotImplementedError`.)
+
+## Serving delivery callbacks promptly
+
+A delivery future only resolves when librdkafka runs its delivery callback — and
+librdkafka only runs callbacks inside `poll()` or `flush()`.
+
+`AIOProducer` calls `poll(0)` immediately after handing a batch to librdkafka, which is
+too early for that batch's own broker acknowledgments to have returned. Without an active
+poller, a waiting request will not learn its record was delivered until either the *next*
+batch is flushed or `AIOProducer`'s idle timer fires.
+
+Running a small background coroutine that calls `await producer.poll(0.05)` keeps
+delivery reports flowing as soon as brokers reply — and because `poll()` runs on the
+worker thread pool, it never blocks the event loop:
+
+```python
+async def serve_deliveries(producer: AIOProducer, stop: asyncio.Event) -> None:
     while not stop.is_set():
         await producer.poll(0.05)
 ```
 
+Tuning `batch_size` and `buffer_timeout` alongside that poller makes a dramatic
+difference for request-response APIs:
+
 ```text
-                       median request time, 300 requests in 3 s
-defaults (1000 / 1 s), no poller              3983 ms
-batch_size=50, buffer_timeout=0.05            719 ms
-batch_size=1, no poller                       10.8 ms
-batch_size=1, poller task                     7.5 ms
+Configuration (300 requests over 3 s)         median req time
+-------------------------------------------------------------
+defaults (batch_size=1000, timeout=1 s)              ~3980 ms
+batch_size=50, buffer_timeout=0.05                    ~720 ms
+batch_size=1, no poller                                ~11 ms
+batch_size=1, background poller task                    ~8 ms
 ```
 
-`batch_size` and `buffer_timeout` trade latency for fewer thread-pool hops. A service
-that answers each request after its write wants small batches; `linger.ms` in librdkafka
-still groups records on the wire.
+A service that waits for each request's write before replying wants `batch_size=1` so
+`AIOProducer` hands records to librdkafka immediately; librdkafka's own `linger.ms` still
+groups concurrent records into efficient network batches on the wire.
+
+> [!WARNING]
+> Do not replace `await delivery` with `await producer.flush()` on every HTTP request.
+> Although `await producer.flush()` avoids blocking the event loop, it forces each
+> request to wait for *every other concurrent request's* queued records to finish
+> draining, causing tail latency to climb as traffic grows.
 
 ## Common traps
 
-- Calling the plain `Producer.flush()` inside a coroutine. It works, and it stalls the
-  loop: its worst stall was 52 to 221 ms across runs here, for 300 requests in 3 s.
-- Keeping AIOProducer's defaults. A request waits for a 1000-record batch or a full
-  second, then for the next batch to deliver its report: about 4 seconds here.
-- Awaiting only the first future. The request then answers before the record is
-  delivered, which is what flush was there to prevent.
-- Calling `await producer.flush()` per request. The loop stays free and it passes at this
-  load, but every request waits for all the others' records too: p99 124 ms here, and it
-  grows with traffic.
+- **Calling synchronous `Producer.flush()` inside an `async def`.** The code runs and
+  delivers records, so tests pass — while in production it stalls the entire event loop
+  for tens to hundreds of milliseconds on every publish.
+- **Leaving `AIOProducer` at its default `batch_size=1000` and `buffer_timeout=1.0`.**
+  Low-to-medium traffic APIs end up sitting in `AIOProducer`'s Python buffer for a full
+  second before librdkafka even sees the record.
+- **Awaiting only `await producer.produce(...)` and ignoring the returned `Future`.** That
+  returns as soon as the record is queued locally, answering the HTTP client before Kafka
+  has acknowledged anything.
+- **Forgetting to cancel or stop the background poller before closing.** Always signal
+  your `stop` event, await the poller task, and then call `await producer.flush()` and
+  `await producer.close()`.
 
 ## Try it
 
-The starter handles 300 requests over about 3 seconds, each publishing with the plain
-producer and `flush()`. Switch to `AIOProducer`, await each order's own delivery, make
-sure delivery reports are served promptly, and keep the program's summary lines.
+The starter simulates 300 HTTP requests arriving over 3 seconds, each publishing with a
+synchronous `Producer` and calling `flush()`. Replace it with `AIOProducer`, await each
+order's own delivery future, add a background poller task so delivery callbacks resolve
+promptly, and preserve the three summary output lines (`delivered`, `request time`, and
+`event-loop lag`).
 
 ### What to look for
 
-`delivered 300 of 300`, then the request time and the lag. With a poller and
-`batch_size=1` one run here gave request time p50 7.5 ms, p99 27.7 ms and lag max 1.5 ms.
-The starter answers fast (p50 1.9 ms) only because it holds the loop: its lag reached
-52 to 221 ms, and during those stalls no other request could even start.
+`delivered 300 of 300`, a median request time well under 50 ms (typically ~8–15 ms), and
+a worst-case `event-loop lag` well under 25 ms (typically ~1–5 ms). Compare that against
+the starter, which stalls the event loop for 50–220 ms whenever `flush()` blocks.

@@ -40,62 +40,91 @@ checks:
     title: The program exits cleanly
 ---
 
-A service writes 100 events and logs "100 sent". The audit team later asks
-where their ten events are. The service never knew: it counted calls to
-`produce()`, and a call that returns has only put the record in a queue.
+An order service writes 100 events in a loop and logs `"100 sent"`. Two days
+later the audit team asks why none of their 10 events ever landed on
+`audit-log`. The service never raised an exception and exited cleanly: the
+broker refused all 10 audit records for missing permissions, yet the service
+counted calls to `produce()` as deliveries.
 
-`Producer.produce()` in confluent-kafka appends the record to librdkafka's
-**local queue** and returns at once. A background thread batches queued
-records and sends them to the partition leaders. Each record's outcome, stored
-or failed, arrives later as a **delivery report**:
+The bug comes from assuming `produce()` sends a record to Kafka. It does not.
+`Producer.produce()` in `confluent-kafka` only copies the record into
+librdkafka's **local queue** in your process's memory and returns immediately,
+before a single byte touches the network.
+
+Behind the scenes, librdkafka runs a **background I/O thread** that groups
+queued records into per-partition batches, sends them to each partition's
+leader, and waits for the broker's reply. When the broker accepts or refuses a
+batch, the background thread places a **delivery report** for each record onto
+a completion queue:
 
 ```text
-produce() --> local queue --> [batch] --> leader --> answer
-   returns now                                         |
-                       your callback <-- poll()/flush()
+Your thread                 Background I/O thread
+-----------                 ---------------------
+produce() --> [local queue] --> batch --> broker leader
+ returns                                       |
+ immediately                                   v
+on_delivery() <-- poll()/flush() <-- [delivery reports]
 ```
 
-You ask for reports by passing a callback, `on_delivery(err, msg)`. It is
-called once per record: `err` is `None` and `msg.offset()` is set when the
-broker stored it; otherwise `err` is a `KafkaError` such as
-`TOPIC_AUTHORIZATION_FAILED` or `_MSG_TIMED_OUT`.
+To learn what actually happened to each record, pass an `on_delivery(err, msg)`
+callback to `produce()`. Librdkafka invokes it once per record:
 
-The callback does not run on the background thread. It runs inside your own
-calls to `poll()` or `flush()`, the only moments the Python client hands
-reports over:
+- **Delivered (`err is None`):** the broker stored the record. `msg.topic()`,
+  `msg.partition()`, and `msg.offset()` tell you exactly where it landed.
+- **Failed (`err is not None`):** `err` is a `KafkaError` explaining why it was
+  not stored, such as `TOPIC_AUTHORIZATION_FAILED` or `_MSG_TIMED_OUT`. Use
+  `err.name()` to log a readable code.
 
-- `poll(0)` serves whatever reports are ready and returns immediately. Call it
-  in the produce loop, or reports (and their memory) pile up.
-- `flush(timeout)` waits until every queued record has a report, serving them
-  as they come, and returns how many are still queued when it gives up.
+The background C thread never runs Python callbacks directly. Your `on_delivery`
+function executes *only* when your own thread calls `poll()` or `flush()`:
+
+- **`poll(0)`** serves any delivery reports already waiting in the completion
+  queue and returns immediately. Call it inside your produce loop so completed
+  reports are processed promptly instead of piling up in memory.
+- **`flush(timeout)`** blocks until every queued and in-flight record has
+  received a delivery report (calling `on_delivery` along the way), or until
+  `timeout` seconds elapse. It returns the number of records still undelivered.
 
 ```python
 def on_delivery(err, msg):
     if err is not None:
         print("failed:", err.name())
+    else:
+        print("stored at", msg.topic(), msg.partition(), msg.offset())
 
 producer.produce(topic, value=data, on_delivery=on_delivery)
-producer.poll(0)
+producer.poll(0)        # drain ready reports during the loop
+left = producer.flush(30)  # wait for the rest before exiting
 ```
+
+> [!NOTE]
+> `produce()` raises synchronously only for *local* problems (such as a full
+> local queue or an invalid argument). Anything involving the network or the
+> broker—authorization failures, timeouts, oversized batches—arrives only
+> through `on_delivery`.
 
 ## Common traps
 
-- **Counting `produce()` calls.** It raises only for local problems (a full
-  queue, an invalid argument); refusals by the broker, timeouts and
-  authorization errors show up in reports only.
-- **A callback that never runs.** Without `poll()` or `flush()` the reports
-  are never served, and a counter in the callback stays at 0.
-- **Ignoring `flush()`'s return value.** A non-zero result means records were
-  still queued when it gave up; they have no report yet.
+- **Counting `produce()` calls as deliveries.** A returning `produce()` proves
+  only that the record fit into local RAM. Broker refusals and timeouts never
+  raise from `produce()`, so your logs claim success while data is rejected.
+- **Passing `on_delivery` without calling `poll()` or `flush()`.** Reports sit
+  unserved in memory and your callback never runs, leaving counters at 0 and
+  hiding every error until the queue fills or the process exits.
+- **Ignoring `flush()`'s return value.** A non-zero return means the timeout
+  expired while records were still queued or in flight; those records have no
+  confirmed outcome yet.
 
 ## Try it
 
 The starter routes 100 events: 90 orders to your `events` topic and 10 audit
-events to `audit-log`, a topic your run's user may not write to. Count
-delivered and failed records from delivery reports, print each failure with
-its error name, and print the counts as JSON.
+events to `audit-log`, a topic your user is not authorized to write to.
+Replace the naive counter with an `on_delivery` callback that counts delivered
+and failed records from actual delivery reports, prints each failure's error
+name, calls `poll(0)` in the loop, and prints the final JSON counts.
 
 ### What to look for
 
-Ten failure lines, all with the same error, and a final count that adds up to
-100 and matches the topic in the run's panel.
+Ten failure lines naming `TOPIC_AUTHORIZATION_FAILED`, and a final JSON summary
+with `delivered: 90`, `failed: 10`, and `still_queued: 0`—matching the 90
+records visible on `events` in the run's panel.

@@ -5,7 +5,7 @@ kind: code
 stage: options
 minutes: 12
 concepts: [outbox-cdc, idempotent-consumer]
-assumes: [The dual-write problem]
+assumes: [An idempotent sink]
 sources:
   - target/kafka-4.3.2-src/connect/transforms/src/main/java/org/apache/kafka/connect/transforms/ValueToKey.java
   - target/kafka-4.3.2-src/connect/runtime/src/main/java/org/apache/kafka/connect/runtime/ConnectorConfig.java
@@ -48,72 +48,120 @@ checks:
     pass: Every order in the table has its event, and every event its order.
 ---
 
-The checkout service inserts the order, produces `OrderPlaced`, then reserves
-stock. When the stock is not there, it rolls the transaction back. The order
-is gone from the database; the event is not. Fulfilment picks an order that
-does not exist. The previous lesson measured the other direction too: a crash
-after the commit and before the produce loses the event.
+A checkout service receives an order, inserts it into the `orders` table,
+publishes an `OrderPlaced` event to Kafka, and then tries to reserve stock.
+When the requested lamp is out of stock, the service rolls the database
+transaction back. The order disappears from `orders`, but Kafka has no undo
+button for a message that was already flushed. Fulfilment receives
+`OrderPlaced` and tries to ship an order that does not exist.
 
-## Put the event in the database
+And as the dual-write experiment showed, reversing the order (committing the
+database first, then producing) only swaps phantom events for missing events
+whenever a process crashes between the two writes.
 
-The **transactional outbox** pattern makes the event part of the business
-transaction. Instead of producing, the service inserts a row into an `outbox`
-table, in the same transaction as the order:
+## Step 1: Write the event into the same database transaction
+
+The **transactional outbox** pattern eliminates the dual write by making the
+database the *only* system written during the request. Instead of calling
+`producer.produce()` inside `place_order()`, you insert the event into an
+`outbox` table inside the exact same database transaction:
 
 ```python
 db.execute("BEGIN")
 db.execute("INSERT INTO orders VALUES (?, ?, ?)", ...)
-db.execute("INSERT INTO outbox (event_id, aggregate_id, payload) VALUES (?, ?, ?)", ...)
-reserve_stock(...)          # may raise
-db.execute("COMMIT")        # or ROLLBACK: the outbox row goes with the order
+db.execute(
+    "INSERT INTO outbox (event_id, aggregate_id, payload) VALUES (?, ?, ?)",
+    (event_id, order_id, payload),
+)
+reserve_stock(...)     # raises OutOfStock if unavailable
+db.execute("COMMIT")   # or ROLLBACK: both rows vanish together
 ```
 
-Now the database is the only thing written in the request, and its
-transaction is atomic: either the order and its event row both exist, or
-neither does.
+Now the order and its outgoing event share one atomic transaction:
+- If stock reservation fails and rolls back, the `outbox` row rolls back with
+  the order—zero phantom events.
+- If the transaction commits, both the order and its `outbox` row are durably
+  stored on disk—even if the process crashes one microsecond later.
 
-## The relay
+## Step 2: Publish committed outbox rows with a relay
 
-A **relay** copies committed outbox rows to Kafka, in order, and marks them
-published once the broker has acknowledged them:
+A separate **relay** reads committed, unpublished rows from `outbox` in
+sequence order, produces them to Kafka, waits for broker acknowledgement, and
+marks them published:
+
+```text
+┌──────────────────────────┐    ┌───────┐
+│ DB Transaction (atomic): │    │       │   order-events
+│  INSERT orders + stock   │───>│ Relay │──>(event_id hdr)
+│  INSERT outbox (pub = 0) │    │       │        │
+└──────────────────────────┘    └───────┘        v
+                                           Idempotent sink
+```
 
 ```python
-rows = db.execute("SELECT seq, event_id, aggregate_id, payload FROM outbox "
-                  "WHERE published = 0 ORDER BY seq LIMIT 100").fetchall()
+rows = db.execute(
+    "SELECT seq, event_id, aggregate_id, payload FROM outbox "
+    "WHERE published = 0 ORDER BY seq LIMIT 100"
+).fetchall()
 for seq, event_id, aggregate_id, payload in rows:
-    producer.produce(EVENTS, key=aggregate_id, value=payload, headers=[("event_id", event_id)])
+    producer.produce(
+        EVENTS,
+        key=aggregate_id,
+        value=payload,
+        headers=[("event_id", event_id)],
+    )
 producer.flush(30)
 db.execute("UPDATE outbox SET published = 1 WHERE seq <= ?", (rows[-1][0],))
 ```
 
-A crash between `flush()` and the `UPDATE` publishes those rows again on
-restart: the relay is at least once. That is why each event carries an
-`event_id`, so consumers can drop the repeat as in the idempotent-sink lesson.
+Notice the ordering in the relay: it calls `producer.flush(30)` **before**
+marking the rows `published = 1`. If the relay crashes between `flush()` and
+the `UPDATE`, the next run will publish those rows a second time—meaning the
+relay provides **at-least-once** delivery. Attaching a unique `event_id` header
+lets downstream consumers deduplicate repeats using the idempotent-sink pattern
+from earlier in this pack.
 
-In production the relay is often not your code: a change-data-capture source
-connector in Kafka Connect reads the database's log and writes each new outbox
-row to a topic. Connectors take a chain of `transforms` (`ConnectorConfig`);
-`ValueToKey`, which can "replace the record key with a new key formed from a
-subset of fields in the record value", is the usual way to key events by the
-order id so that one order's events stay in one partition.
+> [!TIP]
+> Combining an atomic database outbox with an at-least-once relay and an
+> idempotent consumer achieves an end-to-end **exactly-once effect** across a
+> database and Kafka—without distributed two-phase commit.
+
+In production, teams often replace the polling loop with a Change Data Capture
+(CDC) source connector in Kafka Connect that tails the database's write-ahead
+log directly. A single-message transform such as `ValueToKey` extracts the
+order ID from each outbox row as the Kafka record key so all events for the
+same order land in the same partition.
 
 ## Common traps
 
-- **Writing the outbox row in its own transaction.** It commits even when the
-  order rolls back: a phantom event again.
-- **Marking rows published before the broker acknowledges them.** A crash then
-  loses events.
-- **Deleting outbox rows as soon as they are sent.** Keep them for a while;
-  they are the record of what was announced.
+- **Inserting into `outbox` outside the order's transaction.** If the outbox
+  insert auto-commits on its own, rolling back the order leaves the outbox row
+  behind and brings phantom events right back.
+- **Marking rows `published = 1` before `producer.flush()` succeeds.** If the
+  process crashes or the broker rejects the send, those events are marked done
+  and permanently lost.
+- **Deleting outbox rows immediately after publishing.** Retaining published
+  rows for a short window (and pruning them asynchronously) gives you an audit
+  trail of every event announced and makes debugging relay issues far easier.
 
 ## Try it
 
-The starter produces the event inside the database transaction, before the
-stock reservation that can fail. Write the event to the `outbox` table in the
-same transaction instead, and fill in `relay()` so that it publishes committed
-rows, with an `event_id` header, and marks them published.
+The starter's `place_order()` produces `OrderPlaced` directly to `order-events`
+inside the database transaction, before the stock check that rolls back 5
+out-of-stock lamp orders.
+
+1. In `place_order()`, replace the direct `producer.produce()` / `flush()` with
+   an `INSERT` into the `outbox` table (generating a unique `event_id`, such as
+   `str(uuid.uuid4())`, with `aggregate_id=req["order_id"]` and the JSON event
+   payload).
+2. Implement `relay()` to select unpublished outbox rows in `seq` order,
+   produce each to `order-events` keyed by `aggregate_id` with an `event_id`
+   header, flush the producer, and then mark those rows `published = 1`.
 
 ### What to look for
 
-Five `rolled back` lines, and in the run's panel 35 events on `order-events`,
-none for o-6, o-14, o-22, o-30 or o-38.
+Your output should show 5 `rolled back` lines (for `o-6`, `o-14`, `o-22`,
+`o-30`, and `o-38`). On `order-events`, there should be exactly 35 events—each
+carrying an `event_id` header—matching the 35 committed rows in `orders`
+one-to-one.
+

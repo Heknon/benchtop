@@ -48,63 +48,111 @@ checks:
     pass: The pipeline was killed after 4 s and started again.
 ---
 
-The invoicer reads `orders`, computes totals, writes `invoices`, and commits
-its offsets after every 50 orders. It is killed between writing a batch and
-committing it. After the restart it reads those orders again and writes their
-invoices again. Making the producer idempotent does not help: the restarted
-process is a new producer, and the second invoice is a new record.
+An invoicing service reads `orders`, computes tax and totals, writes the result
+to `invoices`, and commits its consumer offsets every 50 orders. During a
+deploy, the pod is killed right after flushing 50 invoices to Kafka and right
+before calling `consumer.commit()`. When the replacement pod starts up, it
+re-reads those same 50 orders and writes 50 duplicate invoices.
 
-## Two writes that must be one
+Turning on `enable.idempotence=True` does not prevent this. Producer
+idempotence only deduplicates network retries within one live producer session;
+the restarted pod is a brand-new producer sending brand-new records.
 
-The output records go to `invoices`; the consumer's offsets go to
-`__consumer_offsets`. Both are Kafka partitions, so one Kafka transaction can
-cover both:
+## Merging two writes into one transaction
+
+Why did the crash create duplicates? Because the pipeline performed two
+separate writes:
+
+1. Writing output records to `invoices`.
+2. Committing input offsets to Kafka's internal `__consumer_offsets` topic.
+
+Because `__consumer_offsets` is itself a Kafka topic, a single Kafka
+transaction can atomically cover **both**:
+
+```text
+                ┌───────────────────────────┐
+orders ──poll──>│  ONE Kafka transaction:   │
+                │  1. produce -> invoices   │──> [COMMIT]
+                │  2. offsets -> __offsets  │    or [ABORT]
+                └───────────────────────────┘
+```
+
+Instead of calling `consumer.commit()`, you hand the consumer's current
+positions to the transactional producer right before committing:
 
 ```python
 producer.begin_transaction()
 for msg in batch:
-    producer.produce(INVOICES, value=transform(msg))
+    producer.produce(INVOICES, key=msg.key(), value=transform(msg))
 positions = consumer.position(consumer.assignment())
-producer.send_offsets_to_transaction(positions, consumer.consumer_group_metadata(), 30)
+producer.send_offsets_to_transaction(
+    positions,
+    consumer.consumer_group_metadata(),
+    30,
+)
 producer.commit_transaction(30)
 ```
 
-`send_offsets_to_transaction` writes the offsets as part of the transaction;
-they become the group's committed offsets only if the transaction commits. If
-the process dies first, the output is aborted and the offsets were never
-committed: the restart reads the same orders and writes their invoices in a
-new transaction, and read_committed readers see one copy.
+Walk through what happens if the pod is killed mid-batch:
+1. The open transaction never receives a commit marker.
+2. When the pod restarts with the same `transactional_id`, `init_transactions()`
+   aborts that unfinished transaction.
+3. Because the offsets were part of the aborted transaction, the consumer group
+   never advanced past the batch. The restarted pod re-reads the same orders
+   and writes them in a fresh transaction.
+4. Downstream `read_committed` consumers skip the aborted batch and see every
+   invoice **exactly once**.
 
-The pieces that make it work:
+Each piece of the setup has a specific job:
 
-| Setting or call | Why |
+| Setting or call | Role in the guarantee |
 |---|---|
-| `transactional.id` on the producer | `init_transactions()` aborts the killed instance's open transaction |
-| `enable.auto.commit=false` | offsets are committed only by the transaction |
-| `consumer.position(...)` | the next offset to read, which is what a commit stores |
-| `consumer_group_metadata()` | ties the offsets to the group generation, so a member that lost its partitions cannot commit them |
-| `isolation.level=read_committed` downstream | otherwise readers see the aborted copies |
+| `transactional_id` + `init_transactions()` | Identifies the writer across restarts and aborts any open transaction left by a dead instance |
+| `enable_auto_commit=False` | Prevents the consumer from committing offsets outside the transaction |
+| `consumer.position(consumer.assignment())` | Returns the *next* offset to read for each assigned partition (what Kafka commits store) |
+| `consumer.consumer_group_metadata()` | Attaches the consumer's group generation so a stale member that lost its partitions cannot commit |
+| `isolation_level="read_committed"` downstream | Ensures readers hide aborted invoices and wait for committed batches |
+
+> [!NOTE]
+> Kafka's consume-transform-produce transactions only cover writes to Kafka
+> partitions. If your transform step also sends an email or calls a payment
+> gateway, aborting the Kafka transaction cannot undo that external call—a
+> replay will trigger it a second time.
 
 ## Common traps
 
-- **Committing offsets with the consumer after the transaction.** Back to two
-  writes: a kill between them repeats the batch.
-- **Committing the last record's offset.** That re-reads one record per
-  partition after every restart.
-- **Forgetting the readers.** The aborted invoices are on the topic; only
-  read_committed consumers skip them.
-- **Side effects outside Kafka.** An email sent while transforming is not
-  covered by the transaction and is sent again on replay.
+- **Still calling `consumer.commit()` after `commit_transaction()`.** That
+  splits the output and the offset commit back into two separate writes,
+  reopening the exact crash window that creates duplicate invoices.
+- **Passing `msg.offset()` instead of `consumer.position()`.** Kafka committed
+  offsets point to the *next* record to fetch. Committing the last processed
+  offset causes every restart to re-read and re-invoice the last record of each
+  partition.
+- **Forgetting downstream `read_committed`.** The aborted invoices from the
+  crashed run still exist on disk; any `read_uncommitted` consumer will read
+  both the aborted copy and the retried copy.
+- **Not filtering unassigned positions.** If a partition has not been consumed
+  yet, `consumer.position()` can return a negative offset; passing only
+  `tp.offset >= 0` (or calling `position()` after consuming a batch) avoids
+  invalid offset errors.
 
 ## Try it
 
-The starter writes invoices with an idempotent producer and commits offsets
-with the consumer every 50 orders; it is killed after 4 seconds. Make each
-batch one transaction that holds the invoices and the consumer's offsets, so
-that under read_committed every order has exactly one invoice.
+The starter reads 400 orders, writes invoices with a plain idempotent producer,
+commits via `consumer.commit()` every 50 orders, and is killed after 4 seconds.
+
+Convert the pipeline to a transactional consume-transform-produce loop:
+1. Configure a stable `transactional_id` prefixed with `kafkalab.PREFIX` and
+   call `init_transactions()` at startup.
+2. Open a transaction for each batch, send the consumer's positions with
+   `send_offsets_to_transaction()`, and commit the transaction (including any
+   final partial batch when the loop exits).
+3. Remove all direct `consumer.commit()` calls.
 
 ### What to look for
 
-Read `invoices` in the run's panel with read_committed: 400 records. Read
-uncommitted, there are more: the invoices of the transaction the kill left
-open, aborted when the restarted program called `init_transactions()`.
+After the crash and restart, inspect `invoices` under `read_committed`: there
+should be exactly 400 committed invoices matching the 400 orders one-to-one.
+Under `read_uncommitted`, you will see more than 400 records—the extra ones are
+the aborted batch from the killed run.
+

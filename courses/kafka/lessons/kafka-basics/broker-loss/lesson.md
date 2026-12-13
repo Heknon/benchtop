@@ -97,61 +97,85 @@ quiz:
         clean election happened; the setting changes nothing about the detection delay.
 ---
 
-A broker in the cluster crashes: power loss, OOM kill, a node drained without
-warning. Partitions it led need a new leader, and producers writing to them
-are in the middle of sending. Two questions every service owner asks: did we
-lose anything we were told was stored, and how long did writes stop?
+A broker dies without warning — power loss, kernel OOM kill, or a VM
+terminating mid-request. Every partition it led suddenly has no leader while
+producers are actively streaming records to it.
 
-What decides the answers:
+Every service owner immediately asks two questions: **did we lose any record
+the cluster told us was saved?** and **how long did writes stall while the
+cluster recovered?**
 
-- **acks.** `acks=1` gets its answer once the leader has written the record;
-  `acks=all` once every in-sync replica has it.
-- **Replication lag.** Followers fetch from the leader continuously. Records
-  the leader has but the followers have not fetched yet exist on one broker
-  only.
-- **Failure detection.** In KRaft mode, brokers heartbeat to the controller
-  quorum. A crashed broker is declared dead after `broker.session.timeout.ms`
-  without heartbeats; then the controller picks a new leader from the ISR and
-  tells everyone.
-- **Truncation.** When the old leader comes back, it becomes a follower and
-  truncates its log to match the new leader's, dropping anything the new
-  leader never had.
-- **The producer's retries.** While there is no leader, sends fail with
-  retriable errors such as `NOT_LEADER_OR_FOLLOWER` (`Errors.java`) or time
-  out; the client refreshes metadata and retries until `delivery.timeout.ms`.
+### What happens between crash and recovery
+
+Five mechanisms work together to determine both the stall and any data loss:
+
+```text
+leader killed -> heartbeats stop -> session timeout expires
+  -> controller elects ISR leader -> clients refresh & retry
+```
+
+- **Acknowledgment level (`acks`):** An `acks=1` producer receives a delivery
+  report as soon as the leader appends the record locally. An `acks=all`
+  producer waits until every replica in the ISR has copied it.
+- **Replication lag:** Followers fetch records from the leader continuously,
+  not synchronously with disk writes. Any record the leader has written — but
+  followers have not fetched yet — lives on only one broker.
+- **Failure detection:** In KRaft mode, every broker sends periodic heartbeats
+  to the controller quorum. A hard-killed broker sends no shutdown signal; the
+  controllers declare it dead only after `broker.session.timeout.ms` passes
+  without a heartbeat, then fence it and elect a new leader from the ISR.
+- **Log truncation on rejoin:** When the crashed broker eventually restarts, it
+  rejoins as a follower and truncates its log to match the new leader's,
+  discarding any unreplicated tail the new leader never had.
+- **Producer retries and timeout:** While leadership is in flux, produce
+  requests fail with retriable errors such as `NOT_LEADER_OR_FOLLOWER` or
+  connection timeouts. The producer refreshes cluster metadata and retries
+  automatically until `delivery.timeout.ms` expires.
+
+> [!NOTE]
+> Durability ("no acknowledged record is lost") and availability ("writes
+> keep flowing without interruption") are separate guarantees. Replication
+> provides failover, not instantaneous failure detection.
 
 ## What this experiment does
 
-The `lab` service runs a trial on its own topic: one partition, replication
-factor 3, `min.insync.replicas=2`, unclean election off.
+The `lab` service runs a live failover trial on a dedicated 1-partition topic
+with replication factor 3, `min.insync.replicas=2`, and unclean leader election
+disabled:
 
 ```text
- 0s       30s   38s           50s      56s     90s     120s
- |baseline-|write|leader killed|started |count--|recovery|
-           two producers, 1000 records/s each
+ 0s       30s   38s          50s     56s     90s     120s
+ |-base---|-run-|-leader dead|-start-|-check-|-recov-|
+           two producers writing 1000 records/s each
 ```
 
-1. Two producers, one with `acks=1` and one with `acks=all` (idempotence off),
-   write numbered records to the partition, 1000 a second each.
-2. After 8 s the trial asks the broker controller to SIGKILL the partition's
-   leader. Writing goes on.
-3. After 12 s more it starts the broker again, writes 6 s more, flushes, and
-   reads the partition back.
+1. Two producers — one with `acks=1` and one with `acks=all` (idempotence
+   disabled) — stream numbered records to the partition at 1,000 records/s
+   each.
+2. After 8 s, the trial sends `SIGKILL` to the partition's leader broker while
+   both producers keep writing.
+3. After 12 s offline, the killed broker restarts; both producers write for
+   6 s more, flush, and the trial reads the entire partition back to verify
+   which acknowledged records survived.
 
-It publishes, per producer, records acknowledged, failed and lost
-(acknowledged but not on the topic), and the longest time after the kill
-without a successful delivery report. That stall is the steady-state line.
+For each producer, the trial publishes counts of `acknowledged`, `failed`, and
+`lost` (acknowledged by the broker, yet missing from the topic afterward),
+along with `stall_s`: the longest gap after the kill without a successful
+delivery report. That stall metric is the steady-state chart.
 
-Before you start: for each producer, write down what it needs before it calls
-a record delivered, and how long the cluster takes to notice a dead broker.
+Before pressing Start, think through two predictions: what each producer must
+wait for before acknowledging a record, and what has to happen before the
+controller elects a replacement leader.
 
 ## Try it
 
-Press **Start experiment**. The line stays at 0 until the trial has read the
-partition back, then shows the stall. Open Explore for
-`orders_trial{trial="broker-loss"}` to see the other values.
+Press **Start experiment**. The steady-state line remains at `0` until the
+trial finishes reading the partition back and publishes the measured stall.
+Open Explore for `orders_trial{trial="broker-loss"}` to inspect the per-producer
+metrics (`lost_acks1`, `lost_acksall`, `acknowledged`, and `failed`).
 
 ### What to look for
 
-A stall of several seconds that is about the same for both producers, and the
-acknowledged, failed and lost counts side by side.
+Note the value `stall_s` settles to once the trial completes, and compare the
+`acknowledged`, `failed`, and `lost` metrics for the `acks=1` and `acks=all`
+producers side by side in Explore.

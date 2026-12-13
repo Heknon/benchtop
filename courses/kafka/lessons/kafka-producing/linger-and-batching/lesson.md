@@ -100,23 +100,41 @@ quiz:
         lowest latency under load.
 ---
 
-A producer sends records in produce requests, one batch per partition per
-request. Every request has a fixed cost: a network round trip, a header, a
-write and a replication round on the broker, an acknowledgement. A producer
-that sends one record per request pays that cost for every record. A producer
-that waits a moment and sends a hundred pays it once.
+A telemetry service publishes 1,000 small events every second. Sending each
+event in its own network request would force the client and broker to process
+1,000 separate `ProduceRequest` round trips per second—paying the full fixed
+cost of TCP framing, request headers, broker thread scheduling, log appends,
+follower replication, and acknowledgements for every single 100-byte record.
 
-Two settings decide how big batches get:
+Kafka producers avoid that overhead by grouping records destined for the same
+partition into **batches** inside a local accumulator before sending them over
+the wire.
 
-- **`linger.ms`**: how long a batch may wait for more records after its first
-  one, before the producer sends it. librdkafka's default is 5 ms; the Java
-  client's is 5 ms since Kafka 4.0 (0 before).
-- **`batch.size`**: the most bytes a batch may hold. A full batch is sent at
-  once, whatever linger.ms says.
+When the first record for a partition enters an empty accumulator slot, a new
+batch opens and its **linger timer** starts. Subsequent records for that same
+partition append into that open batch until *whichever happens first*:
 
-Even with `linger.ms=0` batches form on their own when the producer cannot
-send right away: records that arrive while earlier requests are still in
-flight queue up and leave together.
+- **`linger.ms`** elapses since the batch opened (default: 5 ms in librdkafka
+  and in Java clients since Kafka 4.0; 0 ms in older Java clients), or
+- **`batch.size`** bytes accumulate in the batch (default: 1 MB in librdkafka;
+  16 KB in the Java client).
+
+```text
+produce(r1) --> opens batch [r1] & starts linger clock
+produce(r2) --> appends     [r1, r2]
+produce(r3) --> appends     [r1, r2, r3]
+                  |
+                  +--> seals & sends when linger.ms expires
+                       OR batch.size bytes is reached
+```
+
+Once a batch seals, the background I/O thread packs one ready batch per
+partition into a `ProduceRequest` and sends it to the partition leader. Even
+when `linger.ms=0`, batches can still form naturally whenever the connection is
+busy with earlier in-flight requests: records arriving while the connection is
+occupied queue up locally and leave together on the next request.
+
+Configuring `linger.ms` in `confluent-kafka` is a single producer option:
 
 ```python
 from confluent_kafka import Producer
@@ -125,44 +143,57 @@ from kafkalab import client_config
 producer = Producer(client_config(linger_ms=20))
 ```
 
+> [!NOTE]
+> Batching is always **per partition**. Spreading the same 1,000 records/s
+> across 10 partitions gives each partition 100 records/s, so each batch
+> collects a tenth as many records during the same `linger.ms` window.
+
 ## What this experiment does
 
-The `lab` service runs one producer against its own one-partition topic, at a
-steady 1000 records of 100 bytes a second, with `acks=all`. It runs three
-phases of 20 s, each with a fresh producer:
+The `lab` service runs one producer against a single-partition topic at a
+steady 1,000 records/s (100 bytes per record) with `acks=all`. It runs three
+20-second phases, each with a fresh producer configured with a different
+`linger.ms`:
 
 ```text
  0s       30s        52s         72s          92s   120s
  |baseline-| linger 0 | linger 20 | linger 100 |recovery|
 ```
 
-Every second it publishes, from the client's own statistics, the records in
-each produce request (`records_per_request`, librdkafka's `batchcnt` average)
-and the median delivery latency (`latency_ms`). At the end of each phase it
-keeps that phase's medians as `records_per_request_<linger>` and
-`latency_ms_<linger>`.
+Every second it publishes two metrics from the client's own statistics:
 
-Before you start, predict records per request for each phase, and which phase
-has the slowest deliveries.
+- **`records_per_request`**: average records carried per produce request
+  (librdkafka's `batchcnt`).
+- **`latency_ms`**: median time from `produce()` to the delivery report.
+
+At the end of each phase it also records that phase's summary medians as
+`records_per_request_<linger>` and `latency_ms_<linger>`.
+
+Before starting, predict how many records per request each phase will carry,
+and predict how delivery latency will compare across the three phases.
 
 ## Common traps
 
-- **Setting the Java name in librdkafka.** Both clients accept `linger.ms`,
-  but librdkafka's `batch.size` default is 1 MB and the Java client's is
-  16 KB. The same numbers do not give the same batches.
-- **Reading linger.ms as added latency.** It is the most a record can wait
-  for its batch, not what every record waits. Under load, too little linger
-  can cost more than it saves.
-- **Tuning on an idle topic.** At 10 records a second, linger 20 batches
-  nothing. Measure at the rate you run in production.
+- **Assuming identical defaults across clients.** Both clients accept
+  `linger.ms` and `batch.size`, but librdkafka defaults `batch.size` to 1 MB
+  whereas the Java client defaults it to 16 KB. Copying a config between
+  languages without checking both settings can change batching dramatically.
+- **Tuning on an idle topic.** At 10 records/s, raising `linger.ms` from 5 ms
+  to 20 ms collects almost no extra records. Always measure batching and
+  latency at your real production traffic rate.
+- **Ignoring partition count.** Adding partitions splits traffic across more
+  independent batches, shrinking each batch unless total throughput grows or
+  `linger.ms` increases.
 
 ## Try it
 
-Press **Start experiment**. The line shows records per request; it should
-step up at each phase. Open Explore for
-`orders_trial{trial="linger-and-batching"}` to see `latency_ms` beside it.
+Press **Start experiment**. The chart plots `records_per_request` across the
+three phases. Open Explore and query
+`orders_trial{trial="linger-and-batching"}` to inspect `latency_ms` alongside
+it.
 
 ### What to look for
 
-Three steps in records per request, and how delivery latency moves with
-them: which phase is slowest, and how close linger 100 comes to 100 ms.
+How `records_per_request` steps across the three `linger.ms` settings, how
+`latency_ms` moves in each phase, and whether `latency_ms` matches your
+initial intuition for both `linger.ms=0` and `linger.ms=100`.

@@ -50,66 +50,100 @@ checks:
     pass: "Every enriched order carries its customer's tier."
 ---
 
-The enrichment app from the previous lesson was copied to the order platform, where
-`orders` is keyed by order id, as it should be for everything that follows one order.
-It starts, reaches `RUNNING`, and writes nothing. No exception, no log line. Every
-order's customer is on `customers`.
+You copy the enrichment topology from the previous lesson into the main order
+platform, where `orders` is keyed by `order_id` (as it should be for order tracking).
+The app deploys cleanly, transitions to `RUNNING`, and produces... zero records. No
+exception, no warning in the logs—even though every single order's customer exists on
+the `customers` topic.
 
-## What a join compares
+## Why the join silently misses every record
 
-A stream-table join never reads the stream record's value to find its partner. It
-takes the stream record's **key** and looks it up in the table's local store. With
-orders keyed `o-17` and customers keyed `c-7`, every lookup misses, and an inner join
-drops a record that misses.
+Unlike SQL, a Kafka Streams `KStream`–`KTable` join never inspects the record's JSON
+value to find a matching foreign key. It takes the stream record's **Kafka key** and
+does a direct point lookup in the task's local `KTable` store:
 
-There is a second requirement under the first. The table is partitioned too: each
-task holds the customers of its partitions only. Even with the right key, an order
-must be on the same partition number as its customer. Both topics need the same key,
-the same partitioner and the same partition count; the `StreamsPartitionAssignor`
-checks the counts at startup and fails with a `TopologyException` when they differ.
+```text
+orders (key=o-17)           customers store (keys=c-0..c-9)
+  key "o-17"  ---lookup--->   "o-17" not found -> dropped!
+```
 
-## Two ways to fix it
+Because `orders` is keyed by `o-17` while `customers` is keyed by `c-7`, every lookup
+misses, and an inner `join` silently drops every unmatched record.
 
-Re-key the stream, so Streams repartitions it by customer id before the join:
+Beneath the key mismatch sits a second requirement: **co-partitioning**. Each task
+only holds the subset of `customers` from its assigned partitions. Even if the keys
+matched, an order for `c-7` on partition 0 cannot see customer `c-7` sitting on
+partition 2. Both topics must share:
+- the same key,
+- the same partition count (verified at startup by `StreamsPartitionAssignor`, which
+  throws `TopologyException` on a mismatch), and
+- the same partitioner (not checked at startup—a mismatch silently misses keys).
+
+## Two ways to fix a mismatched join
+
+### Option 1: Re-key the stream (repartition before joining)
+
+Extract `customer_id` as the new key with `selectKey` and join against the `KTable`:
 
 ```java
 orders.selectKey((orderId, order) -> customerId(order))
-      .join(customers, App::enrich, Joined.with(Serdes.String(), Serdes.String(), Serdes.String()))
+    .join(
+        customers,
+        App::enrich,
+        Joined.with(Serdes.String(), Serdes.String(), Serdes.String()));
 ```
 
-`selectKey` marks the stream; the join inserts a repartition topic with as many
-partitions as `customers`, so each order lands where its customer is. The output is
-keyed by customer id.
+`selectKey` marks the stream as needing a repartition; the `join` automatically
+inserts an internal repartition topic with the same partition count as `customers`,
+hashing by `customer_id` with murmur2 so every order lands on the exact partition
+holding its customer. Trade-off: extra network hop for the repartition topic, and the
+output stream is now keyed by `customer_id`.
 
-Or join a `GlobalKTable`: `builder.globalTable(...)` gives every instance a full copy
-of the table, loaded before processing starts, and the join takes a function that
-picks the lookup key from each record:
+### Option 2: Join against a `GlobalKTable`
+
+Load `customers` with `builder.globalTable(...)` instead of `builder.table(...)`.
+Every instance reads *all* partitions of `customers` into its local store before
+processing starts, and `join` accepts a `keyValueMapper` that extracts the lookup key
+from any field of the order:
 
 ```java
-orders.join(globalCustomers, (orderId, order) -> customerId(order), App::enrich)
+orders.join(
+    globalCustomers,
+    (orderId, order) -> customerId(order),
+    App::enrich);
 ```
 
-No repartition, and the output keeps the order id as its key; the price is that
-every instance stores and reads the whole table. That suits a table of customers or
-products, not one that grows with traffic.
+Trade-off: no repartition topic and `orders` keeps its original `order_id` key, at the
+cost of storing a full copy of `customers` on every instance. That works well for
+bounded reference tables (customers, products, currencies) and poorly for tables that
+grow without bound.
+
+> [!NOTE]
+> `customers` here was produced by a Java service using Kafka's default murmur2
+> partitioner—the exact same hash Kafka Streams uses for repartition topics. If a
+> topic was produced by a non-Java client using a different default partitioner (such
+> as librdkafka's `consistent_random`), records with identical keys can still land on
+> different partitions and silently miss in a `KTable` join.
 
 ## Common traps
 
-- Assuming a join matches on a field because both sides carry it. Only keys count.
-- Re-keying the table instead of the stream. A `KTable` keyed by something not unique
-  per row loses rows.
-- Two topics with the same key but different partitioners. `customers` here is
-  written by a Java service, which partitions by murmur2 of the key, the same hash
-  Streams uses for the repartition topic. Had it been written with librdkafka's
-  default partitioner (Python, C, Go), customer and order would land on different
-  partition numbers and the join would miss most keys without an error. This course's
-  capstone has that incident.
+- **Assuming Kafka Streams joins on a JSON field.** A `KStream`–`KTable` join only
+  ever compares record keys.
+- **Re-keying the `KTable` instead of the `KStream`.** A `KTable` holds one row per
+  key; re-keying it to a non-unique key collapses multiple rows into one and loses
+  data.
+- **Forgetting `Joined.with(...)` serdes after `selectKey`.** Just like `groupBy`,
+  repartitioning before a join crosses a serialization boundary and needs explicit key
+  and value serdes.
 
 ## Try it
 
-Fix the join so every order is enriched. Either fix is fine.
+Fix the join in `App.java` so every order is enriched with its customer's tier. Either
+approach—re-keying `orders` or switching `customers` to a `GlobalKTable`—works.
 
 ### What to look for
 
-30 records on `enriched-orders`, 12 of them from gold customers. With the re-key, the
-cluster view also shows a repartition topic under `app-`.
+All 30 orders appear on `enriched-orders`, including 12 from `gold` customers, and
+every record carries a valid `gold`, `silver`, or `bronze` tier. If you chose the
+re-key approach, look in the cluster view for the new repartition topic under `app-`.
+

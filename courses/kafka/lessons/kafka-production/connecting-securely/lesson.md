@@ -44,72 +44,116 @@ checks:
     title: The program exits cleanly
 ---
 
-The security team turns off the plaintext listener next month. From then on, every client
-of the audit service connects over TLS and logs in with its own user, and the audit
-service's config has neither.
+The security team is shutting off the plaintext listener next month. Until then, the
+audit service still connects over `SASL_PLAINTEXT`, which means every audit event and
+handshake crosses the network unencrypted and any host able to intercept traffic can
+impersonate a broker. Moving the service means switching its client config to TLS and
+verifying the broker's certificate without breaking SCRAM authentication.
 
 ## Two layers: TLS and SASL
 
-Two things protect a connection to Kafka:
-
-- **TLS** encrypts the connection and proves the broker's identity. The broker presents a
-  certificate signed by a **certificate authority (CA)**; the client checks the signature
-  against the CA certificates it trusts. The lab signs its brokers with its own CA, which
-  every run gets as `ca.pem`.
-- **SASL** proves the client's identity. With **SCRAM-SHA-512**, the client proves it
-  knows the password without sending it. Your run's user is in `KAFKA_USERNAME` and
-  `KAFKA_PASSWORD`.
-
-`security.protocol` picks the combination: `SASL_PLAINTEXT` (login, no encryption, what
-the runs so far have used), `SASL_SSL` (both), `SSL` (TLS only, with certificates as
-identity). Each listener on a broker accepts one, on its own port:
+Securing a Kafka client connection solves two separate problems, handled by two stacked
+layers on the same TCP socket:
 
 ```text
-client --SASL_PLAINTEXT--> port 1909x (runs so far)
++----------------------------------------------------------+
+| TCP socket to broker TLS port (e.g. 19291)               |
+|  +----------------------------------------------------+  |
+|  | TLS layer: encrypts bytes + verifies broker via CA |  |
+|  |  +----------------------------------------------+  |  |
+|  |  | SASL layer: proves client user via SCRAM     |  |  |
+|  |  |  +----------------------------------------+  |  |  |
+|  |  |  | Kafka requests (Produce, Fetch, etc.)  |  |  |  |
+|  |  |  +----------------------------------------+  |  |  |
+|  |  +----------------------------------------------+  |  |
+|  +----------------------------------------------------+  |
++----------------------------------------------------------+
+```
+
+- **TLS** encrypts all traffic on the wire and proves the *broker's* identity. During the
+  handshake, the broker presents a certificate signed by a **certificate authority (CA)**.
+  The client checks that signature against the CA certificates it trusts. Public websites
+  use CAs already installed in your operating system; internal Kafka clusters almost
+  always use a private CA. This lab generates its own CA and places the certificate at
+  `ca.pem` in your working directory.
+- **SASL** proves the *client's* identity once the tunnel is open. With **SCRAM-SHA-512**,
+  the client and broker run a salted challenge-response exchange, so the raw password
+  never travels over the wire. Your run's credentials live in `KAFKA_USERNAME` and
+  `KAFKA_PASSWORD`.
+
+`security.protocol` chooses which layers are active:
+
+- `PLAINTEXT` — neither encryption nor authentication.
+- `SASL_PLAINTEXT` — SASL login over an unencrypted socket (what earlier runs used).
+- `SSL` — TLS encryption, with optional client certificates (mTLS) for identity.
+- `SASL_SSL` — TLS encryption plus a SASL login inside the tunnel.
+
+A broker exposes each protocol on its own **listener** and port:
+
+```text
+client --SASL_PLAINTEXT--> port 1909x (KAFKA_BOOTSTRAP)
 client --SASL_SSL--------> port 1929x (KAFKA_SSL_BOOTSTRAP)
 ```
 
-The settings, with this lab's names:
+## Configuring the client
+
+Switching from plaintext SASL to `SASL_SSL` changes three things together: the bootstrap
+address, the security protocol, and the CA file the client trusts:
 
 ```python
 secure = {
     "bootstrap.servers": os.environ["KAFKA_SSL_BOOTSTRAP"],
     "security.protocol": "SASL_SSL",
-    "ssl.ca.location": "ca.pem",           # trust the lab's CA
-    "sasl.mechanism": "SCRAM-SHA-512",
+    "ssl.ca.location": "ca.pem",          # trust the lab's private CA
+    "sasl.mechanism": "SCRAM-SHA-512",    # challenge-response login
     "sasl.username": os.environ["KAFKA_USERNAME"],
     "sasl.password": os.environ["KAFKA_PASSWORD"],
 }
 ```
 
-Without `ssl.ca.location`, librdkafka trusts only the system's CA store, and the lab's
-brokers are not in it. The log fills with lines like this, and nothing is delivered:
+- `bootstrap.servers` points at the TLS listener so the initial TCP socket lands on a port
+  expecting a TLS handshake.
+- `security.protocol` tells librdkafka to wrap the socket in TLS first and run SASL
+  inside it.
+- `ssl.ca.location` tells librdkafka which CA bundle to trust when checking the broker's
+  certificate. Without it, librdkafka falls back to the OS trust store, which does not
+  know about the lab's private CA. Every connection then fails during the TLS handshake
+  and no records leave the client:
 
 ```text
 sasl_ssl://localhost:19291/bootstrap: SSL handshake failed:
   error:0A000086:SSL routines::certificate verify failed
 ```
 
-The broker's metadata names the brokers as the listener you connected to advertises them,
-so `list_topics()` shows which listener you are on.
+> [!NOTE]
+> Brokers return metadata using the **advertised listener** matching the port you
+> connected to. When you bootstrap onto `KAFKA_SSL_BOOTSTRAP`, `list_topics()` returns
+> every broker's TLS port (19291–19293 in this lab), and all subsequent partition leader
+> connections stay on TLS automatically.
 
 ## Common traps
 
-- Changing `security.protocol` but not the address, or the other way round. The client
-  then speaks TLS to a plaintext port or plaintext to a TLS port, and waits.
-- Turning off `enable.ssl.certificate.verification` to make the error go away. The
-  connection is still encrypted, but to anyone who can answer on that address.
-- Pointing `ssl.ca.location` at the broker's own certificate instead of the CA that
-  signed it. It works until the broker's certificate is renewed.
+- **Changing `security.protocol` without changing `bootstrap.servers` (or vice versa).**
+  The client then sends TLS `ClientHello` bytes to a plaintext port, or plaintext Kafka
+  frames to a TLS port. Neither side understands the other, so the broker closes the
+  socket and the client retries silently until its timeout expires.
+- **Disabling `enable.ssl.certificate.verification` to silence a CA error.** Traffic is
+  still encrypted, but the client stops checking who holds the other end of the tunnel,
+  leaving the connection open to man-in-the-middle interception.
+- **Pointing `ssl.ca.location` at a single broker's leaf certificate instead of the CA.**
+  It appears to work on day one, then breaks the entire fleet as soon as broker
+  certificates rotate, because the new leaf certificate no longer matches the pinned file.
 
 ## Try it
 
-The starter writes ten audit events and reads them back over the plaintext SASL listener.
-Move it to the TLS listener in `KAFKA_SSL_BOOTSTRAP`, trusting `ca.pem`, with the same
-SCRAM user.
+The starter writes ten audit events and reads them back using `kafkalab.client_config()`,
+which points at the plaintext SASL listener. Replace that config so both the producer and
+the consumer connect to `KAFKA_SSL_BOOTSTRAP` over `SASL_SSL`, trust `ca.pem`, and
+authenticate with `KAFKA_USERNAME` and `KAFKA_PASSWORD` using `SCRAM-SHA-512`.
 
 ### What to look for
 
-The `connected to` line lists the three brokers on the TLS ports (19291 to 19293 on this
-lab), then `delivered 10 of 10` and `read 10 of 10`. The run took about 3 seconds here;
-TLS adds a handshake per broker connection, not per record.
+The `connected to` line lists all three brokers on their TLS ports (`19291` through
+`19293`), followed by `delivered 10 of 10` and `read 10 of 10`. Notice that the whole run
+still finishes in a few seconds: TLS performs one handshake per broker connection, not per
+record.

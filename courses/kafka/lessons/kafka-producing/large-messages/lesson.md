@@ -54,64 +54,97 @@ checks:
     pass: The producer exited 0 with no failed deliveries.
 ---
 
-A document service publishes an event for each scanned document, with the
-scan in the event. It works for months; then a customer uploads a 3 MB scan
-and the producer reports:
+A document pipeline publishes an event for every scanned invoice, embedding
+the scan bytes inside the JSON value. For months every invoice is 10 KB and
+everything runs smoothly. Then a customer uploads a 3 MB multi-page scan and
+the producer fails immediately:
 
 ```text
 failed doc-5: MSG_SIZE_TOO_LARGE
 ```
 
-Kafka is built for many small records. Each layer has a size limit, and all
-of them must agree before a big record gets through:
+Kafka is optimized for streams of small records, so **every hop** in the
+pipeline enforces a default size limit around 1 MB. A multi-megabyte record
+cannot pass unless every layer agrees:
 
 | Where | Setting | Default |
 |---|---|---|
-| librdkafka producer | `message.max.bytes` | 1000000 |
-| Java producer | `max.request.size` | 1048576 |
-| broker / topic | `message.max.bytes` / `max.message.bytes` | 1048588 |
-| followers | `replica.fetch.max.bytes` | 1048576 |
+| librdkafka producer | `message.max.bytes` | 1,000,000 |
+| Java producer | `max.request.size` | 1,048,576 |
+| broker / topic | `message.max.bytes` / `max.message.bytes` | 1,048,588 |
+| followers | `replica.fetch.max.bytes` | 1,048,576 |
 | consumers | `max.partition.fetch.bytes`, `fetch.max.bytes` | 1 MB, 50 MB |
 
-librdkafka refuses an oversized record in `produce()` itself, with a
-`KafkaException`. Raise the client's limit and the broker refuses it instead,
-in the delivery report. Raising every limit works for a while, but large
-records slow replication, fill the page cache, and make every consumer of the
-topic fetch megabytes it may not need.
+Notice *where* the rejection happens: librdkafka checks `message.max.bytes`
+synchronously inside `produce()` and raises a `KafkaException` before queueing
+the record. If you raise only the producer limit, the record leaves your
+process and the broker rejects it instead, returning `MSG_SIZE_TOO_LARGE` in
+`on_delivery`.
 
-The usual fix is a **claim check**: store the large body somewhere built for
-blobs (an object store), and put a small reference in the event. The
-consumer follows the reference when it needs the body.
+You *could* raise all five limits, but multi-megabyte records degrade a cluster
+quickly: they evict hot data from the broker's OS page cache, cause spikes in
+replication latency, and force every consumer on the topic to download
+megabytes even if it only needs the document ID.
 
-```python
-blob = {"ref": f"blobs/documents/{doc_id}",
-        "sha256": hashlib.sha256(body).hexdigest(), "size": len(body)}
-store(blob, body)              # first: never publish a dangling reference
-producer.produce(TOPIC, key=doc_id, value=json.dumps({"id": doc_id, "blob": blob}))
+The standard pattern for large payloads is a **claim check**: write the large
+body to storage built for blobs (like an object store), and publish a small
+Kafka event containing a pointer and integrity metadata:
+
+```text
+1. Store body  -> [Object store / sink] (holds body)
+2. Publish ref -> [Kafka topic] {id, blob:{ref,sha256,size}}
+3. Consumer    -> reads small event, fetches body if needed
 ```
 
-In this lab, `kafkalab.sink(row)` is the object store: store
-`{"blob": blob, "data": <base64 body>}`.
+```python
+blob = {
+    "ref": f"blobs/documents/{doc_id}",
+    "sha256": hashlib.sha256(body).hexdigest(),
+    "size": len(body),
+}
+store(blob, body)  # persist body first so the ref is never dangling
+producer.produce(
+    TOPIC,
+    key=doc_id,
+    value=json.dumps({"seq": seq, "id": doc_id, "blob": blob}),
+)
+```
+
+In this lab, `kafkalab.sink(row)` acts as the object store: store
+`{"blob": blob, "data": <base64 body>}` before producing the reference event.
+
+> [!IMPORTANT]
+> Always store the blob **before** producing the Kafka reference. Consumers
+> often read a record within milliseconds of `produce()`; if you publish first
+> and write the blob second, fast consumers will hit a missing object.
 
 ## Common traps
 
-- **Measuring the raw body.** The value is what counts: base64 makes a body a
-  third larger, and JSON adds the rest of the event.
-- **Raising one limit.** A bigger producer limit with the topic at 1 MB only
-  moves the error to the broker; a bigger topic limit with followers at 1 MB
-  stalls replication.
-- **Reference before body.** Produce the reference first and a fast consumer
-  finds nothing at the address. Store, then publish.
-- **No hash.** Without a hash or size in the event, a consumer cannot tell an
-  overwritten or truncated blob from the right one.
+- **Checking raw `len(body)` instead of the encoded value.** Base64 encoding
+  inflates binary bytes by ~33%, and the surrounding JSON keys add more bytes.
+  A 780 KB raw scan becomes over 1 MB after base64 and JSON serialization.
+- **Raising only the producer limit.** Bumping `message.max.bytes` on the
+  producer while the topic stays at 1 MB just shifts the failure from
+  `produce()` to the broker's delivery report; raising the topic limit without
+  raising `replica.fetch.max.bytes` stalls follower replication.
+- **Publishing the reference before storing the body.** If the store write
+  fails or lags behind Kafka, consumers receive a dangling pointer they cannot
+  resolve.
+- **Omitting a hash and size.** Without `sha256` and `size` in the event, a
+  consumer cannot detect a truncated upload or a silently overwritten blob.
 
 ## Try it
 
-`documents` takes values up to 1 MB. Make the producer publish an event for
-all 30 documents with no failed deliveries: inline bodies for the small ones,
-a `blob` reference (`ref`, `sha256`, `size`) for anything over `INLINE_LIMIT`.
+The `documents` topic accepts values up to 1 MB, and `starter.py` defines
+`INLINE_LIMIT = 900_000` to leave headroom for keys, headers, and batch
+framing. Update the producer so small documents stay inline, while any
+serialized event larger than `INLINE_LIMIT` stores its body in
+`kafkalab.sink(...)` and publishes a `blob` reference (`ref`, `sha256`,
+`size`) instead.
 
 ### What to look for
 
-The starter lists three failures. Your run should list none, and the panel
-should show three events with a `blob` and three stored bodies.
+The starter prints three `MSG_SIZE_TOO_LARGE` failures and exits `1`. Your
+solution exits `0` with zero failures, all 30 events (`seq` 0 to 29) on
+`documents`, three events carrying a `blob` reference, and three matching
+bodies stored in the sink.

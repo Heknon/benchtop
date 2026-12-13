@@ -5,19 +5,19 @@ order: 10
 modules:
   - id: model
     title: The log, partitions and keys
-    description: What a topic is, why two groups both read everything, and which records Kafka keeps in order.
+    description: What a topic is, why two groups both read everything, and how keys and offsets work.
     assumes: [Python basics]
     skip_if: you can say why two consumer groups both read every record, and which records Kafka keeps in order
-    lessons: [first-records, two-groups-one-log, keys-and-partitions, offsets, where-ordering-ends]
+    lessons: [first-records, two-groups-one-log, keys-and-partitions, offsets]
   - id: topics
     title: Topics as resources
-    description: Creating topics on purpose, the ones created by accident, retention, and what a partition count commits you to.
+    description: Creating topics explicitly in code and understanding how retention deletes old segments.
     assumes: [the log model]
-    skip_if: you create topics in code with explicit partitions and configs, and know what adding partitions does to keys
-    lessons: [create-topics-in-code, accidental-topics, retention, adding-partitions, choosing-partition-count]
+    skip_if: you create topics in code with explicit partitions and configs, and know how retention works
+    lessons: [create-topics-in-code, retention]
   - id: durability
     title: Durability from the producer's side
     description: What acks and min.insync.replicas wait for, what a broker crash costs each setting, and debugging from the command line.
     assumes: [the log model]
     skip_if: you can say what `acks=all` waits for and what `min.insync.replicas` refuses
-    lessons: [acks-and-isr, broker-loss, durability-settings, cli-debugging]
+    lessons: [acks-and-isr, broker-loss, cli-debugging]

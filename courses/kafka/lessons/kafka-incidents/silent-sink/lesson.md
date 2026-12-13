@@ -45,10 +45,13 @@ quiz:
       answer: sink
       hint: The sink's group lag is near zero. It reads every record. What happens after the read?
       explanation: >-
-        The sink reads every record on `shipments`, so nothing is stuck. It was
-        redeployed with `errors.tolerance=all` and no dead-letter topic, and a new express
-        service started writing shipments to the same topic as plain JSON. Each of those
-        fails in the converter and is skipped without a trace.
+        `fulfilment` is writing normally, the Connect worker is stable, and the sink's
+        consumer group lag stays near zero—meaning `warehouse-sink` is reading and
+        committing every offset on `shipments`. The loss happens inside
+        `warehouse-sink` itself: it was redeployed with `errors.tolerance=all` and no
+        dead-letter queue, while a new express service began publishing plain JSON
+        records to `shipments` that fail the sink's value converter and get silently
+        discarded.
     - id: mechanism
       prompt: What is happening?
       options:
@@ -59,15 +62,24 @@ quiz:
       answer: tolerated
       hint: Compare one express record with one fulfilment record on `shipments`.
       explanation: >-
-        The sink's `JsonConverter` has `schemas.enable=true`, so it expects every value
-        to be `{"schema": ..., "payload": ...}`. fulfilment writes that envelope; the
-        express service writes bare `{"order_id": ...}`, which the converter cannot
-        turn into a Connect record. With `errors.tolerance=none` the task would fail
-        and the connector would show it. With `all` the record is skipped, the offset is
-        committed, and without `errors.deadletterqueue.topic.name` (and with
-        `errors.log.enable` off) nothing records what was lost. On call: add a
-        dead-letter topic with `errors.deadletterqueue.context.headers.enable=true`,
-        replay the skipped range, and agree on one format for the topic.
+        `warehouse-sink` uses `JsonConverter` with `schemas.enable=true`, which
+        requires every value to carry the Connect `{"schema": ..., "payload": ...}`
+        envelope. `fulfilment` writes that envelope, but the new express service
+        writes bare JSON (`{"order_id": ...}`), causing deserialization to fail inside
+        the converter. With `errors.tolerance=none` (the default), the task would
+        immediately transition to `FAILED` and trigger an alert. Because
+        `errors.tolerance=all` was set without `errors.deadletterqueue.topic.name` and
+        with `errors.log.enable` off, Connect swallows each converter exception,
+        commits the offset anyway, and leaves the connector reporting `RUNNING` with
+        zero error logs. Immediate remediation: configure a dead-letter queue
+        (`errors.deadletterqueue.topic.name` +
+        `errors.deadletterqueue.context.headers.enable=true`) and enable error logging
+        (`errors.log.enable=true`), fix the express producer (or the converter config)
+        so all writers share one schema/envelope format, and reset the sink's offsets
+        to replay the missed window. Long-term prevention: never deploy
+        `errors.tolerance=all` without both a DLQ and an alert on DLQ write rate (or
+        Connect's `total-record-errors` metric), and enforce topic schemas via Schema
+        Registry.
     - id: evidence
       kind: query
       backend: victoriametrics
@@ -82,36 +94,50 @@ quiz:
       hint: "Subtract `increase(orders_warehouse_rows[5m])` from the increase of the high watermark on `shipments`, summed over partitions."
       placeholder: sum(increase(kafka_partition_high_watermark{topic="shipments"}[5m])) - ...
       explanation: >-
-        The express service writes one shipment a second, and every one of them is
-        dropped, so the gap grows by about 60 a minute and settles near 300 over a
-        5-minute window. On this lab it read 117 two minutes after the redeploy and
-        236 four minutes after, while the sink's group lag stayed between 0 and 15 and
-        the connector and its task reported RUNNING throughout. Healthy, the gap is
-        within a few records of zero. The connector's config shows the other half:
-        `errors.tolerance` is `all` and there is no `errors.deadletterqueue.topic.name`.
+        `sum(increase(kafka_partition_high_watermark{topic="shipments"}[5m])) -
+        increase(orders_warehouse_rows[5m])` compares records written to the topic
+        against rows landed in the warehouse over the same 5-minute window. Healthy,
+        this difference stays within a few records of zero. Once the express service
+        starts publishing ~1 plain-JSON shipment per second, every one of them is
+        dropped, pushing the 5-minute gap up by ~60/min toward ~300 (117 two minutes
+        after the redeploy and 236 after four minutes on this lab), even while the
+        sink's consumer lag stays between 0 and 15 and `/status` reports `RUNNING`.
+        Checking `/config` supplies the rest of the proof: `errors.tolerance` is `all`
+        with no `errors.deadletterqueue.topic.name`.
 ---
 
-**#data, 16:10**: *"The warehouse database has fewer orders than the orders topic for
-today. No errors anywhere, the connector is RUNNING."*
+**#data, 16:10**: *"Analytics just ran the daily reconciliation and the warehouse
+table is missing rows compared to today's `shipments` count. No errors in the logs,
+no alerts fired, and the connector still says `RUNNING`."*
 
-warehouse-sink is a Connect FileStreamSink that copies `shipments` into the warehouse
-(a file stands in for the table). The connector and its task both report RUNNING, the
-worker log at its default level is quiet, and the sink's consumer group is not behind.
-Still, the counts do not match.
+`warehouse-sink` is a Kafka Connect `FileStreamSink` that streams records from
+`shipments` into the warehouse (represented here by an append-only file). The
+connector and its task both report `RUNNING`, the worker logs at default level are
+completely quiet, and the sink's consumer group is keeping up with the topic—yet the
+row count keeps drifting further behind `shipments`.
 
 ## How to investigate
 
-- **How big is the gap, and since when?** `kafka_partition_high_watermark{topic="shipments"}`
-  counts what arrives; `orders_warehouse_rows` counts the lines the sink wrote.
-- **What is the sink configured to do?** `curl connect:8083/connectors/warehouse-sink/config`
-  and `/status` in the console. Which `errors.*` settings are there, and which are
-  missing?
-- **What is on the topic?** Read a few records from `shipments`. Type `help` in the
-  console for the read-only tools.
+- **Quantify the gap and find when it started.** In **Explore**, compare incoming
+  records on `shipments` (`kafka_partition_high_watermark{topic="shipments"}`)
+  against rows written to the warehouse (`orders_warehouse_rows`) to see when the two
+  curves diverge and how fast the shortfall grows.
+- **Check consumer lag and connector status.** Verify the sink's consumer group lag
+  (`kafka_group_lag`) in **Explore**, and run
+  `curl connect:8083/connectors/warehouse-sink/status` in the console to distinguish
+  a stalled or restarting task from one that is actively advancing offsets.
+- **Inspect connector configuration and raw topic records.** Run
+  `curl connect:8083/connectors/warehouse-sink/config` to review the sink's
+  converters, transforms, and error-handling settings, then sample raw values on
+  `shipments` with `kafka-console-consumer.sh --topic shipments --max-messages 5` to
+  check whether every record matches what the sink expects. Type `help` in the
+  console for all available read-only tools.
 
 ## Your job
 
-1. Press **Start incident**. The platform runs normally for a few minutes; watch the
-   topic and the warehouse. The incident runs for 15 minutes.
-2. Find **when** it started, **where** the cause is and **what** is happening.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. The platform runs normally for a few minutes before the
+   fault triggers; watch `shipments` ingress against `orders_warehouse_rows`. The
+   incident runs for 15 minutes.
+2. Determine **when** the shortfall began, **where** the root cause lives, and
+   **what** mechanism is causing rows to vanish without an error.
+3. Prove your diagnosis with a MetricsQL query in **Explore**.

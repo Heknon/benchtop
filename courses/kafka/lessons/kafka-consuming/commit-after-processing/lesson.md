@@ -43,70 +43,111 @@ checks:
     committed: end
 ---
 
-A payments consumer reads orders in batches of 100, charges each card, and lets
-the client commit offsets in the background every second. One day the pod is
-OOM-killed. It restarts, catches up, the lag goes back to zero, and a few dozen
-customers are never charged. Nothing logged an error.
+A payments consumer pulls orders in batches of 100, charges each customer's
+card, and leaves Kafka's default auto-commit enabled on a one-second timer. One
+afternoon, the pod runs out of memory and is killed mid-batch. Kubernetes
+restarts it, lag drops back to zero, and every alert clears—except dozens of
+customers were never charged. No error was ever logged.
 
-## What auto-commit commits
+## Committed offset vs. current position
 
-With `enable.auto.commit=true` (the default) the client commits, every
-`auto.commit.interval.ms` (5000 by default), the offsets of the records it has
-**returned to you**. The Java doc string of `enable.auto.commit` says only "the
-consumer's offset will be periodically committed in the background"; it does not
-wait for your code to finish anything. librdkafka stores a record's offset as
-soon as `poll()` or `consume()` hands it over.
+To see how records vanish without a trace, separate two numbers the consumer
+tracks for every partition:
+
+1. **Current fetch position**: the offset of the next record `poll()` or
+   `consume()` will hand to your code. It advances the moment a batch is
+   returned to your loop—*before* you do any work on those records.
+2. **Committed offset**: the checkpoint saved on the broker for the consumer
+   group. After a crash or restart, the group resumes from here.
+
+With `enable.auto.commit=True` (the default), a background timer commits the
+consumer's current fetch position every `auto.commit.interval.ms` (5 seconds by
+default). The client has no idea whether your code has finished charging card
+#1 or card #100—it only knows which offsets it already handed to you.
 
 ```text
-consume() -> o-0 .. o-99    processing o-40 ... killed
-   |                                |
-   +-- auto-commit: offset 100 ---->|  restart reads from 100
-                                  o-41 .. o-99 never processed
+consume(100) -> o-0..o-99   charging o-40 ... KILLED
+   |                              |
+   +-- auto-commit: offset 100 -->|  restart resumes at 100
+                                 o-41..o-99 silently skipped
 ```
 
-After the restart the group resumes from its committed offset, so whatever was
-committed but not finished is skipped. That is **at-most-once**: each record is
-processed once or not at all.
+Because the timer committed offset 100 while the consumer was still on `o-40`,
+the restarted consumer starts at `o-100` and never sees `o-41` through `o-99`.
+That failure mode is **at-most-once** delivery: a record is processed once, or
+not at all.
 
-## Commit what you finished
+## Commit only what you finished
 
-Turn auto-commit off and commit yourself, after the work is done:
+To prevent silent data loss, disable auto-commit and call `commit()` yourself
+only *after* the work for a batch has succeeded:
 
 ```python
 consumer = Consumer(kafkalab.client_config(
-    group_id=kafkalab.group("payments"), enable_auto_commit=False, ...))
-...
+    group_id=kafkalab.group("payments"),
+    enable_auto_commit=False,
+    auto_offset_reset="earliest",
+))
+consumer.subscribe([kafkalab.topic("orders")])
+
 for msg in batch:
     process(msg)
 consumer.commit(asynchronous=False)
 ```
 
-`commit()` with no arguments commits the position after the last record
-returned, which after the loop is exactly what you processed. A kill now lands
-before the commit: the restart reads the unfinished batch again. Some orders are
-processed twice and none are lost: **at-least-once**. The duplicates are the
-price, and the eos track shows how to make them harmless.
+Walk through how each piece changes what happens on a crash:
 
-`asynchronous=False` waits for the broker to confirm. An asynchronous commit is
-cheaper; a lost one is repaired by the next.
+- `enable_auto_commit=False` stops the client from advancing the group's
+  committed offset behind your back.
+- The `for msg in batch` loop finishes charging every order in the batch before
+  any offset is committed.
+- `consumer.commit(asynchronous=False)` commits the next offset after the last
+  returned record on each partition, and blocks until the broker confirms the
+  commit.
+
+Now if the process is killed at `o-40`, the commit never ran. When the consumer
+restarts, it resumes from the start of the unfinished batch and re-processes
+`o-0` through `o-40`, then finishes `o-41` through `o-99`. Zero orders are
+lost, at the cost of replaying the in-flight prefix: **at-least-once**
+delivery. Downstream systems handle those duplicates by making writes
+idempotent (for example, keying charges by `order_id`).
+
+> [!TIP]
+> `commit(asynchronous=False)` waits for broker confirmation, which is simple
+> and predictable. Inside a high-throughput loop, `asynchronous=True` avoids
+> blocking on every batch because a dropped async commit is superseded by the
+> next successful one—just pair it with a synchronous commit on shutdown or
+> partition revocation.
 
 ## Common traps
 
-- **Auto-commit with batches or worker threads.** The timer commits records you
-  have not touched yet.
-- **Committing before processing.** Calling `commit()` right after `consume()`
-  is auto-commit by hand.
-- **Never committing.** Everything is processed again after each restart; the
-  group's committed offsets stay where they were.
+- **Leaving auto-commit on with batches or worker threads.** Even with a short
+  batch, if processing takes longer than `auto.commit.interval.ms`, the timer
+  commits records your code has not reached yet. Any crash between that timer
+  tick and the end of the batch permanently skips those records.
+- **Calling `commit()` right after `consume()`.** Committing before your loop
+  processes the batch reproduces auto-commit by hand—you still get at-most-once
+  delivery.
+- **Disabling auto-commit and forgetting to call `commit()`.** Everything runs
+  fine until a restart or rebalance, at which point the group's committed
+  offset has never moved and the consumer reprocesses the entire topic from its
+  starting point.
 
 ## Try it
 
-The lab kills the starter about four seconds after it starts, in the middle of a
-batch, and starts it once more. Change the starter so that the restart processes
-every order the first start had not finished.
+`orders` holds 200 orders across two partitions. About four seconds into your
+run—right in the middle of a batch—the lab kills your consumer process and
+starts it a second time.
+
+Update the starter so that:
+
+1. Auto-commit is disabled so unfinished records are never marked done early.
+2. Offsets are committed synchronously only after the entire batch has been
+   processed and written to `kafkalab.sink()`.
 
 ### What to look for
 
-The sink holds every one of the 200 orders, and some of them twice: the part
-of the batch that was in flight, 59 orders in one run on this lab. The group's committed offsets reach the end of both
-partitions.
+After the kill and restart, all 200 unique orders should appear in the sink,
+with some orders recorded twice (the ones from the batch that was interrupted
+mid-flight). In the run panel, the `payments` group's committed offsets should
+reach the end of both partitions.

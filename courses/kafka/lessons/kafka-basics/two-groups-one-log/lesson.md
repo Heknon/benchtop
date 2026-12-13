@@ -55,64 +55,98 @@ checks:
     pass: "`orders` still holds all 30 records: reading removed nothing."
 ---
 
-Two services need every order: billing charges it and shipping packs it. If you
-have used a work queue, the obvious design is one consumer per service on the
-same queue. On a queue, a message one consumer takes is gone for the others,
-so the two services would split the orders between them.
+When a customer places an order, two independent services need to react:
+**billing** must charge the card, and **shipping** must pack the box. If you
+are used to a traditional work queue (like RabbitMQ or SQS), putting both
+services on the same queue fails immediately: the moment billing pops an order
+off the queue, that message is gone, so shipping never sees it. To give both
+services every order, you would have to duplicate the queue.
 
-Kafka does not remove a record when it is read. A topic is a log on disk, and
-records leave it only through retention (by age or size), never because
-someone consumed them. The broker's `UnifiedLog` tracks a **log start offset**
-(the first record still kept) and a **log end offset** (where the next record
-will go); reading moves neither.
+Kafka works differently because a topic is a **durable log on disk**, not a
+destructive queue. Reading a record never removes it. For each partition, the
+broker tracks two boundaries:
 
-What moves is the reader's position. A **consumer group** is a set of consumers
-that share the work of reading a topic, named by `group.id`. The group stores
-its position per partition as a **committed offset**: the offset of the next
-record it will read. Each `group.id` has its own committed offsets, so two
-groups never see each other's progress.
+- The **log start offset**: the oldest record still stored on disk.
+- The **log end offset**: the slot where the next record will be appended.
+
+Records leave a topic only when **retention** (age or size limits) trims the
+oldest segments — never because a consumer read them.
+
+### Independent bookmarks via consumer groups
+
+What *does* move when you read is the reader's bookmark. A **consumer group**
+is a logical reader identified by `group.id`. For every partition it reads, the
+group stores a **committed offset** on the broker: the offset of the *next*
+record it wants to read.
 
 ```text
-orders p0  [0][1][2][3][4][5][6][7][8][9]   log end 10
-                               ^billing committed 7
-                   ^shipping committed 4
+orders p0: [0][1][2][3][4][5][6][7][8][9]  log end: 10
+                         ^               ^
+              shipping: 4       billing: 7
 ```
 
-Inside one group, the partitions are divided between the members, so each
-record goes to one member: that is how a service scales out. Across groups,
-every group reads everything. The rule of thumb: one group per service that
-needs the data, as many members in it as you need for throughput.
+Because each `group.id` maintains its own committed offsets, two groups reading
+the same topic never interfere with each other:
+
+- **Across groups (fan-out):** Every group sees the entire topic from start to
+  finish. Billing and shipping each get all 30 orders.
+- **Within one group (scaling out):** Kafka divides the topic's partitions
+  among the running members of that group, so each record is processed by only
+  one member. If `billing` runs 3 instances on a 3-partition topic, each
+  instance handles 1 partition.
+
+> [!TIP]
+> Rule of thumb: give every independent service or feature its own `group.id`,
+> and add more instances *inside* that group when a single instance cannot keep
+> up.
+
+### How the starter reads and commits
+
+Look at the consumer setup in `starter.py`:
 
 ```python
-billing = Consumer(kafkalab.client_config(
-    group_id=kafkalab.group("billing"), auto_offset_reset="earliest"))
+consumer = Consumer(kafkalab.client_config(
+    group_id=kafkalab.group(group),
+    auto_offset_reset="earliest",
+    enable_auto_commit=False,
+))
 ```
 
-`auto_offset_reset="earliest"` matters for a brand-new group: with no committed
-offset yet, it decides where to start, and the default (`latest`) would skip
-the 30 orders already on the topic.
+- `group_id=kafkalab.group(group)` identifies which consumer group this
+  instance belongs to — and therefore which set of committed offsets it loads
+  and updates.
+- `auto_offset_reset="earliest"` applies *only* when that `group.id` has no
+  committed offset yet, telling it to start from the beginning of the log
+  instead of skipping the 30 orders already there.
+- `enable_auto_commit=False` turns off background offset commits so the script
+  commits explicitly with `consumer.commit(asynchronous=False)` right after
+  finishing the loop.
 
 ## Common traps
 
-- **Sharing a `group.id` between services.** The second service joins as
-  another member of the first one's group. Run one after the other, it starts
-  at the offsets the first committed and reads nothing; run side by side, the
-  two split the partitions and each sees about half the orders.
-- **Thinking the data was consumed away.** If a service reads nothing, the
-  records are still on the topic. Check the group's committed offsets, not the
-  topic's contents.
-- **Forgetting where a new group starts.** A second group that joins with the
-  default `auto.offset.reset=latest` also reads nothing, for a different
-  reason: it starts at the end.
+- **Reusing a `group.id` across two different services.** The second service
+  joins the first service's group instead of getting its own bookmark. If they
+  run sequentially, the second service starts at the offsets the first already
+  committed and reads zero records. If they run concurrently, Kafka splits the
+  partitions between them and each service silently misses roughly half the
+  orders.
+- **Assuming data disappeared after being read.** When a consumer returns zero
+  records, the messages are almost always still in the topic. Check the group's
+  committed offsets rather than assuming another consumer deleted the data.
+- **Forgetting `auto.offset.reset` on a brand-new group.** Even with its own
+  `group.id`, a new group using the default `latest` starts at the log end and
+  skips every record written before it subscribed.
 
 ## Try it
 
-The starter runs billing, then shipping, against the 30 orders the lab put on
-`orders` (3 partitions). Make shipping read every order too, and commit its
-position.
+The lab has pre-populated `orders` (3 partitions) with 30 records. Right now,
+`starter.py` runs `billing` and then `shipping`, but `shipping` reads nothing.
+Fix the starter so that both `billing` and `shipping` read all 30 orders and
+commit their own positions.
 
 ### What to look for
 
-Each service ends with a line saying how many records it read, and both counts
-are the same. The run's panel shows two groups on `orders`, each with its own
-committed offsets on the 3 partitions, and the topic's log start still at 0.
+Both services should print all 30 orders and end with `read 30 records`. In the
+run's panel, you should see two separate consumer groups on `orders` — each
+committed to the end of all 3 partitions — while `orders` itself still holds
+all 30 records with log start at `0`.

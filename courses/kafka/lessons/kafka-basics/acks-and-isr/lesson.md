@@ -54,63 +54,109 @@ checks:
     pass: 'The program counted {"delivered": 50, "failed": 0}.'
 ---
 
-A team runs payments on a topic created on a developer laptop, with one
-replica. In production the broker holding it restarts, and for two minutes
-every write fails; then a disk dies and the partition is gone. Nobody chose
-that: one replica was the default on the laptop.
+A team launches a payments service using a topic creation script copied from a
+developer's laptop, where `replication_factor=1`. Months later, the single
+broker holding `payments` restarts for an OS patch — every payment write fails
+for two minutes. Worse, if that broker's disk dies, the partition and its
+records are gone permanently. Nobody deliberately chose "zero redundancy"; it
+was simply the laptop default.
 
-**Replication** keeps copies of each partition on several brokers. One copy is
-the **leader**, which takes all writes; the others are **followers** that fetch
-from it. The followers that are caught up (within `replica.lag.time.max.ms`,
-10 s on this lab) form the **in-sync replica set**, the ISR. If the leader dies,
-a member of the ISR takes over.
+### Leaders, followers, and the ISR
 
-The producer's `acks` decides when a write counts as done:
+**Replication** stores full copies of each partition on multiple brokers so a
+single machine failure loses nothing. For every partition:
 
-| `acks` | The leader answers when | A leader crash right after can lose it? |
-|---|---|---|
-| `0` | never; the producer doesn't wait | yes, and failures go unseen |
-| `1` | it has written the record itself | yes, if followers had not copied it |
-| `all` (`-1`) | every replica in the ISR has it | not while one ISR member survives |
+- One replica is the **leader**: all producer writes and consumer reads go to
+  it.
+- The other replicas are **followers**: they continuously fetch new records
+  from the leader to stay up to date.
+- The leader plus every follower that has kept up (within
+  `replica.lag.time.max.ms`, 10 s in this lab) form the **in-sync replica set**
+  (**ISR**). If the leader dies, Kafka elects a new leader from the ISR.
 
-`acks=all` waits for the *current* ISR, which can shrink to just the leader. The
-topic config `min.insync.replicas` sets a floor: with fewer replicas in sync
-than that, the leader refuses `acks=all` writes with `NOT_ENOUGH_REPLICAS`, a
-retriable error. The usual production pair is replication factor 3 with
-`min.insync.replicas=2`: one broker can be down and writes go on, each landing
-on at least two brokers.
-
-```python
-NewTopic(TOPIC, num_partitions=3, replication_factor=3, config={"min.insync.replicas": "2"})
-Producer(kafkalab.client_config(acks="all"))
+```text
+producer --write--> [B1: Leader]   ---> [B2: Follower]
+         <--ack---  (ISR: 1, 2, 3) ---> [B3: Follower]
 ```
 
-The delivery report tells you the outcome of each record. With `acks=all` a
-success means every in-sync replica, at least two, has it; `msg.offset()` is the
-offset the leader assigned. With `acks=0` there is no answer to report, and the
-offset is always -1.
+### Producer `acks` and topic `min.insync.replicas`
+
+The producer's `acks` setting controls *when* the leader sends back a delivery
+acknowledgment:
+
+| `acks` | The leader acknowledges when | Can a leader crash right after lose it? |
+|---|---|---|
+| `0` | never; the producer does not wait | yes, and failures go completely unseen |
+| `1` | the leader has written to its own log | yes, if followers had not fetched it yet |
+| `all` (`-1`) | every replica in the current ISR has it | no, as long as one ISR member survives |
+
+There is a catch with `acks=all`: it waits for the *current* ISR, and if both
+followers fall behind or go offline, the ISR shrinks to just the leader (size
+1). At that moment, `acks=all` silently degrades to single-copy durability.
+
+To prevent that, set `min.insync.replicas` on the topic. It sets a hard floor
+on how many replicas must be in sync for the leader to accept an `acks=all`
+write. If the ISR drops below that floor, the leader rejects writes with
+`NOT_ENOUGH_REPLICAS` (a retriable error) rather than acknowledging an
+under-replicated write.
+
+> [!TIP]
+> The standard production durability triad is **replication factor 3**,
+> **`min.insync.replicas=2`**, and **`acks=all`**. One broker can be down for
+> maintenance or a crash while writes keep succeeding — and every acknowledged
+> record is guaranteed to live on at least two brokers.
+
+### Configuring both sides in Python
+
+```python
+spec = NewTopic(
+    TOPIC,
+    num_partitions=3,
+    replication_factor=3,
+    config={"min.insync.replicas": "2"},
+)
+producer = Producer(kafkalab.client_config(acks="all"))
+```
+
+- `replication_factor=3` places a copy of each partition on all 3 brokers in
+  this cluster.
+- `config={"min.insync.replicas": "2"}` tells the broker to refuse `acks=all`
+  writes if fewer than 2 replicas are in sync.
+- `acks="all"` instructs the producer to wait until every in-sync replica has
+  copied the record before firing the `on_delivery` callback (`report(err, msg)`
+  in `starter.py`).
+- Inside `report(err, msg)`, when `err is None`, `msg.offset()` is the real
+  offset assigned by the leader. (With `acks=0`, the broker never replies, so
+  `msg.offset()` is always `-1`.)
 
 ## Common traps
 
-- **One replica.** Everything works until that broker restarts. Replication is
-  set when the topic is created; changing it later means a partition
-  reassignment.
-- **`min.insync.replicas` equal to the replication factor.** With 3 and 3,
-  one broker restarting drops the ISR to 2 and every `acks=all` write fails
-  with `NOT_ENOUGH_REPLICAS` until it is back. Leave room for one broker to be
-  down. (On Kafka 4.3 a value *above* the replica count is capped at the replica
-  count: a one-replica topic with `min.insync.replicas=2` accepted all 50
-  `acks=all` writes on this lab, with no redundancy at all.)
-- **`acks=0` for speed.** Every report succeeds, offsets read -1, and a
-  refused write looks the same as a stored one.
+- **Leaving `replication_factor=1`.** Everything looks healthy until that
+  broker restarts or loses a disk. Replication factor is chosen at topic
+  creation; raising it later requires running a partition reassignment.
+- **Setting `min.insync.replicas` equal to `replication_factor`.** With RF 3
+  and `min.insync.replicas=3`, taking a single broker down for a routine
+  rolling restart drops the ISR to 2 and halts every `acks=all` write with
+  `NOT_ENOUGH_REPLICAS` until the broker returns. Always leave room for at
+  least one broker to be down. (Also note: on Kafka 4.3, setting
+  `min.insync.replicas` *higher* than the replication factor is capped at the
+  replica count, so RF 1 with `min.insync.replicas=2` silently accepts writes
+  with zero redundancy.)
+- **Using `acks=0` for speed.** Every delivery callback reports success with
+  offset `-1`, so network drops and broker rejections are invisible to your
+  application.
 
 ## Try it
 
-The starter creates `payments` and writes 50 payments to it, counting delivery
-reports. Make the topic keep three copies with `min.insync.replicas=2`, and make
-the producer wait for the in-sync replicas.
+`starter.py` creates `payments` with 1 replica and produces 50 records with
+`acks=1`, printing each delivery report and a final JSON summary. Update the
+topic spec to keep **3 replicas** with **`min.insync.replicas=2`**, and update
+the producer so every delivery report confirms all in-sync replicas received
+the record.
 
 ### What to look for
 
-Fifty `delivered` lines with real offsets and a final count of 50 delivered, 0
-failed. In the run's panel each partition lists three brokers in its ISR.
+You should see 50 `delivered seq=N offset=M` lines with non-negative offsets
+and a final summary of `{"delivered": 50, "failed": 0}`. In the run's panel,
+every partition of `payments` should list all 3 brokers in its ISR and show
+`min.insync.replicas=2`.

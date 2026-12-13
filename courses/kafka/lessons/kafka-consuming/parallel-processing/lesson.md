@@ -43,66 +43,109 @@ checks:
     attempts: 2
 ---
 
-The ledger consumer applies account events: deposits, withdrawals, fees. One
-event takes 20 to 80 ms, and one consumer per partition cannot keep up, so
-someone hands the records to a pool of eight threads. Throughput goes up.
-Then two things show up: a withdrawal processed before the deposit it depended
-on, and after a pod restart a handful of events that were never applied at all.
+The `ledger` consumer applies account events—deposits, withdrawals, and fees—to
+an accounting database. Each event takes 20 to 80 ms, and with only two
+partitions, a single-threaded consumer cannot keep up with traffic. An engineer
+hands every polled record straight to an 8-thread `ThreadPoolExecutor`.
+Throughput jumps immediately—and then two subtle bugs hit production:
 
-## What a pool does to order and commits
+1. A withdrawal for `account-3` executes *before* the deposit it depended on,
+   driving the account negative.
+2. After a pod crash and restart, a handful of events vanish completely—never
+   applied to the ledger at all.
 
-A partition gives you records in order, one at a time. A pool of eight threads
-takes them in that order but finishes them in any order: a fast event overtakes
-a slow one, even for the same account. And the consumer's position has moved
-past every record handed to the pool, so auto-commit commits records that are
-still in a queue.
+## Why a naive thread pool breaks order and durability
+
+A Kafka partition guarantees strict ordering, and the consumer's poll loop
+reads records one by one in offset order. The moment you drop those records
+into a shared thread pool, two invariants collapse:
+
+- **Per-key ordering disappears.** Two events for `account-3` can land on
+  different threads; if the second event is faster than the first, it finishes
+  first.
+- **Offsets run ahead of completion.** `poll()` advances the consumer's fetch
+  position as soon as it hands a record to your loop. With auto-commit on (or
+  by committing the highest completed offset), Kafka marks records "done" while
+  earlier offsets are still sitting unfinished in worker queues.
 
 ```text
-partition 0: 100 101 102 103 104 105
-pool:        done done  .   done  .  done
-safe commit: 102  (everything below it is finished)
-auto-commit: 106  (a crash now loses 102 and 104)
+partition 0:   100   101   102   103   104   105
+workers:       done  done   .    done   .    done
+
+safe commit:   102  (everything below 102 is done)
+auto-commit:   106  (crash loses 102 and 104!)
 ```
 
-Three things fix it:
+## Three building blocks for safe parallelism
 
-- **Route by key.** Give each worker its own queue and send every record of a
-  key to the same worker: `hash(key) % workers`. One account's events then run
-  one after the other; different accounts still run in parallel.
-- **Commit finished prefixes.** Per partition, track the offsets handed out and
-  not finished. The offset to commit is the smallest unfinished one, or one past
-  the highest handed out when none is pending. Commit it with
-  `consumer.commit(offsets=[TopicPartition(topic, p, offset)])`.
-- **Back-pressure with `pause()`.** If the pool falls behind, the in-flight set
-  grows without bound. `consumer.pause(consumer.assignment())` stops fetching
-  while you keep calling `poll()` (which keeps the member alive);
-  `resume()` starts it again.
+You can process records concurrently *and* keep per-account ordering and
+at-least-once delivery by combining three mechanisms:
 
-All Kafka calls stay on the thread that polls. Workers report what they
-finished through a queue, and the polling thread turns that into commits.
+1. **Shard work by key.** Instead of one shared pool queue, give each worker
+   thread its own FIFO queue and route every record deterministically by key
+   (for example, `hash(msg.key()) % workers`). Events for the same account
+   always enter the same worker queue and run strictly in order, while
+   different accounts run in parallel.
+2. **Commit only finished contiguous prefixes.** For each partition, maintain a
+   set of in-flight offsets handed to workers and remove each offset as workers
+   report completion. The highest safe offset to commit is the **lowest
+   unfinished offset** in that partition (or `highest_polled + 1` when no
+   offsets are pending). Commit explicitly with
+   `consumer.commit(offsets=[TopicPartition(topic, p, safe_offset)])`.
+3. **Apply back-pressure with `pause()` and `resume()`.** If workers fall
+   behind the poll loop, the in-flight queue grows without bound—and if you
+   simply stop calling `poll()` to slow down, you breach
+   `max.poll.interval.ms` and get kicked out of the group. Calling
+   `consumer.pause(consumer.assignment())` stops fetching new records while
+   letting your loop keep calling `poll()` to drive heartbeats and drain
+   completed offsets. Once the backlog shrinks, call `consumer.resume(...)`.
 
-After a crash, the records between the committed offset and the highest
-finished one are processed again: at-least-once. Some of them were finished,
-so the sink sees them twice, and each account's sequence starts again a little
-earlier on the second start. The order check therefore looks at each start
-separately (the `stream` field joins account and start number).
+> [!IMPORTANT]
+> A Kafka `Consumer` is not thread-safe: keep `poll()`, `commit()`, `pause()`,
+> and `resume()` on the single polling thread. Worker threads should only
+> process records and push `(partition, offset)` completion tokens back to the
+> poll thread through a thread-safe queue.
+
+When a crash happens mid-flight, the restarted consumer resumes from the last
+committed contiguous prefix. Any record that had already finished *above* an
+unfinished gap (like offsets 103 and 105 in the diagram) will be replayed on
+the second start—standard **at-least-once** behavior. Because each start
+replays from that earlier offset, the ordering check verifies `seq` order
+separately per start (using `stream`, which combines `account` and the attempt
+number).
 
 ## Common traps
 
-- **`ThreadPoolExecutor.submit()` per record.** Order per key is gone.
-- **Auto-commit, or committing the offset you just polled.** The commit runs
-  ahead of the work, and a crash loses the gap.
-- **Committing the highest finished offset.** Lower offsets may still be in a
-  queue; commit up to the first unfinished one.
+- **Submitting every record directly to `ThreadPoolExecutor.submit()`.** A
+  shared executor schedules tasks across arbitrary threads, immediately
+  scrambling per-key order whenever two events for the same account are in
+  flight together.
+- **Leaving auto-commit enabled (or committing the latest polled offset).**
+  The committed offset races ahead of the worker queues; any crash permanently
+  drops every record still waiting in memory.
+- **Committing `max_finished_offset + 1`.** If offset 105 finished while offset
+  102 is still running, committing 106 skips 102 if the pod dies before 102
+  completes. Always commit the *contiguous prefix* up to the smallest
+  unfinished offset.
 
 ## Try it
 
-`events` holds 2000 events for 8 accounts, each with a per-account `seq`. The
-lab kills the program eight seconds after it starts and starts it again. Rework
-the starter so every event reaches the sink, and each account's events are
-processed in `seq` order within each start.
+`events` holds 2000 events across 8 accounts, each carrying a monotonically
+increasing `seq` per account. Eight seconds into your run, the lab kills your
+process and starts it a second time.
+
+Rework the starter so that:
+
+1. Auto-commit is disabled and offsets are committed manually per partition
+   only up to the contiguous finished prefix.
+2. Records are routed deterministically by account key to dedicated per-worker
+   queues so each account's events run in strict `seq` order.
+3. In-flight work is bounded (using `pause()` / `resume()` if needed) and all
+   `Consumer` calls remain on the poll thread.
 
 ### What to look for
 
-Every one of the 2000 ids in the sink, a few twice (10 in one run on this lab). The run's panel shows
-`ledger` committed at the end of both partitions.
+After the crash and restart, all 2000 unique event IDs should appear in the
+sink (with a small number of duplicates replayed from the in-flight gap),
+every account's events should arrive in `seq` order within each start, and
+`ledger` should finish committed at the end of both partitions.

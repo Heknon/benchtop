@@ -44,9 +44,12 @@ quiz:
       answer: config
       hint: Look at which groups exist now, and when each one committed its first offset.
       explanation: >-
-        The cleanup renamed `group.id` from `notifications` to `notifications-v2` and
-        dropped `auto.offset.reset=earliest`. The orders are all on `orders`; the old
-        group still holds a committed offset from just before the deploy.
+        The config cleanup is the culprit: it renamed `group.id` from `notifications`
+        to `notifications-v2` and removed the explicit `auto.offset.reset=earliest`
+        setting. The template and logging changes are red herrings, and `checkout`
+        never dropped any orders—every missing order is still sitting intact on the
+        `orders` topic, right after the old `notifications` group's last committed
+        offsets.
     - id: mechanism
       prompt: What is happening?
       options:
@@ -57,15 +60,22 @@ quiz:
       answer: latest
       hint: Kafka keeps records whether anyone reads them or not. Where does a brand-new group start?
       explanation: >-
-        Committed offsets belong to a group id. A new id has none, so the consumer
-        falls back to `auto.offset.reset`. Without the setting the default is
-        `latest`: the first poll jumps to the end of each partition, and every order
-        written while notifications was down is behind the new group's position
-        forever. The old group's lag, frozen from the deploy on, is the record of
-        what was skipped. On call: point the new group at the old group's offsets
-        (`kafka-consumer-groups.sh --reset-offsets --to-offset`, or `--to-datetime`
-        at the deploy time) and replay the gap, then make `auto.offset.reset` explicit
-        in the config.
+        Kafka stores committed offsets per `group.id` in `__consumer_offsets`, not per
+        service binary. When the deploy renamed the group to `notifications-v2`, Kafka
+        treated it as a brand-new consumer group with no committed offsets and fell
+        back to `auto.offset.reset`. Because the cleanup removed `earliest`, the client
+        used Kafka's default of `latest`: on its first poll, `notifications-v2` jumped
+        straight to the current log end of every partition, permanently skipping every
+        order written during the deploy outage. Meanwhile, the abandoned `notifications`
+        group kept its last pre-deploy committed offsets, giving you an exact bookmark
+        for where emails stopped. Immediate remediation: stop `notifications-v2`, reset
+        its offsets to match the old group's committed offsets (or to the deploy
+        timestamp with `kafka-consumer-groups.sh --reset-offsets --to-offset` /
+        `--to-datetime`), and restart to replay the skipped orders (ensuring email
+        sends are deduplicated by `order_id` if any overlap exists). Long-term
+        prevention: treat `group.id` as persistent state that requires an explicit
+        offset-migration plan before renaming, always set `auto.offset.reset`
+        explicitly in config, and alert on unexpected or newly empty consumer groups.
     - id: evidence
       kind: query
       backend: victoriametrics
@@ -83,36 +93,48 @@ quiz:
       hint: "Keep the `group` label, for example `sum by (group)(...)` with a regex on the group name."
       placeholder: sum by (group)(kafka_group_lag{topic="orders", group=~"..."})
       explanation: >-
-        The old group `notifications` has no members after the deploy, so its lag grows
-        with every order: on this lab 96 after 30 seconds, 345 after 90, 579 after
-        two and a half minutes, about 4 a second. `notifications-v2` appeared when the
-        service came back, at a lag of 1 to 3: it started at the end of the log and
-        skipped everything in between. The old group's committed offsets are the first
-        order that never got an email.
+        `sum by (group)(kafka_group_lag{topic="orders", group=~"notifications.*"})`
+        puts both groups side by side. After the deploy, the old `notifications` group
+        has zero active members, so its committed offsets freeze and its lag grows at
+        the full order rate (~4 records/s: 96 after 30 s, 345 after 90 s, 579 after
+        two and a half minutes on this lab). When the service comes back,
+        `notifications-v2` appears immediately at a lag of 1 to 3—proving it started at
+        the tail of `orders` and never drained the backlog accumulated while the
+        service was down.
 ---
 
-**#support, 09:40**: *"Orders placed between roughly 09:00 and 09:20 never got
-confirmation emails. We shipped three changes to notifications this morning: a
-template change, a logging change and a config cleanup."*
+**#support, 09:40**: *"Customers who placed orders during the morning deploy window
+never got confirmation emails. Emails are going out again now, and nobody sees errors
+in the logs. We shipped three changes to `notifications` in that deploy: an email
+template update, a logging refactor, and a config cleanup."*
 
-notifications reads `orders` in its own consumer group and sends one email per
-order. This morning's deploy took it down for a minute or two and brought it back with
-all three changes. Emails flow again now. The orders in between are on the topic, and
-nobody got an email for them.
+`notifications` consumes `orders` in its own consumer group and sends one confirmation
+email per order. This morning's deploy took the service down for roughly a minute and
+a half, then brought it back with all three changes. New orders are getting emails
+again, and the missing orders are still present on `orders`, yet no confirmation was
+ever sent for the gap.
 
 ## How to investigate
 
-- **Which groups read `orders`?** In the console, `kafka-consumer-groups.sh --list`
-  shows every group. `--describe --group <name>` shows its offsets and lag.
-- **What does each group's lag do over time?** `kafka_group_lag` in **Explore** has
-  a `group` label; `orders_events_total{event="emails_sent"}` counts emails.
-- **Where does a group start?** A group that never committed an offset starts where
-  its `auto.offset.reset` points. Type `help` in the console for the read-only
-  tools.
+- **Pinpoint the outage window.** In **Explore**, compare
+  `orders_events_total{event="emails_sent"}` against incoming traffic on `orders`
+  (`kafka_partition_high_watermark{topic="orders"}`) to see exactly when emails
+  stopped, when they resumed, and whether orders kept arriving the entire time.
+- **Audit consumer groups on `orders`.** In the console, run
+  `kafka-consumer-groups.sh --list` and `kafka-consumer-groups.sh --describe
+  --group <name>`. Check which groups exist, whether they have active members, and
+  where each group's committed offsets sit relative to the log end.
+- **Track consumer lag by group over time.** Plot `kafka_group_lag{topic="orders"}`
+  broken down by `group` in **Explore**. Comparing how each group's lag behaves
+  before, during, and after the restart helps distinguish a crashed consumer, a
+  filtering bug, and an offset-tracking issue. Type `help` in the console for all
+  available read-only tools.
 
 ## Your job
 
-1. Press **Start incident**. The platform runs normally for a few minutes; watch
-   the notifications group. The incident runs for 15 minutes.
-2. Find **when** it started, **where** the cause is and **what** is happening.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. The platform runs normally for a few minutes before the
+   deploy triggers; watch the `notifications` service and its consumer group state.
+   The incident runs for 15 minutes.
+2. Determine **when** the outage began, **which** change caused it, and **what**
+   mechanism left those orders unemailed.
+3. Prove your diagnosis with a MetricsQL query in **Explore**.

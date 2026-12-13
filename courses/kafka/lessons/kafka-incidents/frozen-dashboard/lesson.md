@@ -45,10 +45,12 @@ quiz:
       answer: ledger
       hint: The dashboard's consumer is connected and polling. Is there anything on the topic it is allowed to read?
       explanation: >-
-        The dashboard is healthy: it has read everything it is allowed to read. A
-        transaction opened by a ledger producer (a reconciliation run, `ledger-reconcile-*`)
-        on every partition of `ledger-entries` never committed or aborted, and nothing
-        behind it is visible to a read_committed consumer.
+        `dashboard` itself is healthy, connected, and actively polling—it has simply
+        consumed everything it is allowed to see. `payments` is still charging orders
+        and `warehouse-sink` is unrelated. The fault is in `ledger`: a reconciliation
+        producer (`ledger-reconcile-*`) opened a transaction across the partitions of
+        `ledger-entries` and stalled without committing or aborting, blocking all
+        `read_committed` consumers behind it.
     - id: mechanism
       prompt: What is happening?
       options:
@@ -59,16 +61,22 @@ quiz:
       answer: lso
       hint: Compare the high watermark with the last stable offset on `ledger-entries`.
       explanation: >-
-        A read_committed consumer may not read past the last stable offset: the first
-        offset of the oldest transaction still open on the partition. Ledger's normal
-        transactions keep committing behind the stalled one, so the high watermark
-        grows while the last stable offset stays put, and the dashboard's lag grows
-        with it. On call: find the open producer with `kafka-transactions.sh
-        describe-producers` or `list`, and abort it (`kafka-transactions.sh abort`, or
-        fix the process that holds it). Left alone, the broker aborts it only when its
-        `transaction.timeout.ms` expires, here 15 minutes. `find-hanging` only lists
-        transactions older than the maximum transaction timeout, so it stays empty
-        until then.
+        A `read_committed` consumer can never read past the partition's Last Stable
+        Offset (LSO)—the first offset belonging to the oldest open transaction on that
+        partition. Even though `ledger`'s normal producers continue committing fresh
+        transactions right behind the stalled reconciliation run, the broker cannot
+        advance the LSO until the oldest open transaction resolves. As a result, the
+        high watermark climbs steadily while the LSO stays frozen, and `dashboard`'s
+        lag grows in lockstep. Immediate remediation: locate the stalled producer with
+        `kafka-transactions.sh list` or `kafka-transactions.sh describe-producers
+        --topic ledger-entries --partition 0`, then abort the hanging transaction with
+        `kafka-transactions.sh abort` (or restart/fix the stuck reconciliation job).
+        Left alone, the broker only aborts it once `transaction.timeout.ms` expires
+        (15 minutes here); note that `kafka-transactions.sh find-hanging` stays empty
+        until a transaction exceeds the broker's maximum timeout. Long-term prevention:
+        keep `transaction.timeout.ms` tight (seconds, not 15 minutes) for interactive
+        topics, enforce bounded timeouts on batch/reconciliation jobs, and alert on
+        sustained `high_watermark - last_stable_offset` gaps.
     - id: evidence
       kind: query
       backend: victoriametrics
@@ -85,38 +93,54 @@ quiz:
       hint: The exporter publishes both offsets per partition with `topic` and `partition` labels.
       placeholder: sum(kafka_partition_high_watermark{topic="ledger-entries"} - ...)
       explanation: >-
-        The gap between the high watermark and the last stable offset is the part of
-        the log that exists but is not committed yet. Normally it is near zero; here it
-        grows with every ledger entry written behind the open transaction (about 330
-        records in the first 75 seconds on this lab).
+        `sum(kafka_partition_high_watermark{topic="ledger-entries"} -
+        kafka_partition_last_stable_offset{topic="ledger-entries"})` measures the exact
+        number of replicated records hidden behind an uncommitted boundary. Under
+        normal operation this gap hovers near zero because transactions commit quickly.
+        Once the reconciliation producer stalls, the gap grows with every new ledger
+        entry written behind it (reaching roughly 330 records in the first 75 seconds
+        on this lab), proving the blockage is at the topic's transactional boundary
+        rather than in `dashboard`'s consumer code.
 ---
 
-**#revenue, 14:20**: *"Revenue on the dashboard stopped moving about twenty minutes
-ago. Orders are still coming in and checkout is green. Three deploys went out this
-morning: dashboard, warehouse-sink, ledger."*
+**#revenue, 14:20**: *"Live revenue on the finance dashboard flatlined about twenty
+minutes ago. Checkout is green and orders are still flowing, so something downstream
+is stuck. Three deploys went out this morning: `dashboard`, `warehouse-sink`, and
+`ledger`."*
 
-Finance watches the dashboard's revenue figure through the day, and it has not
-changed since lunch. Checkout keeps placing orders, payments keeps charging them.
-Somewhere between a charge and the dashboard, records stopped arriving, or stopped
-being readable.
+Finance watches the dashboard's live revenue total throughout the day, and the number
+has not budged since lunch. Upstream looks healthy: `checkout` is placing orders and
+`payments` is charging them. Somewhere between a completed charge and the dashboard's
+readout, new ledger entries stopped being written, stopped being consumed, or stopped
+being visible.
 
 ## How to investigate
 
-- **Is the dashboard behind, or is nothing arriving?** Compare the dashboard
-  group's lag (`kafka_group_lag{group="dashboard"}`) with the growth of the topic it
-  reads, in **Explore** (MetricsQL).
-- **What is the consumer allowed to read?** The exporter publishes three offsets per
-  partition: log start, high watermark and last stable offset. Which of them is
-  moving?
-- **Who writes to that topic, and how?** The console has the read-only Kafka tools:
-  `kafka-consumer-groups.sh --describe --group dashboard`, `kafka-transactions.sh
-  list`, `kafka-transactions.sh describe-producers --topic <topic> --partition 0`.
-  Type `help` for the list.
+- **Check whether the consumer is behind or starved.** In **Explore**, compare
+  `kafka_group_lag{group="dashboard"}` against the write rate of `ledger-entries`
+  (`kafka_partition_high_watermark{topic="ledger-entries"}`). If lag is flat and the
+  topic stopped growing, look upstream; if both are climbing, `dashboard` is not
+  advancing.
+- **Verify consumer group health.** In the console, run
+  `kafka-consumer-groups.sh --describe --group dashboard` to confirm whether
+  `dashboard` has active members, whether lag is on one partition or all of them, and
+  where its current offset sits relative to the log end.
+- **Compare the topic's partition offset boundaries.** The exporter exposes three
+  offsets per partition: `kafka_partition_log_start_offset` (retention floor),
+  `kafka_partition_high_watermark` (latest replicated write), and
+  `kafka_partition_last_stable_offset` (visibility limit for `read_committed`
+  consumers). Comparing how each moves tells you whether records are arriving and
+  whether consumers are permitted to read them.
+- **Inspect active producers and transactions.** Use `kafka-transactions.sh list` and
+  `kafka-transactions.sh describe-producers --topic <topic> --partition 0` in the
+  console to see what producers are writing to a topic and their current state. Type
+  `help` in the console for all available read-only tools.
 
 ## Your job
 
-1. Press **Start incident**. The platform runs normally for a few minutes; watch
-   the dashboard's lag and spot when it starts to climb. The incident runs for 15
-   minutes.
-2. Find **when** it started, **where** the cause is and **what** is happening.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. The platform runs normally for a few minutes before the
+   fault triggers; watch `dashboard`'s lag and `ledger-entries` offsets. The incident
+   runs for 15 minutes.
+2. Determine **when** it started, **where** the root cause lives, and **what**
+   mechanism froze the dashboard.
+3. Prove your diagnosis with a MetricsQL query in **Explore**.

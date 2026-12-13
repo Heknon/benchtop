@@ -44,61 +44,105 @@ checks:
     pass: Both runs finished cleanly; the second found the topic already there.
 ---
 
-A service that writes to `invoices` works on your laptop, where Kafka creates
-topics on first use. In staging the topic shows up with one partition and a
-week of retention, the broker's defaults, because nobody decided otherwise.
-Topics are resources, like database tables: their shape should be written down
-and created on purpose.
+A service that writes to `invoices` works fine on your laptop, where Kafka
+quietly creates missing topics on first use. Then it ships to staging — and
+suddenly `invoices` appears with 1 partition and a 7-day retention window, the
+broker's defaults, because nobody explicitly configured it.
 
-Three settings matter at creation time:
+Topics are shared infrastructure resources, just like database tables. Their
+shape — parallelism, durability, and how long data lives — should be declared
+in code and created deliberately, not left to whichever broker default happens
+to be configured.
 
-- **Partitions**: the unit of parallelism and ordering. A group can have at
-  most one active member per partition, so this caps how far a consumer can
-  scale. Adding partitions later remaps keys, so pick it up front.
-- **Replication factor**: how many brokers keep a copy. This lab has three
-  brokers; 3 is the usual production value.
-- **Configs** such as `retention.ms`: how long records are kept before old
-  segments are deleted, whether anyone read them or not. `TopicConfig`
-  documents it as "an SLA on how soon consumers must read their data".
+### Three decisions at topic creation
+
+When you create a topic, three settings define its contract with producers and
+consumers:
+
+- **Partitions (`num_partitions`):** The unit of parallelism and ordering. A
+  consumer group can have at most one active member per partition, so this caps
+  how far a service can scale. Because adding partitions later remaps keys,
+  choose the count up front.
+- **Replication factor (`replication_factor`):** How many brokers store a full
+  copy of each partition. This lab runs 3 brokers; a replication factor of 3 is
+  the standard production choice so a single broker failure loses nothing.
+- **Topic configs (`config`):** Overrides for broker defaults, such as
+  `retention.ms` — how long the cluster keeps records before deleting old
+  segments, whether anyone read them or not. Think of `retention.ms` as an SLA
+  for how long a consumer can stay offline without losing data. Config values
+  are always strings (for example, `"259200000"` for 3 days in milliseconds).
+
+### Creating topics safely on every deploy
+
+In Python, you manage topics with `AdminClient` and `NewTopic`:
 
 ```python
+from confluent_kafka import KafkaError, KafkaException
+from confluent_kafka.admin import AdminClient, NewTopic
+
 admin = AdminClient(kafkalab.client_config())
-spec = NewTopic(TOPIC, num_partitions=6, replication_factor=3,
-                config={"retention.ms": "259200000"})
+spec = NewTopic(
+    TOPIC,
+    num_partitions=6,
+    replication_factor=3,
+    config={"retention.ms": "259200000"},
+)
 futures = admin.create_topics([spec])
 futures[TOPIC].result(30)
 ```
 
-`AdminClient.create_topics` returns a dict of futures, one per topic, and the
-request is still in flight when it returns. `result()` blocks until the broker
-answers and raises a `KafkaException` if it refused. Config values are strings.
-Anything `NewTopic` is not given (`num_partitions=-1`,
-`replication_factor=-1`) means "use the broker's default".
+Walking through what happens:
 
-Creation code runs on every deploy, so it must cope with the topic already
-existing. The broker answers that with the error code `TOPIC_ALREADY_EXISTS`,
-which you can check on the exception: `e.args[0].code()`.
+- `NewTopic(...)` describes the topic you want. Any parameter you omit
+  (`num_partitions=-1`, `replication_factor=-1`) tells the broker to substitute
+  its own default.
+- `admin.create_topics([spec])` sends the request asynchronously and returns a
+  dict mapping each topic name to a `Future`.
+- `futures[TOPIC].result(30)` waits up to 30 seconds for the broker's reply. If
+  the broker refuses, `result()` raises a `KafkaException`.
+
+Because setup scripts run on **every deploy**, your code must be idempotent:
+
+```text
+deploy 1: create_topics -> created              -> OK
+deploy 2: create_topics -> TOPIC_ALREADY_EXISTS -> OK
+real err: create_topics -> AUTHORIZATION_FAILED -> raise!
+```
+
+On a repeat run, the broker replies with error code `TOPIC_ALREADY_EXISTS`.
+Catch `KafkaException`, inspect `e.args[0].code() == KafkaError.TOPIC_ALREADY_EXISTS`,
+and treat *only* that specific error as success while re-raising anything else.
+
+> [!NOTE]
+> `create_topics()` does not modify an existing topic's partition count or
+> configs — it simply returns `TOPIC_ALREADY_EXISTS`. That is why getting the
+> initial spec right matters on deploy 1.
 
 ## Common traps
 
-- **Not waiting.** A script that calls `create_topics` and exits can finish
-  before the request is sent, and any refusal is lost with the unread future.
-  Keep a reference to the `AdminClient` too: one that is garbage-collected
-  cancels its futures.
-- **Leaving settings to the broker.** Partition count, replication and
-  retention silently become whatever the cluster defaults to.
-- **Failing the second deploy.** Raising on `TOPIC_ALREADY_EXISTS` makes the
-  script work exactly once. Swallowing every error instead hides real ones,
-  such as an authorization failure.
+- **Not calling `.result()` on the future.** `create_topics()` returns before
+  the request even reaches the broker. Exiting without calling `.result()` can
+  terminate the script mid-flight and silently swallow broker errors. Keep a
+  reference to `admin` too — garbage-collecting the `AdminClient` cancels
+  in-flight futures.
+- **Omitting `num_partitions` or `replication_factor`.** `NewTopic(TOPIC)` with
+  no sizing arguments succeeds without warning, silently giving you the
+  broker's defaults instead of what your service needs.
+- **Catching every `KafkaException` blindly.** Treating *all* errors as
+  "already exists" hides real deployment failures like bad credentials,
+  authorization errors, or asking for a replication factor larger than the
+  cluster.
 
 ## Try it
 
-Create `invoices` with 6 partitions, replication factor 3 and `retention.ms`
-of three days (259200000 ms). The lab runs your script twice; both runs must
-exit 0.
+Update `starter.py` so it creates `invoices` with **6 partitions**,
+**replication factor 3**, and **`retention.ms` set to 3 days** (`259200000` ms).
+The lab runs your script twice in a row (simulating two deploys); both runs
+must exit cleanly.
 
 ### What to look for
 
-The first run reports that it created the topic and the second that it
-already exists. The run's panel lists `invoices` with six partitions, each led
-by one of the three brokers.
+The first run creates `invoices`, and the second recognizes that it already
+exists without crashing. In the run's panel, `invoices` should show 6
+partitions with 3 replicas each, leaders spread across the 3 brokers, and
+`retention.ms` set to `259200000`.

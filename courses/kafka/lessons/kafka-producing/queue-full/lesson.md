@@ -40,22 +40,36 @@ checks:
     title: The program exits cleanly
 ---
 
-A click tracker produces in a tight loop. Under load it starts printing
-`BufferError: Local: Queue full`. Someone wraps `produce()` in `try/except` and
-logs the error, the exceptions stop, and the topic quietly misses a share of
-the clicks.
+A click tracker reads user events in a tight loop and pushes them to Kafka.
+During a traffic spike, `produce()` starts raising
+`BufferError: Local: Queue full`. To stop the service from crashing, someone
+wraps `produce()` in `try/except BufferError:` and logs a warning. The crashes
+disappear—and quietly, thousands of clicks never reach the topic.
 
-The local queue that `produce()` appends to has limits, so a producer that is
-faster than the cluster cannot eat all memory. In librdkafka they are
-`queue.buffering.max.messages` (100000 by default) and
-`queue.buffering.max.kbytes`. When either is reached, `produce()` raises
-`BufferError` at once: confluent-kafka's `produce()` never blocks.
+The local queue that `produce()` writes into is bounded on purpose. If your
+code generates records faster than the network and brokers can absorb them, an
+unbounded queue would consume all RAM until the OS killed the process.
+Librdkafka enforces two limits:
 
-The Java client has the same limit as `buffer.memory`, and handles it
-differently: `send()` blocks for up to `max.block.ms` waiting for room, then
-throws. In Python you write that wait yourself. Room appears when the
-background thread has sent records and their delivery reports have been
-served, which happens inside `poll()`:
+- **`queue.buffering.max.messages`** (100,000 records by default)
+- **`queue.buffering.max.kbytes`** (1,048,576 KB = 1 GB by default)
+
+The moment either limit is full, `confluent-kafka`'s `produce()` refuses the
+record and raises `BufferError` immediately—it *never* blocks. That record was
+not queued and will not be sent unless your code tries again.
+
+```text
+App loop (fast)        Local queue (capped)       Broker
+produce() ─────────> [######## FULL ########] ─> (draining)
+  ▲ BufferError!                                    │
+  └── poll(0.1) serves reports & frees slots <──────┘
+```
+
+This is a key difference from the Java Kafka client, whose equivalent limit is
+`buffer.memory`: Java's `send()` automatically blocks for up to `max.block.ms`
+waiting for space before throwing. In `confluent-kafka`, you write that wait
+yourself by calling `poll()` to drain completed delivery reports and give the
+background I/O thread time to send queued batches:
 
 ```python
 while True:
@@ -63,30 +77,50 @@ while True:
         producer.produce(TOPIC, value=record)
         break
     except BufferError:
-        producer.poll(0.1)   # serve reports, free room, then retry the same record
+        producer.poll(0.1)  # drain reports, wait briefly, retry same record
 ```
 
-This is **backpressure**: the caller slows to the speed the cluster accepts,
-instead of losing data or growing without bound. Bound the waiting if the
-caller must not stall forever, and fail loudly when the bound is hit.
+Look closely at what that loop achieves:
+
+1. `produce()` fails with `BufferError` when the queue is full—the record is
+   still held in your local `record` variable.
+2. `poll(0.1)` waits up to 100 ms, serving any delivery reports that arrive and
+   freeing their slots in the local queue.
+3. The loop retries the *exact same* `record` until it fits, then breaks.
+
+This pattern is **backpressure**: instead of dropping data or growing memory
+without bound, your producer automatically slows down to match the rate the
+cluster can accept.
+
+> [!TIP]
+> In a request-handling API that cannot stall indefinitely during a cluster
+> outage, cap the number of `BufferError` retries (or total wait time) and
+> return a `503` or spill to durable storage once that budget is exceeded.
 
 ## Common traps
 
-- **Catching and skipping.** Every `BufferError` swallowed is a record lost
-  with no error anywhere else.
-- **Retrying without polling.** A loop that calls `produce()` again
-  immediately spins: nothing served the delivery reports, so nothing freed room.
-- **Raising the limit as the fix.** A bigger queue hides the problem for
-  longer and costs memory; bursts above the cluster's speed still fill it.
+- **Catching `BufferError` and continuing the loop.** Swallowing the exception
+  silently discards that record—it never enters the queue, so no delivery
+  report or broker error will ever tell you it was lost.
+- **Retrying `produce()` without calling `poll()`.** A tight `except
+  BufferError: continue` loop burns 100% CPU while the queue stays full,
+  because completed delivery reports are never served and slots take longer to
+  clear.
+- **Treating a bigger queue limit as the fix.** Raising
+  `queue.buffering.max.messages` buys a few seconds of buffer at the cost of
+  more RAM, but any sustained burst faster than the cluster will still fill it.
 
 ## Try it
 
-The starter produces 20000 clicks through a queue limited to 1000 records and
-skips a record whenever the queue is full. Make it wait for room and produce
-every click exactly once.
+The starter produces 20,000 clicks through a local queue capped at 1,000
+records, and skips each click that hits `BufferError`. Replace the skip with a
+backpressure loop that polls for room and retries the same record, counting how
+many times it had to wait (`waits`), so all 20,000 clicks land on `clicks`
+exactly once.
 
 ### What to look for
 
-On this lab the starter keeps about 1000 of the 20000 clicks. A correct version
-prints no `queue full` lines, and a final JSON line counting how often the producer had to
-wait, and 20000 records on the topic with no gaps in `seq`.
+The starter drops roughly 19,000 of the 20,000 clicks and prints `queue full`
+warnings. Your fixed run prints no `queue full` lines, outputs the final JSON
+with a positive `queue_full_waits` count and `still_queued: 0`, and puts every
+`seq` from `0` to `19999` on `clicks` with no gaps and no duplicates.

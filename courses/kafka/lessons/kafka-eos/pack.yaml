@@ -1,14 +1,14 @@
 id: kafka-eos
 title: Delivery guarantees and transactions
-description: At-least-once and exactly-once as properties of your own code, idempotent sinks, the transactional producer, read_committed, fencing, and writing to a database and Kafka together.
+description: Idempotent sinks, the transactional producer, read_committed, exactly-once pipelines, fencing, hanging transactions, and the transactional outbox.
 order: 40
 modules:
   - id: semantics
     title: Guarantees you write yourself
-    description: Making a consumer's side effects safe to repeat, and saying which guarantee a piece of code gives.
+    description: Making a consumer's side effects safe to repeat.
     assumes: [Commit after processing]
-    skip_if: your sinks are idempotent and you can say which guarantee a given consumer gives
-    lessons: [idempotent-sink, offsets-with-results, which-guarantee]
+    skip_if: your sinks are idempotent under at-least-once delivery
+    lessons: [idempotent-sink]
   - id: transactions
     title: Transactions
     description: Atomic writes to several topics, reading only committed data, exactly-once pipelines, zombies and hanging transactions.
@@ -17,7 +17,7 @@ modules:
     lessons: [transactional-producer, read-committed, consume-transform-produce, zombie-fencing, hanging-transactions]
   - id: outbox
     title: Writing to a database and Kafka
-    description: Why "write the row, then produce" loses or invents events, and the transactional outbox that fixes it.
+    description: Solving the dual-write problem with a transactional outbox.
     assumes: [An idempotent sink]
     skip_if: you have built a transactional outbox or use CDC for events
-    lessons: [dual-writes, transactional-outbox, when-exactly-once]
+    lessons: [transactional-outbox]

@@ -91,72 +91,94 @@ quiz:
         to earliest does not bring deleted records back.
 ---
 
-A notifications consumer was down over a long weekend. When it came back, it
-ran without an error and processed Monday's orders. Friday's and Saturday's
-orders never got an email. Kafka kept its promise: the topic keeps records for
-two days, and the consumer was away for three.
+A notifications consumer crashes on Friday evening and nobody notices until
+Monday morning. When an engineer restarts it, the service starts cleanly,
+logs zero errors, and begins emailing customers about Monday's orders. Only
+later does support realize that Friday's and Saturday's orders never received
+an email.
 
-**Retention** removes records by age or size, whether or not anyone has read
-them. Two topic configs control it:
+Kafka did not suffer a bug. The topic was configured to retain records for two
+days, and the consumer was offline for three.
 
-- `retention.ms`: how long records are kept. `TopicConfig` calls it "an SLA on
-  how soon consumers must read their data". The default is 7 days; `-1` means
-  no time limit.
-- `retention.bytes`: the maximum size of one partition. Off (`-1`) by default.
-  It applies per partition, so the topic can hold that many bytes times its
-  partition count.
+### How retention works on disk
 
-A partition is stored as a series of **segments**, files that each hold a run
-of offsets. The newest, the **active segment**, takes new writes; a segment is
-closed when it reaches `segment.bytes` or `segment.ms`. Retention deletes whole
-closed segments: one goes when its newest record is older than `retention.ms`.
-Deleting a segment moves the partition's **log start offset** forward.
+Unlike a work queue that holds messages until someone acknowledges them,
+Kafka's **retention** deletes old data strictly by **age** or **size** — it
+never checks whether any consumer group has finished reading. Two topic configs
+control the boundary:
+
+- `retention.ms`: How long records are kept before becoming eligible for
+  deletion (default: 7 days; `-1` disables time-based deletion). Think of it as
+  an operational SLA on how soon every consumer must read its data.
+- `retention.bytes`: Maximum size **per partition** before old data is trimmed
+  (default: `-1`, unlimited). Because it is per partition, a 10-partition topic
+  with `retention.bytes=1073741824` (1 GiB) can store up to 10 GiB total.
+
+On disk, a partition is not one giant file. Kafka breaks it into sequential
+files called **segments**:
 
 ```text
-time ->        retention.ms window
-            |<----------------------->|
- [seg 0-99][seg 100-119][seg 120-139][active 140-]
-  deleted   ^ log start
+time ->         retention.ms window
+             |<----------------------->|
+ [seg 0-99] [seg 100-119][seg 120-139][active 140-]
+  deleted    ^ log start
 ```
 
-A consumer group's committed offset is just a number stored for the group. If
-retention moves the log start past it, the group's next fetch is out of range,
-and the consumer falls back to `auto.offset.reset`.
+New records are appended to the **active segment**. Once that segment reaches
+`segment.bytes` or `segment.ms`, the broker closes ("rolls") it and opens a
+new active segment. Retention runs on a background schedule and **only deletes
+whole closed segments** — never individual records and never the active
+segment. A closed segment is eligible for time-based deletion once its *newest*
+record is older than `retention.ms`. Deleting a segment advances the
+partition's **log start offset**.
+
+> [!NOTE]
+> Because Kafka deletes whole closed segments on a periodic check, `log start`
+> moves forward in discrete jumps rather than one offset at a time.
+
+A consumer group's committed offset is just a stored integer. If the broker
+advances `log start` past that number while the group is offline, the offset
+the group asks for next no longer exists in the log — and `auto.offset.reset`
+governs where the consumer resumes.
 
 ## What this experiment does
 
-The `lab` service runs a trial on its own one-partition topic, with
-`retention.ms=15000` and `segment.ms=2000` so that retention acts within
-seconds (the brokers check every 5 s):
+The `lab` service creates a dedicated 1-partition topic configured with
+`retention.ms=15000` (15 s) and `segment.ms=2000` (2 s) so segment rolls and
+deletions happen within seconds (the brokers run their retention check every
+5 s):
 
 ```text
- 0s        30s   40s                 80s        130s    150s
- |-baseline-|read-|---group offline--|-back----- |recovery|
-            producer writes 10 records/s throughout
+ 0s       30s   40s               80s        130s    150s
+ |-base---|-read|---group offline-|-back-----|-recov-|
+           producer writes 10 records/s throughout
 ```
 
-1. A group reads for 10 s and commits, while a producer writes 10 records a
-   second.
-2. The group goes offline for 40 s. The producer keeps writing.
-3. The group comes back with `auto.offset.reset=earliest` and reads.
+1. For 10 s, a consumer group reads and commits while a producer writes 10
+   records per second.
+2. The consumer group goes offline for 40 s while the producer keeps writing.
+3. The group reconnects with `auto.offset.reset=earliest` and resumes reading.
 
-The steady-state line is the log start minus the group's committed offset,
-updated every second while the group is offline; 0 means the committed offset
-is still in the log. When the group returns, the line is fixed at the number of
-offsets between its committed position and the first record it actually read.
-`orders_trial{trial="retention"}` in Explore also shows `committed`,
-`log_start` and `resumed_at`.
+The steady-state chart plots **log start minus the group's committed offset**
+(updated every second while the group is offline). A value of `0` means the
+group's committed offset is still inside the log. Once the group returns, the
+metric locks to the gap between what the group last committed and the first
+record it actually read upon reconnecting. In Explore,
+`orders_trial{trial="retention"}` also exposes `committed`, `log_start`, and
+`resumed_at`.
 
-Before you start, work out when the first segment becomes eligible for
-deletion, and compare that with 40 s offline.
+Before starting, work out roughly when the first closed segment becomes
+eligible for deletion under `segment.ms=2000` and `retention.ms=15000`, and
+compare that with a 40 s outage.
 
 ## Try it
 
-Press **Start experiment** and watch the line during the fault window. When the
-run is over, answer the questions.
+Press **Start experiment** and watch the steady-state metric through the fault
+window. Once the run completes, answer the questions below.
 
 ### What to look for
 
-The line sits at 0 while the group is reading, then climbs in steps as segments
-are deleted, then goes flat when the group comes back. The steps are the
-segments: retention never deletes part of one.
+Compare the metric during the initial 10 s read phase, during the 40 s offline
+window, and after the group reconnects. Notice whether any changes happen
+smoothly or in segment-sized steps, and read the final flat value after the
+group comes back.

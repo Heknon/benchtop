@@ -62,31 +62,44 @@ checks:
     pass: The 12 lines are in the order of the file.
 ---
 
-The warehouse team wants the nightly export of a legacy order system on a topic. The
-first instinct is a small Python script that tails the file and produces each line.
-Then the script needs to remember how far it got across restarts, retry when Kafka
-is unavailable, run somewhere, and be monitored. Every team that moves data in or out
-of Kafka writes that script once.
+The warehouse team wants the nightly export file from a legacy order system
+streamed into a Kafka topic. The first instinct is a 30-line Python script that
+tails the file and calls `produce()`. Then production reality arrives: the
+script needs to remember its byte offset across restarts so it does not
+re-import old lines, retry cleanly when a broker restarts, scale out, and
+expose health checks. Every team moving data into or out of Kafka ends up
+rebuilding that exact plumbing.
 
-**Kafka Connect** is that script, written once. A Connect **worker** is a JVM service
-(`bin/connect-distributed.sh` starts one) that runs **connectors**: plugins that copy
-data between Kafka and something else. A **source connector** reads an external
-system and produces to topics; a **sink connector** consumes topics and writes
-somewhere. Each connector splits its work into **tasks**, the threads that move the
-records. The worker stores the source's position (here, the byte offset in the file)
-in a Kafka topic, so a restart resumes where it stopped.
+**Kafka Connect** is that plumbing, built as a reusable runtime. A Connect
+**worker** is a long-running JVM service (`bin/connect-distributed.sh` starts
+one) that hosts **connectors** — plugins that copy data between Kafka and
+external systems:
+
+- A **source connector** reads from an external system (a file, a database, an
+  S3 bucket) and produces records to Kafka topics.
+- A **sink connector** consumes records from Kafka topics and writes them to an
+  external system.
+
+Inside a worker, each connector splits its work into one or more **tasks**,
+which are the actual threads moving records. For source connectors, the worker
+persists source offsets (here, the byte position in the file) in an internal
+Kafka topic (`_connect-offsets`), so a restart picks up right where it left
+off:
 
 ```text
- legacy-orders.txt
-        |
- [ worker: legacy-import, task 0 ] --> legacy-orders
-        |
- source offsets in _connect-offsets
+  legacy-orders.txt
+         |
+  [ worker: legacy-import (task 0) ] ---> legacy-orders
+         |
+  offsets saved in _connect-offsets
 ```
 
-You do not deploy code to configure one. A connector is a JSON document sent to the
-worker's REST API, `PUT /connectors/<name>/config`, and the worker validates it,
-starts the tasks and reports their state at `/connectors/<name>/status`:
+## Configuring a connector as JSON
+
+You do not write or deploy application code to run a connector. Instead, you
+submit a JSON configuration to the worker's REST API
+(`PUT /connectors/<name>/config`). The worker validates the settings, launches
+the tasks, and exposes their live health at `/connectors/<name>/status`:
 
 ```json
 {
@@ -97,39 +110,54 @@ starts the tasks and reports their state at `/connectors/<name>/status`:
 }
 ```
 
-`connector.class` and `tasks.max` are common to every connector (`ConnectorConfig.java`
-defines them); `file` and `topic` belong to this one.
+Every connector shares core settings like `connector.class` (which plugin to
+run) and `tasks.max` (the upper limit on parallel tasks). Plugin-specific
+settings — `file` and `topic` here — tell `FileStreamSourceConnector` what to
+read and where to write.
 
-A source connector produces Connect's internal records, a schema plus a value, and a
-**converter** turns them into bytes for Kafka. If the connector config names none, the
-worker's defaults apply, and this lab's worker, like the shipped
-`connect-distributed.properties`, defaults to `JsonConverter`, which wraps every value
-in a schema envelope. `StringConverter` writes the text as it is:
+## Why converters matter even on day one
+
+A source connector produces Connect's internal `SourceRecord` objects (a value
+plus an optional schema). Before anything hits Kafka, a **converter** turns
+each key and value into wire bytes.
+
+If your connector config omits converter settings, the worker's defaults take
+over. Like Kafka's shipped `connect-distributed.properties`, this lab's worker
+defaults to `JsonConverter` with schemas enabled — which wraps every plain text
+line inside a bulky `{"schema": ..., "payload": ...}` JSON envelope. To write
+each line of the file verbatim as raw text bytes, override the converters on
+the connector:
 
 ```json
 "key.converter": "org.apache.kafka.connect.storage.StringConverter",
 "value.converter": "org.apache.kafka.connect.storage.StringConverter"
 ```
 
-In this lab the run submits your JSON for you. It prefixes the connector name, the
-topic and the file with your run, and gives the connector your run's credentials.
+> [!NOTE]
+> In this lab, the runner submits your JSON to the Connect worker for you,
+> automatically scoping the connector name, topic name, file path, and
+> credentials to your run.
 
 ## Common traps
 
-- Leaving out `topic`: the worker refuses the config, and the error says which
-  setting is missing.
-- Leaving the converters to the worker. Your records arrive wrapped in an envelope
-  you did not ask for, and every consumer has to unwrap it.
-- More than one task for a file. FileStreamSource uses one task whatever
-  `tasks.max` says; ordering across a topic's partitions is a separate question,
-  which is why `legacy-orders` has one partition.
+- **Omitting required plugin settings such as `topic`**: the worker rejects the
+  config at submission time and tells you which property is missing.
+- **Relying on the worker's default converters**: `JsonConverter` wraps each
+  line in a Connect schema envelope and escapes the JSON line as a string
+  inside `"payload"`, breaking consumers that expect the raw line.
+- **Expecting `tasks.max > 1` to parallelize a single file**:
+  `FileStreamSourceConnector` always runs a single task because one file cannot
+  be meaningfully split across tasks; `legacy-orders` also has one partition to
+  preserve strict file order.
 
 ## Try it
 
-The starter names only the connector class. Make it copy `legacy-orders.txt` into
-`legacy-orders`, each line as the file has it.
+`starter.json` sets only `connector.class` and `tasks.max`. Complete the
+connector configuration so `legacy-import` reads `legacy-orders.txt` and writes
+each line verbatim to `legacy-orders`.
 
 ### What to look for
 
-The connector and its task RUNNING, and twelve records on the topic whose values read
-exactly like the file's lines, in the same order.
+The `legacy-import` connector and its task both reach `RUNNING`, and
+`legacy-orders` holds all 12 lines in file order, each value matching the exact
+JSON object from the file with no extra wrapper.

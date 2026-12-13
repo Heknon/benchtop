@@ -46,54 +46,74 @@ checks:
     title: The program exits cleanly
 ---
 
-The first consumer most people write polls once, sees nothing, and stops. Or it
-reads everything, prints it, exits, and the next run of the same program reads
-everything again. Both come from the same thing: a consumer is not a function
-you call to get records. It is a member of a **consumer group**, with a
-background thread, a position in each partition, and a membership the broker
-tracks.
+A billing engineer writes their first Kafka consumer in twenty lines of Python:
+connect, subscribe to `orders`, call `poll()`, and print the record. They run
+it against a topic with thirty orders waiting, and it exits in one second
+having printed nothing. They tweak it to loop until it drains the topic, run it
+again, and it processes all thirty orders—then on the next run, it processes
+the exact same thirty orders all over again.
 
-## What `poll()` really does
+Both surprises come from the same root cause: a Kafka consumer is not a simple
+"fetch the next row" function. It is a stateful member of a **consumer group**
+that has to negotiate partition ownership with a broker, track where it is in
+each partition, and tell the cluster when it leaves.
 
-`Consumer(...)` and `subscribe()` return at once. Nothing has been assigned yet:
-the client first finds the group's coordinator (a broker), joins the group and
-waits for the assignment of partitions. Only then does it fetch. Until that has
-happened, `poll()` waits for its timeout and returns `None`. On this lab the
-first record arrived about 0.2 seconds after `subscribe()`, because the brokers
-set `group.initial.rebalance.delay.ms` to 0. The broker default is 3000: on most
-clusters a new group's first polls come back empty for about three seconds.
+## What `poll()` actually does
+
+Creating a `Consumer(...)` and calling `subscribe()` do not contact the cluster
+or assign any partitions. They only record your intent. The real work begins
+when you enter the **poll loop** and call `poll(timeout)`.
+
+On the first calls to `poll()`, the client discovers the group's **coordinator**
+(one of the brokers), sends a join request, waits for the group to assign
+partitions, and only then starts fetching records. While that handshake is in
+flight, `poll()` waits up to its timeout and returns `None`.
 
 ```text
-subscribe()        join group        assigned        records
-    |----------------|------------------|-------------->
-  poll() -> None   poll() -> None    poll() -> msg, msg, ...
+subscribe()    join + assign         fetching records
+    |----------------|-------------------------------->
+  poll() -> None   poll() -> None   poll() -> msg, msg
 ```
 
-`poll()` returns one of three things:
+On a brand-new group, the broker normally waits `group.initial.rebalance.delay.ms`
+(3 seconds by default) so other instances starting at the same time can join
+together before the first assignment happens. That is why an empty `poll()`
+right after `subscribe()` is completely normal—it means "no record arrived
+within this timeout," not "the topic is empty."
 
-- `None`: nothing arrived within the timeout. Normal; poll again.
-- a `Message` whose `error()` is set: an event or a failure (an authorization
-  error, an unknown topic). It has no record in it.
-- a `Message` with a record: `key()`, `value()`, `partition()`, `offset()`.
+Every call to `poll(timeout)` returns one of three things:
 
-The `group.id` names the group. Its members share the topic's partitions, and
-the group stores one **committed offset** per partition: the offset of the next
-record the group will read. With the defaults, the client commits every 5
-seconds in the background (`enable.auto.commit`), whatever you did with the
-records.
+- `None`: the timeout elapsed with no record delivered. Loop and poll again.
+- A `Message` with `msg.error()` set: a client or broker event rather than a
+  data record (for example, an unknown topic or an authorization failure). It
+  has no order payload to parse.
+- A `Message` with `msg.error()` equal to `None`: a real record, carrying
+  `key()`, `value()`, `partition()`, and `offset()`.
+
+## Group membership and committed offsets
+
+The `group.id` setting ties instances together into a consumer group. Kafka
+divides the topic's partitions among the group's members and stores one
+**committed offset** per partition on the broker: the offset of the *next*
+record the group should read after a restart.
+
+By default (`enable.auto.commit=True`), the client commits offsets in the
+background every 5 seconds (`auto.commit.interval.ms`). If your process exits
+before that timer fires—and without closing cleanly—those final offsets never
+reach the broker, so the next run re-reads records you already handled.
 
 ## Closing is part of the loop
 
-`close()` does two things a crashed or abandoned consumer cannot: it commits
-the offsets of what it has returned, and it tells the coordinator it is
-leaving. Without it, the broker keeps the member in the group until
-`session.timeout.ms` (45 seconds) has passed without a heartbeat, and its
-partitions sit unread for that long.
+Always wrap the poll loop in a `try ... finally` block that calls
+`consumer.close()`:
 
 ```python
 consumer = Consumer(kafkalab.client_config(
-    group_id=kafkalab.group("payments"), auto_offset_reset="earliest"))
+    group_id=kafkalab.group("payments"),
+    auto_offset_reset="earliest",
+))
 consumer.subscribe([kafkalab.topic("orders")])
+
 try:
     while running:
         msg = consumer.poll(1.0)
@@ -106,30 +126,59 @@ finally:
     consumer.close()
 ```
 
-`auto_offset_reset="earliest"` makes a new group start at the beginning of
-the topic; the lesson on where a group starts explains why it matters.
+Walk through what each piece does:
+
+- `auto_offset_reset="earliest"` tells a brand-new group (one with no committed
+  offsets yet) to start from the beginning of each partition rather than waiting
+  only for future records.
+- `poll(1.0)` drives group coordination, sends heartbeats, and fetches records,
+  waiting at most one second before returning `None` so your loop can check its
+  stop condition.
+- `if msg.error(): raise KafkaException(msg.error())` stops the loop from
+  trying to decode an error event as JSON.
+- `consumer.close()` does two critical things a crashed or unclosed process
+  cannot: it flushes a final offset commit, and it sends a leave-group request
+  to the coordinator so another member can take over its partitions right away.
+
+> [!IMPORTANT]
+> Without `consumer.close()`, the broker assumes the consumer might still be
+> alive until `session.timeout.ms` (45 seconds by default) passes with no
+> heartbeat. During that entire window, the abandoned consumer stays listed as
+> a member and its partitions sit unread.
 
 ## Common traps
 
-- **Stopping on the first `None`.** Right after `subscribe()` the group has not
-  been assigned anything, so the first polls are empty. Stop on a time budget
-  or on a period of silence, not on one empty poll.
-- **Reading `value()` without checking `error()`.** An error message has no
-  record; `value()` is `None` or an error string and the loop crashes or stores
-  junk.
-- **No `close()`.** The last offsets are never committed and the member hangs
-  around in the group for 45 seconds.
+- **Breaking out of the loop on the first `None`.** Joining a group and
+  receiving an initial partition assignment takes time, and producers write in
+  bursts. Breaking on `None` exits before the consumer ever fetches a single
+  record, or right between bursts. Stop on a time budget or a window of
+  inactivity instead.
+- **Decoding `msg.value()` before checking `msg.error()`.** Error messages
+  returned by `poll()` carry an error object rather than a record payload.
+  Passing `msg.value()` straight to `json.loads()` either crashes with a
+  misleading decode error or silently corrupts downstream state.
+- **Omitting `try ... finally: consumer.close()`.** Even if you call `close()`
+  at the bottom of the script, an uncaught exception skips it. You lose the
+  final offset commit and leave a ghost member in the group until the session
+  timeout expires.
 
 ## Try it
 
-`orders` holds 30 orders on three partitions, and checkout writes 10 more about
-three seconds after your program starts. Fix the starter's loop so it
-keeps polling until nothing has arrived for a few seconds, checks for errors,
-stores each order with `kafkalab.sink()`, and closes the consumer at the end,
-even when something raised.
+`orders` starts with 30 orders spread across three partitions, and checkout
+produces 10 more orders about three seconds after your program starts.
+
+Update the starter's poll loop so that it:
+
+1. Keeps polling when `poll()` returns `None` instead of exiting early.
+2. Checks `msg.error()` on every message and raises `KafkaException` if an
+   error is present.
+3. Processes every order and records it with `kafkalab.sink()`.
+4. Calls `consumer.close()` in a `finally` block so the final offsets are
+   committed and the consumer leaves the group cleanly.
 
 ### What to look for
 
-The run processes 40 orders. In the run's panel, the group `payments` has
-committed offsets equal to the end of each partition, and no members once the
-program has exited.
+Your run should process all 40 orders (the initial 30 plus the 10 that arrive
+mid-run). In the run panel, the `payments` group should show committed offsets
+matching the end of every partition, and `0` active members once the program
+exits.

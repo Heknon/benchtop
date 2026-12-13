@@ -18,7 +18,7 @@ runtime:
   timeout: 45
 hints:
   - In the run's panel, find `order-1000`'s `created` event and its `paid` event. Are they on the same partition?
-  - Both clients hash the key bytes, but not with the same function. `docs/evidence/partitioner_mismatch.py` names both.
+  - Both clients hash the key bytes, but not with the same hash function.
   - librdkafka has a setting that chooses the partitioner; one of its values matches the Java client.
 checks:
   - id: paid
@@ -46,50 +46,75 @@ checks:
     hint: If the partitioner already matches, compare the key bytes of a `created` and a `paid` event.
 ---
 
-The order service, written in Java, publishes `created` events to
-`order-events`, keyed by order id. A new payments service in Python
-publishes `paid` events to the same topic, with the same keys. The
-fulfilment consumer handles each order's events in order, which works only
-if they share a partition. They do not: most orders now have their events
-on two partitions, and `paid` is sometimes processed before `created`.
+An order service written in Java publishes `created` events to `order-events`,
+keyed by order ID (`order-1000`). A new Python payments service starts
+publishing `paid` events to the same topic, using the exact same order IDs as
+keys. The fulfillment consumer relies on per-order ordering, which holds only
+when all events for an order share a partition. Instead, fulfillment starts
+receiving `paid` before `created`—because for most orders, the two services
+are landing the same key on **two different partitions**.
 
-Both clients pick a partition by hashing the key bytes, but by default with
-different functions:
+Kafka brokers never choose which partition a keyed record goes to—the
+**producer client** does, by hashing the raw key bytes and taking the result
+modulo the partition count. Because partitioning happens client-side, each
+client library ships with its own default hash algorithm:
 
-| Client | Default partitioner | Hash |
+| Client | Default partitioner | Hash function |
 |---|---|---|
-| Java (`BuiltInPartitioner`) | murmur2 | `Utils.murmur2` |
-| librdkafka / confluent-kafka | `consistent_random` | CRC32 |
+| Java (`BuiltInPartitioner`) | murmur2 | `murmur2(key) % N` |
+| librdkafka / `confluent-kafka` | `consistent_random` | `CRC32(key) % N` |
 
-On a 12-partition topic, 465 of 500 keys land on a different partition
-(`docs/evidence/partitioner_mismatch.py`). librdkafka's `partitioner`
-setting chooses the function; `murmur2_random` matches the Java client (and,
-like Java, spreads records without a key):
+```text
+key = b"order-1000" (12 partitions)
+  Java default   --> murmur2 % 12 --> partition 4 (created)
+  Python default --> CRC32   % 12 --> partition 9 (paid)
+```
+
+On a 12-partition topic, over 90% of keys land on a different partition
+between those two defaults, silently breaking per-key ordering across services.
+
+To match the Java client from `confluent-kafka`, set librdkafka's
+`partitioner` option to `"murmur2_random"`. It uses the exact same `murmur2`
+algorithm for keyed records and distributes keyless records randomly across
+partitions:
 
 ```python
 producer = Producer(kafkalab.client_config(partitioner="murmur2_random"))
 ```
 
-The partition also depends on the exact key bytes. `order-1000` and
-`"order-1000"` (with quotes, from `json.dumps`) hash differently.
+Matching the hash function is only half the story: the **exact key bytes**
+must match too. `"order-1000"` encoded as plain UTF-8 (`b"order-1000"`, 10
+bytes) hashes differently from `json.dumps("order-1000")` (`b'"order-1000"'`,
+12 bytes with quotes).
+
+> [!WARNING]
+> Changing a producer's `partitioner` on a live topic only affects *future*
+> records. Records already written stay on their old partitions, so switching
+> mid-flight temporarily splits active keys across two partitions until old
+> records drain.
 
 ## Common traps
 
-- **Assuming one hash.** Every client library chooses its own default; check
-  each one that writes to a shared topic.
-- **Different key bytes.** Serialising the key differently (JSON, a number
-  as text versus as bytes, a schema registry prefix) moves keys as surely as
-  a different hash.
-- **Fixing it after the fact.** Switching the partitioner on a live topic
-  moves keys from then on; events already written stay where they are.
+- **Assuming Kafka enforces one universal key hash.** Partitioning is a
+  client-side calculation; every language client (Java, librdkafka, Go, .NET)
+  must be checked whenever multiple services write to a shared keyed topic.
+- **Mismatched key serialization.** Passing a string in one service and a
+  JSON-quoted string, integer bytes, or schema-prefixed key in another changes
+  the input bytes and scatters keys across partitions just like a different
+  hash.
+- **Fixing the partitioner on a live topic without a migration plan.** New
+  events jump to new partitions while older events for the same key remain on
+  the old partitions, which can break stateful consumers during the cutover.
 
 ## Try it
 
-`order-events` already holds the Java service's 40 `created` events. Make the
-payments producer put each `paid` event on the same partition as that
-order's `created` event.
+`order-events` is pre-seeded with 40 `created` events written by the Java
+order service. Run the starter and notice how many orders end up split across
+partitions, then configure the Python payments producer so every `paid` event
+lands on the exact same partition as its order's `created` event.
 
 ### What to look for
 
-The checks compare each `paid` event's partition with the Java client's
-choice for its key, and look for any order spread over two partitions.
+All 40 `paid` events land on the same partition as their matching `created`
+event (`java-placement` and `together` checks pass), with zero orders split
+across two partitions.

@@ -44,9 +44,12 @@ quiz:
       answer: partition
       hint: Is the lag spread over the partitions, or on one? Who owns that partition?
       explanation: >-
-        Only one partition of `orders` is behind. A bulk import of Acme's orders is
-        keyed by the tenant id `acme`, so every one of its records lands on that one
-        partition, and one payments member must charge them all, one after the other.
+        Lag is concentrated entirely on a single partition of `orders`, while the other
+        five partitions—including the second partition owned by the same `payments`
+        member—stay near zero. That rules out a slow host, provider throttling, or a
+        group-wide capacity shortage. A bulk import is writing Acme's orders with the
+        tenant ID `acme` as the record key, hashing all of them onto that one
+        partition.
     - id: mechanism
       prompt: What is happening?
       options:
@@ -57,14 +60,19 @@ quiz:
       answer: hotkey
       hint: Look at the keys of the records on the busy partition.
       explanation: >-
-        A partition is consumed by one member of a group at a time, so its records are
-        processed in order by one thread. Normal orders are keyed by order id and
-        spread over all six partitions. The import keys by tenant, so its whole rate
-        hits one partition, beyond what one consumer can charge, and its lag grows
-        while the other five stay near zero. Adding members does not help: the busy
-        partition still has one owner. On call: slow or pause the import, and key it by
-        order id (ordering per order is all payments needs), or give that tenant's
-        traffic its own topic with enough partitions.
+        In Kafka, every record with the same key hashes to the same partition, and a
+        partition is owned by at most one member of a consumer group at a time. Normal
+        checkout traffic keys records by `order_id`, spreading load evenly across all
+        six partitions. The bulk import keys by tenant (`acme`), funneling its entire
+        25 records/s burst into a single partition and a single consumer thread—faster
+        than one member can charge—while the other five partitions remain nearly idle.
+        Scaling out `payments` by adding more members cannot fix a hot key because that
+        partition still has only one owner. Immediate remediation: throttle or pause
+        the bulk import so the hot partition can drain. Long-term prevention: key bulk
+        imports by `order_id` (payments only needs per-order ordering, not per-tenant
+        ordering), isolate bulk/backfill workloads on a dedicated topic with its own
+        consumer pool, and alert on `max by (partition)(kafka_group_lag)` rather than
+        relying only on group-total lag.
     - id: evidence
       kind: query
       backend: victoriametrics
@@ -82,34 +90,48 @@ quiz:
       hint: Keep the `partition` label, for example with `sum by (partition)(...)` or no aggregation at all.
       placeholder: kafka_group_lag{...}
       explanation: >-
-        Partition 2 holds the key `acme`. On this lab, with the import at about 25
-        records a second on top of normal traffic, its lag grew by about 2 records a
-        second (36 after 30 seconds, 157 after 90, 302 after three minutes) while the
-        other five partitions stayed between 0 and 9. The group's total was a few
-        hundred, as the brief says, and nearly all of it was Acme's import.
+        `kafka_group_lag{group="payments",topic="orders"}` (or `sum by
+        (partition)(...)`) exposes the skew immediately. Partition 2 holds the key
+        `acme`: with the import adding ~25 records/s on top of normal traffic,
+        partition 2's lag climbs by roughly 2 records/s (36 after 30 s, 157 after
+        90 s, 302 after three minutes on this lab) while the other five partitions stay
+        between 0 and 9. Summing across the group hid a severe single-customer delay
+        inside a modest total of a few hundred records.
 ---
 
-**#support, 11:05**: *"Acme Corp's orders take minutes to show up as paid. Everyone
-else is fine. Total lag on payments is only a few hundred."*
+**#support, 11:05**: *"Acme Corp is reporting that their orders take minutes to show
+up as paid. Every other customer's orders are clearing in under a second, and the
+total lag on `payments` is only a few hundred records."*
 
-payments is three consumers sharing the six partitions of `orders`. Its lag alert
-looks at the whole group, and the whole group is only a few hundred records behind,
-which at four orders a second does not explain minutes of delay for one customer, and
-no delay at all for the others.
+`payments` runs three consumer instances across the six partitions of `orders`. The
+group's lag alert only watches the sum across all partitions, and a few hundred
+records of total lag would normally clear in seconds at baseline traffic—yet one
+customer is seeing minutes of delay while everyone else is unaffected.
 
 ## How to investigate
 
-- **Where is the lag?** `kafka_group_lag{group="payments",topic="orders"}` has a
-  `partition` label. So does `kafka_partition_high_watermark`, whose rate is how
-  fast each partition receives records.
-- **Who owns the busy partition?** In the console, `kafka-consumer-groups.sh
-  --describe --group payments` lists each partition with its lag and its member.
-- **What is on it?** Read a few records with their keys. Type `help` in the
-  console for the read-only tools.
+- **Break lag down by partition.** In **Explore**, query
+  `kafka_group_lag{group="payments",topic="orders"}` without summing away the
+  `partition` label. Check whether lag is spread evenly, clustered on one member's
+  partitions, or isolated to a single partition.
+- **Compare ingress rate and downstream latency.** Plot
+  `rate(kafka_partition_high_watermark{topic="orders"}[1m])` per partition alongside
+  `orders_provider_latency_ms` to tell a write-rate imbalance apart from a slow
+  payment provider.
+- **Map partitions to consumer members.** In the console, run
+  `kafka-consumer-groups.sh --describe --group payments` to see which member owns
+  each partition. If a single host were slow, both of its assigned partitions would
+  behave similarly.
+- **Inspect the records and keys.** Sample messages from any lagging partition with
+  `kafka-console-consumer.sh --topic orders --partition <N> --max-messages 5
+  --property print.key=true` to see what traffic is landing there. Type `help` in the
+  console for all available read-only tools.
 
 ## Your job
 
-1. Press **Start incident**. The platform runs normally for a few minutes; watch
-   payments' lag per partition. The incident runs for 15 minutes.
-2. Find **when** it started, **where** the cause is and **what** is happening.
-3. Prove it with a MetricsQL query in **Explore**.
+1. Press **Start incident**. The platform runs normally for a few minutes before the
+   fault triggers; watch `payments` lag per partition. The incident runs for 15
+   minutes.
+2. Determine **when** it started, **where** the root cause lives, and **what**
+   mechanism is delaying only one customer's orders.
+3. Prove your diagnosis with a MetricsQL query in **Explore**.

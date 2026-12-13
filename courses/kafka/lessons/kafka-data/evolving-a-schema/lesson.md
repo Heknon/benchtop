@@ -47,8 +47,9 @@ checks:
     title: The program exits cleanly
 ---
 
-Checkout wants to record the currency of each order. The obvious change is one more
-field in the schema, and the deploy fails on its first record:
+Checkout now supports multiple currencies, so the team adds a `currency` field
+to the `Order` schema and ships. On the very first order, the producer blows up
+with HTTP 409:
 
 ```text
 checkout could not write with the new schema: Schema being registered is
@@ -56,63 +57,85 @@ incompatible with an earlier schema for subject "run-<id>.orders-value", details
 ... list of diff types: [currency at /fields/4] (HTTP status code 409, SR code 409)
 ```
 
-The registry is doing its job. Each subject has a **compatibility** level, and before
-it accepts a new version it checks the version against the existing ones. This lab's
-global level is `BACKWARD`, the registry default:
+Nothing is broken in the registry — it just prevented a production outage. In a
+running Kafka system, producers and consumers do not upgrade in lockstep. Old
+records sit in the topic for days, and old consumers keep running during a
+rolling deploy. Each subject in Schema Registry has a **compatibility** level
+that enforces which schema changes are safe while two versions coexist.
 
-| Level | A new version must... | So who upgrades first |
+This lab uses the registry's default level, `BACKWARD`:
+
+| Level | New version must... | Upgrade order |
 |---|---|---|
-| `BACKWARD` | be able to read data written with the previous version | consumers |
-| `FORWARD` | be readable by the previous version | producers |
-| `FULL` | both | either |
-| `NONE` | nothing | you coordinate it yourself |
+| `BACKWARD` | read data written with the previous version | consumers first |
+| `FORWARD` | be readable by the previous version | producers first |
+| `FULL` | satisfy both `BACKWARD` and `FORWARD` | either order |
+| `NONE` | satisfy no check at all | manual coordination |
 
-The `_TRANSITIVE` variants check against every earlier version, not only the last.
+The `_TRANSITIVE` variants (`BACKWARD_TRANSITIVE`, `FORWARD_TRANSITIVE`,
+`FULL_TRANSITIVE`) run the same check against every earlier version in the
+subject, not just the immediately preceding one.
 
-Read `BACKWARD` from the reader's side. A consumer that has moved to version 2 will
-still meet old records, ten of them on `orders` right now. Avro resolves each record
-from the schema it was written with into the reader's schema, field by field by name:
+## Why `BACKWARD` rejected `currency`
+
+Think about what happens the moment a consumer upgrades to version 2 and reads
+one of the ten old version 1 records already sitting on `orders`. Avro resolves
+the record field by field from the **writer schema** (v1) into the **reader
+schema** (v2):
 
 ```text
- written with v1           read with v2
- order_id    "o-3001"  ->  order_id    "o-3001"
- tenant      "globex"  ->  tenant      "globex"
- amount      1999      ->  amount      1999
- placed_at   ...       ->  placed_at   ...
- (nothing)             ->  currency    ?    <- where from?
+  written with v1           read with v2
+  order_id    "o-3001"  ->  order_id    "o-3001"
+  tenant      "globex"  ->  tenant      "globex"
+  amount      1999      ->  amount      1999
+  placed_at   ...       ->  placed_at   ...
+  (absent)              ->  currency    ???  <-- no value!
 ```
 
-A field the writer did not have can only be filled from the reader schema's
-`default`. Without one, the record cannot be read, and that is the incompatibility
-the registry reported. With `"default": "EUR"` every old order reads as euros.
+The old record has no `currency` bytes on disk. Avro can only populate a field
+the writer never wrote if the reader schema declares a **`default`** for it
+(for example, `"default": "EUR"`). Without a default, a v2 reader cannot decode
+v1 records, so the registry refuses version 2 under `BACKWARD`.
 
-The other direction matters too. Billing has not deployed yet and still decodes with
-version 1 as its reader schema. A field version 1 does not know is simply skipped.
-A field version 1 expects and version 2 removed, on the other hand, can only come from
-version 1's own default. `BACKWARD` allows removing a field, because new readers do
-not need it, and it says nothing about old readers. That is why, under `BACKWARD`,
-consumers deploy before producers.
+## The other half of a rolling deploy
 
-The registry client exposes the same check before you deploy:
-`SchemaRegistryClient.test_compatibility(subject, schema)` asks whether a schema would
-be accepted, and `get_compatibility(subject)` reads the level.
+Now look from billing's side. Billing has not upgraded yet and still passes
+`order_v1.avsc` as its reader schema. When billing encounters a new v2 record:
+
+- Any extra field in v2 that v1 does not mention (`currency`) is simply
+  skipped. Billing decodes all four v1 fields without error.
+- If v2 had *removed* a field that v1 still expected (and v1 had no default for
+  it), billing would crash on the first v2 record. `BACKWARD` does not block
+  field removal because it only checks *new reader on old data*, not *old
+  reader on new data* — which is why under `BACKWARD`, consumers must upgrade
+  before producers.
+
+> [!TIP]
+> You can check compatibility in CI before deploying using
+> `SchemaRegistryClient.test_compatibility(subject, schema)` and inspect the
+> active rule with `get_compatibility(subject)`.
 
 ## Common traps
 
-- Adding a field without a default. The registry refuses it under `BACKWARD`.
-- Setting the subject's compatibility to `NONE` to get a change through. The next
-  consumer to meet an old record finds out instead of the registry.
-- Removing or renaming a field that consumers still read. The registry accepts the
-  removal under `BACKWARD`, and every reader still on the old version fails on the
-  new records.
+- **Adding a required field with no default**: under `BACKWARD` (and `FULL`),
+  the registry rejects it with HTTP 409 because upgraded consumers could not
+  read historical records already in the topic.
+- **Switching compatibility to `NONE` to unblock a deploy**: this silences the
+  registry's guardrail and pushes the failure onto every consumer when it hits
+  an incompatible record at runtime.
+- **Removing or renaming a field while old consumers are still live**:
+  `BACKWARD` allows removing a field because v2 readers do not need it, but v1
+  consumers still expecting that field will fail as soon as v2 records arrive.
 
 ## Try it
 
-The starter's version 2 of the order adds `currency`. Change the schema so the
-registry accepts it and billing, still reading with `order_v1.avsc`, reads all twenty
-orders. Leave the billing half of the program as it is.
+In `starter.py`, `ORDER_V2` adds `currency` to the order schema, causing the
+registry to reject it. Update `ORDER_V2` (do not change the registry's
+compatibility setting or the billing consumer) so the registry accepts version
+2, checkout writes its ten new orders, and billing — still reading with
+`order_v1.avsc` — decodes all twenty orders.
 
 ### What to look for
 
-Checkout writes ten orders, billing reads twenty with no errors, and the registry
-shows two versions of `orders-value`.
+Checkout writes 10 orders with version 2, billing reads all 20 orders (10 old +
+10 new) with zero errors, and `orders-value` shows 2 versions in the registry.

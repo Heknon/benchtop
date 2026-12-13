@@ -60,59 +60,92 @@ checks:
     pass: "No count spans more than a minute."
 ---
 
-The ops dashboard shows orders per tenant, and a total since the app started is
-useless there: it only goes up. What it needs is a count per minute, so a tenant whose
-orders stop shows a drop. That is a windowed aggregation: the same `count()`, per key
-and per window of time.
+An ops dashboard needs to alert when a tenant's order volume suddenly drops. A
+lifetime running total (like the revenue aggregation from earlier) cannot show that—it
+only ever climbs. To see rate and drop-offs, you need a **windowed aggregation**:
+grouping records not just by key, but by *key and time bucket*.
 
-## Which time
+## Event timestamps drive every window
 
-Each record carries a **timestamp**, set by the producer (or the broker) and kept in
-the log. Streams assigns records to windows by that timestamp, not by the time the
-app happens to process them. So reprocessing last week's orders gives last week's
-per-minute counts, and the result does not depend on how fast the app runs. The
-`orders` topic here holds 40 orders from 1 January 2026, 00:00:00 UTC
-(1767225600000 ms), one every 4 seconds, alternating between `acme` and `globex`.
+Every Kafka record carries an epoch-millisecond timestamp stored right in the log.
+Kafka Streams assigns each record to its time window using that **record timestamp**,
+not the wall clock of the machine running your app. That means replaying last month's
+orders through your topology produces last month's exact per-minute counts—completely
+independent of how fast or slow your app processes them.
 
-## Tumbling and hopping
+The `orders` topic here is seeded with 40 orders starting at `2026-01-01 00:00:00 UTC`
+(`1767225600000` ms), spaced 4 seconds apart across two tenants.
 
-`TimeWindows` defines fixed-size windows:
+## Tumbling vs hopping windows
+
+`TimeWindows` defines fixed-size windows that you insert between `groupByKey()` and
+`count()` (or `aggregate()`):
 
 ```java
-.groupByKey()
-.windowedBy(TimeWindows.ofSizeWithNoGrace(Duration.ofMinutes(1)))
-.count()
+orders.groupByKey()
+    .windowedBy(TimeWindows.ofSizeWithNoGrace(Duration.ofMinutes(1)))
+    .count();
 ```
 
-- A **tumbling** window has a size and nothing else: one-minute windows that do not
-  overlap, so each record is in exactly one. Windows are aligned to the epoch:
-  `[00:00, 00:01)`, `[00:01, 00:02)`, and so on, whatever time the first record has.
-- A **hopping** window also has an advance smaller than its size:
-  `ofSizeWithNoGrace(Duration.ofMinutes(5)).advanceBy(Duration.ofMinutes(1))` is a
-  five-minute window starting every minute. Each record is in five windows; each
-  result is a moving five-minute count.
-- "With no grace" means a record arriving after its window has ended is dropped. The
-  lesson on late records is about that choice.
+Compare the two fixed-size shapes:
 
-The result is a `KTable<Windowed<String>, Long>`. A `Windowed` key holds the original
-key and the window; `window().start()` is the window's start in epoch milliseconds.
-The output needs both, which is why `result(tenant, windowStart, count)` takes them.
+```text
+Tumbling (1m):      |--00:00--|--00:01--|--00:02--|
+                    (non-overlapping: 1 window per record)
+
+Hopping (2m, 1m):   |-----00:00-----|
+                              |-----00:01-----|
+                    (overlapping: rolling count)
+```
+
+- **Tumbling windows** (`ofSizeWithNoGrace(size)`) are contiguous and non-overlapping.
+  Every record falls into **exactly one** window. Boundaries always align to the Unix
+  epoch (`[00:00, 00:01)`, `[00:01, 00:02)`, ...), never to the timestamp of the first
+  record that arrives.
+- **Hopping windows** add `.advanceBy(step)` where `step < size` (for example, a
+  5-minute window advancing every 1 minute). Because consecutive windows overlap, each
+  record is counted in `size / step` windows, producing a moving average or rolling
+  count.
+- **`WithNoGrace`** tells Streams to close a window the instant stream time reaches
+  its end, dropping any late-arriving records. (You will add grace periods in a later
+  lesson.)
+
+## Working with `Windowed<K>` keys
+
+A windowed aggregation returns a `KTable<Windowed<String>, Long>`. The key is no
+longer a plain `String`—it wraps both:
+- `windowedKey.key()` — the original tenant name,
+- `windowedKey.window().start()` — the window's start time in epoch milliseconds
+  (and `.end()` for its exclusive upper bound).
+
+When converting back with `.toStream()`, preserve both the tenant and the window start
+so downstream dashboards know *which* minute each count describes.
+
+> [!NOTE]
+> Window boundaries are always epoch-aligned multiples of the window size. A 1-minute
+> window starting at `00:00:00` covers `[00:00:00.000, 00:01:00.000)` regardless of
+> whether the first order arrived at `00:00:00` or `00:00:37`.
 
 ## Common traps
 
-- A hopping window where a per-minute count was asked for. Every record is counted in
-  several windows, and the counts look too high.
-- Dropping the window from the output key or value. Consumers then see a stream of
-  counts per tenant with no idea which minute each belongs to.
-- Expecting windows to start at the first record. They start at multiples of the
-  window size since the epoch.
+- **Using a hopping window when a per-minute bucket was requested.** Overlapping
+  windows count each order multiple times, inflating totals and emitting extra window
+  start times.
+- **Dropping the window timestamp on output.** Writing just `tenant -> count` leaves
+  downstream consumers unable to tell whether a record belongs to `00:00` or `00:01`.
+- **Expecting windows to start at the first record's timestamp.** Fixed time windows
+  always snap to epoch boundaries, not to incoming data.
 
 ## Try it
 
-Count orders per tenant per one-minute tumbling window, and pass each window's start
-to `result`.
+Update `App.java` to count orders per tenant in 1-minute tumbling windows, and pass
+each window's `start()` timestamp into the `result(tenant, windowStart, count)`
+helper.
 
 ### What to look for
 
-Results for three windows starting at 1767225600000, 1767225660000 and 1767225720000:
-the orders span 160 seconds. Each tenant has 5 to 8 orders per minute.
+Results on `orders-per-minute` should belong exclusively to the three one-minute
+windows starting at `1767225600000` (`00:00`), `1767225660000` (`00:01`), and
+`1767225720000` (`00:02`), since the 40 orders span 160 seconds. Each tenant has 5 to
+8 orders per minute, and no count exceeds 8.
+

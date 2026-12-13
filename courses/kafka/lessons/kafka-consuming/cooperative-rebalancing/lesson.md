@@ -40,7 +40,7 @@ quiz:
         - {id: short, label: "0.1 s to 0.5 s", min: 100, max: 500}
         - {id: mid, label: "0.5 s to 3 s", min: 500, max: 3000}
         - {id: long, label: "3 s or more", min: 3000, max: 1000000}
-      explanation: "Each member revokes everything when it notices the rebalance, which happens at its next poll. A member in the middle of a two-second batch rejoins late, and everyone who rejoined early sits without partitions until it does. The three members were a third of a batch apart, so the last one noticed 1.33 s after the first and the middle one 0.67 s after: a mean of about 0.67 s, which is what four runs on this lab measured (665 to 679 ms)."
+      explanation: "Each member revokes everything when it notices the rebalance at its next poll. A member mid-way through a two-second batch rejoins late, leaving everyone who rejoined early empty-handed until it arrives. With three members staggered a third of a batch apart, the mean pause is around two-thirds of a second (about 670 ms)."
       hint: Read the line between about 75 and 92 seconds, after the first value appears.
     - id: cooperative
       kind: value
@@ -52,7 +52,7 @@ quiz:
         - {id: short, label: "0.1 s to 0.5 s", min: 100, max: 500}
         - {id: mid, label: "0.5 s to 3 s", min: 500, max: 3000}
         - {id: long, label: "3 s or more", min: 3000, max: 1000000}
-      explanation: "A cooperative member only gives up the partitions that move to the newcomer, and keeps processing the others throughout both rounds. Each original member had two partitions and lost at most one, so none was ever empty-handed. Three runs on this lab measured 0 ms each time. The moved partitions themselves did wait: about three seconds, for the second round."
+      explanation: "A cooperative member only revokes the partitions that must move to the newcomer and keeps processing its remaining partitions across both rounds. Each original member started with two partitions and gave up at most one, so none was ever left with zero partitions (0 ms pause), though the moved partitions themselves waited for round two."
       hint: Read the line after the second value appears, late in the run.
     - id: migrate
       prompt: Your group runs `range` today. How do you switch it to `cooperative-sticky` without stopping it?
@@ -65,68 +65,71 @@ quiz:
       explanation: "The group only uses a protocol every member supports. During the first rollout all members list both, so the group keeps using `range` (the common eager choice); once all members support cooperative, the second rollout removes `range` and the group goes cooperative. Mixing members that know only one of each makes the group fail to agree. The broker's assignors are for the KIP-848 protocol, and a new group id starts from scratch."
 ---
 
-Every time a pod of the payments service starts, the whole group stops for a
-moment. Lag graphs show a small sawtooth on every deploy and on every
-autoscaling step, on every partition, not only on the ones that moved. The
-cause is the shape of the classic rebalance, and one setting changes it.
+Every time a pod of the payments service deploys or scales up, your lag
+dashboard shows a brief spike across *every* partition—even partitions that
+never moved to a different pod. Why does adding one new consumer disrupt the
+existing consumers, and how much difference does the choice of assignor make?
 
-## Two rebalance protocols
+## Two classic rebalance protocols
 
-`partition.assignment.strategy` picks the assignor, and the assignor decides
-the protocol:
+In the classic consumer group protocol, `partition.assignment.strategy` picks
+the assignor, and that assignor determines how partitions change hands during a
+rebalance:
 
-- **Eager** (`range`, `roundrobin`): at the start of a rebalance every member
-  revokes all of its partitions, rejoins, waits for the others, and receives a
-  new assignment. Members notice a rebalance at their next `poll()`, so the
-  slowest member sets the length of the pause for everyone.
-- **Cooperative** (`cooperative-sticky`): members keep what they own while they
-  rejoin. The assignor computes a sticky assignment, the members revoke only the
-  partitions that must move, and a second, short rebalance hands those to their
-  new owner. The Java `CooperativeStickyAssignor` doc: "allows for cooperative
-  rebalancing while the StickyAssignor follows the eager rebalancing protocol",
-  and "Users should prefer this assignor for newer clusters."
+- **Eager (`range`, `roundrobin`)**: When a rebalance begins, every member
+  gives up *all* of its partitions up front, sends a rejoin request, and waits
+  until every other member has done the same before receiving a new assignment.
+  Because a consumer only discovers a rebalance on its next `poll()`, a member
+  in the middle of a slow batch holds up the rest of the group.
+- **Cooperative (`cooperative-sticky`)**: Members keep owning and processing
+  their current partitions during the first round. The assignor computes a
+  sticky plan that moves as few partitions as possible; members revoke *only*
+  the partitions that need to move, and a second round hands those revoked
+  partitions to the newcomer.
 
 ```text
 eager:        m1 [0,1] -> [ ] ........ -> [0]
               m2 [2,3] -> [ ] ........ -> [2,3]
-cooperative:  m1 [0,1] -> [0]  (keeps working on 0)
+
+cooperative:  m1 [0,1] -> [0] (keeps reading p0)
               m2 [2,3] -> [2,3]
-              m4        -> ... round 2 -> [1]
+              m4       -> ... round 2 -> [1]
 ```
 
-In librdkafka the value is a list, `range,roundrobin` by default. Every member of
-a group must support the protocol the group ends up with.
+In librdkafka, `partition.assignment.strategy` is a comma-separated list
+(`range,roundrobin` by default). Every member in a group must agree on a common
+protocol before a rebalance can succeed.
 
-## What this experiment does
+## What this experiment runs
 
-The trial runs one scene twice on its own six-partition topic, with 300 records
-a second written to it:
+The trial runs the same scaling scenario twice on its own six-partition topic
+with 300 records per second flowing in:
 
-1. Three members join and process records in batches of up to 100, 20 ms per
-   record, so a full batch takes about two seconds. They are always behind, so
-   every batch is full. Halfway through the settle time they step out of
-   lockstep, a third of a batch apart, as independent consumers are.
-2. After 15 seconds a fourth member joins.
-3. For 15 seconds the trial measures, for each of the three original members,
-   how long it held no partition at all, and publishes the mean as
+1. Three consumers join and process records in batches of up to 100, spending
+   20 ms per record (about two seconds per full batch). They run slightly
+   staggered—a third of a batch apart—just like independent pods in production.
+2. After 15 seconds, a fourth consumer joins the group.
+3. Over the next 15 seconds, the trial measures how long each of the three
+   original members held *zero* partitions, publishing the average as
    `orders_trial{trial="cooperative-rebalancing",metric="pause_ms"}`.
 
-The first scene uses `range`, the second `cooperative-sticky`. The metric
-`strategy` is 1 during the first scene and 2 during the second;
-`members_paused` counts the original members that were empty-handed for over a
-second.
+The first scene uses `range` (eager), and the second scene uses
+`cooperative-sticky`. Alongside `pause_ms`, the trial emits `strategy` (`1` for
+the first scene, `2` for the second), `max_pause_ms`, and `members_paused`
+(original members left empty-handed for more than a second).
 
-Timeline: 30 s baseline, then 100 s of trial (the first value appears about 35
-seconds into it, the second about 30 seconds later and stays until the trial
-ends), then 25 s of recovery.
+Timeline: 30 s baseline, 100 s trial (the first plateau appears around 35 s
+into the trial and the second about 30 s later), and 25 s recovery.
 
 ## Try it
 
-Decide whether the hypothesis holds, start the experiment, and read both values
-off the chart. In Explore, plot `orders_trial{trial="cooperative-rebalancing"}`
-to see `max_pause_ms` and `members_paused` too.
+Predict whether the hypothesis holds across both assignors, start the
+experiment, and read both plateaus off the chart. Afterward, open Explore and
+plot `orders_trial{trial="cooperative-rebalancing"}` to compare `pause_ms`,
+`max_pause_ms`, and `members_paused` side by side.
 
 ### What to look for
 
-Two plateaus, one per scene. Compare their heights, and compare `members_paused`
-between the scenes.
+Look for two distinct plateaus on the chart—one for `range` and one for
+`cooperative-sticky`—and compare their heights and how many original members
+were left idle in each scene.
