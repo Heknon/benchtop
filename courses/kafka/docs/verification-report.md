@@ -20,7 +20,7 @@
 | Quiz facts | checked by the authors against the lab while writing (notes per question below) | every number in a question or explanation was measured on this lab; see "Measured facts" |
 | Incidents | `python3 courses/kafka/scripts/test_incidents.py` | 7/7 PASS after the fixes listed under Failures found and fixed (first run 3/7: one harness gap and three lab defects). Details under Incidents. |
 | Experiments | `python3 courses/kafka/scripts/test_experiments.py` | 12/12 PASS after two fixes to cooperative-rebalancing: 3 full passes, the same outcome and the same band for every value in every run; cooperative-rebalancing then passed 4/4 more runs. Details under Experiments. |
-| Multi-user | `BENCHTOP_AUTH=accounts python3 courses/kafka/scripts/test_multiuser.py` | {{MULTIUSER}} |
+| Multi-user | `BENCHTOP_AUTH=accounts python3 courses/kafka/scripts/test_multiuser.py` | 12/12 PASS: two learners' runs at once (one graded pass, one fail), separate Kafka users and topic prefixes, 404 across users, each cluster view holds only its own topics; a drawer change by one is attributed to them for the other; one's experiment blocks the other's start (409, named) and stop (403). The message said "A experiment"; fixed to "An experiment". |
 | Platform tests | `cd server && python3 -m pytest -q` | 126 passed |
 | Packaging | `docker compose config -q`; `helm lint deploy/helm/benchtop` (default and `ci/kubernetes-values.yaml`); `helm template` | PASS for config, lint and render (109 objects, the Kafka nodes, Connect, registry, orders and controller included). Image build and start: not verified (no Docker daemon here). |
 | Air gap | `unshare -rn` around the static tools | PASS for the static tools. The stack and suites offline: not verified. |

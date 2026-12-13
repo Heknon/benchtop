@@ -8,7 +8,7 @@ description: >
   run it. Every exercise runs against a real three-broker Kafka 4.3.2 cluster and is
   graded on what the cluster and your program actually did.
 engine: kafka
-status: beta
+status: live
 backends:
   enabled: [victoriametrics]
 scenarios: [orders]

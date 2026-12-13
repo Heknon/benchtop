@@ -110,7 +110,7 @@ class Drills:
 
     def start(self, kind: str, lesson: str, title: str, by: str, spec: dict) -> Activity:
         if self.busy():
-            raise RuntimeError(f"A {self.current.kind} started by {self.current.by} is still running.")
+            raise RuntimeError(f"{'An' if self.current.kind[:1] in 'aeiou' else 'A'} {self.current.kind} started by {self.current.by} is still running.")
         now = time.time()
         if kind == "experiment":
             total = spec.get("baseline_s", 30) + spec.get("duration_s", 60) + spec.get("recovery_s", 30)
